@@ -1,6 +1,8 @@
 # Local model for training chat
 
-The chat accepts free-form messages and keeps a bounded conversation in memory until the app exits or the user starts a new chat. The local model may answer, ask a clarifying question, or select a registered typed Rust tool. The first tool compares recent running. There is no supported-question list, exact-phrase routing, model-defined tool, or general execution loop. Rust calculates training measures and chooses evidence. The model has no database, filesystem, or network tool.
+Today, the chat accepts free-form messages and keeps a bounded conversation in memory until the app exits or the user starts a new chat. The local model may answer, ask a clarifying question, or select a registered typed Rust tool. Its only tool compares recent running. There is no supported-question list, exact-phrase routing, model-defined tool, or general execution loop. Rust calculates training measures and chooses evidence. The model has no database, filesystem, or network tool.
+
+The intended evolution is a personal local agent that can save athlete-specific skills by composing approved capabilities, then may gain sandboxed user-created tools. These are future goals; the current agent cannot create or save skills. See [Local agent vision](architecture.md#local-agent-vision) for the staged direction and boundaries.
 
 ## Model and runtime
 
