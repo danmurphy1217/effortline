@@ -30,6 +30,16 @@ The app may download the chosen model only after a clear user action. After inst
 
 The first app runs only on Apple Silicon macOS. This keeps packaging and quality checks small. The core stays platform-neutral, and CI will compile it on macOS, Windows, and Linux. M1 indexes only measures needed for the first comparison. Keeping encrypted original FIT files lets later tools replay them without a risky early schema expansion.
 
+## Local agent vision
+
+Effortline is building toward a dedicated local agent for each athlete: a useful, lively partner for questions about health, exercise, and training. Chat should accept natural questions and follow-ups. Prompts should be short, direct, and fun. The agent should learn the athlete's preferences and help turn repeated requests into reusable skills. It is not a general personal assistant.
+
+Build this in stages. First, keep capabilities typed, reviewed, and registered in code. Let an athlete save a personal skill as a declarative workflow that composes those approved capabilities. Make saved skills local, visible, and easy to edit or remove. The model must not write or run arbitrary code, access the database or filesystem directly, or silently change its own rules.
+
+Later, Effortline may support more flexible user-created tools in a sandbox. That work must define narrow capability grants, resource limits, data access, and a way for the athlete to review and revoke a tool. The health and training scope sets the product boundary. Local privacy, consent, evidence provenance, and safe handling of health-related claims remain implementation requirements; they should not become a long list of refusals in every prompt.
+
+These are future goals, not current features. Today, the agent has one registered running-comparison tool and does not create or save skills. See the [local model guide](local-model.md) for the current runtime and its limits.
+
 ## Related
 
 - [Testing strategy](testing.md)
