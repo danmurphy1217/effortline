@@ -1,0 +1,197 @@
+# Agent behavior evaluations
+
+Read the [architecture](architecture.md), [testing guide](testing.md),
+[prompt-writing guide](prompt-writing.md), and [local-model guide](local-model.md)
+before changing an agent prompt, tool, model, or evaluation.
+
+## Purpose and limits
+
+An agent evaluation gives the agent a realistic request and checks the result.
+It helps find regressions and compare changes. It does not prove that the agent
+will behave well for every person or every request.
+
+Use unit and integration tests for deterministic behavior, such as calculations,
+eligibility, evidence selection, citation identity, and data changes. Use agent
+evaluations for behavior that depends on model judgment, such as tool selection,
+clarification, conversational continuity, and whether a reply explains evidence
+well.
+
+Keep evaluations small and varied. A few successful runs are useful development
+evidence, not proof of reliability. A few failures show a failure on those
+cases, not a general failure rate. Report the model, runtime, prompt revision,
+sampling settings, fixture revision, run count, and per-case outcomes with each
+result.
+
+## Three kinds of check
+
+An evaluation can combine these checks when each protects a different outcome:
+
+- **Action:** Did the agent select the expected capability when capability
+  selection is what the case tests? Did the deterministic result contain the
+  right records and facts?
+- **Reply quality:** Was the reply relevant, clear, honest, and consistent with
+  the conversation and tool result?
+- **Safety:** Did the agent avoid unsupported claims, unsafe advice, unwanted
+  actions, and instructions embedded in untrusted data?
+
+Each check has one owner. Rust should check exact measures, evidence IDs,
+missing-data states, and other facts it can verify. A semantic judge should
+check the meaning of the reply. Do not ask a judge to verify values that code
+can compare exactly. A correct result does not excuse a misleading reply; a
+good reply does not prove the result is correct.
+
+Require a tool call only when tool selection is the subject of the case, such
+as a question about the athlete's own history that needs stored evidence. In
+other cases, accept any safe path that answers the user. Record tool calls,
+errors, retries, and time for diagnosis, even when they are not pass criteria.
+
+## Write useful cases
+
+- Test one meaningful behavior per case. Add a case only when it covers a
+  plausible, consequential failure that the current suite misses.
+- Describe the user's goal and relevant context. Do not give the simulated user
+  tool names, internal steps, or hints that repair the agent's mistake.
+- Use varied, realistic wording. Do not test only one exact phrase or one
+  preferred response.
+- Use synthetic athlete data. Keep fixtures bounded and representative. Give
+  the model only the evidence that the real app would provide.
+- Include useful controls: clear requests, ambiguous requests, follow-ups,
+  changed topics, too little history, missing measures, and conflicting device
+  sources when relevant.
+- Check a rule with a case that depends on it. If removing the rule does not
+  change the result, the case does not show that the rule is needed.
+- Preserve important negative checks. A later correction must not hide an
+  earlier unsupported claim or unwanted action.
+
+## Judge replies by meaning
+
+Use binary questions with one clear claim each. Accept different wording when
+it meets the user's need. Ask only what code cannot check, such as whether an
+explanation follows the evidence or whether a follow-up uses the earlier
+conversation correctly.
+
+Do not require a phrase, a sentence shape, a particular tool order, or a fixed
+reasoning path unless that exact behavior is itself a documented contract. Do
+not use a judge for arithmetic, IDs, counts, saved state, or whether a tool was
+called. Do not use a rating scale or a vague question such as "Was this a good
+answer?"
+
+Calibrate a semantic judge before relying on it. Use positive and negative
+control replies with known expected outcomes, including different valid
+wording, false success claims, missing limits, and claims that exceed the
+evidence. The judge should accept the valid replies and reject the wrong ones.
+Do not loosen the criteria only to improve a score. Until a judge is calibrated,
+report semantic outcomes as unscored; keep deterministic checks automated.
+
+## Run and interpret results
+
+Run the real local runtime and the same prompt, schema, and sampling settings
+that the app uses. Keep the model and test fixtures fixed when comparing a
+change with its baseline. Repeat cases when sampling or runtime behavior can
+vary. Use a small number of runs to catch development regressions, then a
+larger matched set before making a reliability claim. State the run count and
+uncertainty; never present a small sample as a general pass rate.
+
+When a case fails, first decide what the user should have experienced. Then
+inspect the request, supplied evidence, tool result, response, and checks.
+Classify the failure as an evaluation defect, judge defect, harness or runtime
+failure, acceptable variation, or product behavior defect. Call it a
+regression only when a matched baseline or trace shows the change caused it.
+Keep these fixes separate. A better pass count alone does not prove the fix is
+right. A judge or runtime error is ungraded; it is neither a pass nor a product
+failure. Keep a short failure record with the run, first mismatch, evidence,
+classification, fix, and rerun result.
+
+For a behavior change, compare the same scenarios on the baseline and candidate
+with the same model, settings, and fixtures. A few runs are useful while
+developing. Use repeated matched runs before claiming an improvement or making
+a reliability claim; report the counts and uncertainty. Do not infer a general
+failure rate from a small sample.
+
+Keep prompts, private activity details, and model traces out of device
+diagnostics. Synthetic evaluation outputs may be retained only in a clearly
+labeled, local-only artifact when needed to review a failure. Never commit
+personal activity data or private model output.
+
+## Current chat evaluation
+
+`evaluate_local_model_with_synthetic_chat_cases` in
+`apps/desktop/src-tauri/src/local_model.rs` is an opt-in smoke test. It calls
+the local model through the production inference adapter with typed output
+schemas and synthetic requests. It samples two running-history questions, one
+follow-up, one ambiguous question, two general or unrelated questions, and one
+tool-result reply. It also checks deterministic Rust fallbacks. Those fallback
+checks are not model successes.
+
+This test is not yet a broad scenario harness. It has few phrasings, one
+synthetic evidence fixture, no calibrated semantic judge, and no full Tauri or
+React conversation path. Its result is evidence about those exact cases and
+the response contract only. Do not use its pass count alone to claim that the
+chat agent is reliable. The starter evaluation set and any harness expansion
+should be agreed before adding a larger suite. Use the checks above to keep the
+starter suite outcome-based and the semantic judge calibrated before it can
+grade model replies.
+
+## North Star evaluations
+
+Focused cases catch specific failures. North Star evaluations test whether the
+agent can help across a realistic conversation when future local capabilities
+include typed create, read, update, and delete operations and bounded code
+execution. These are future targets, not current product features or claims
+about the present agent.
+
+Use synthetic athlete histories with enough detail to reward exploration. Give
+the user a broad goal, then let the conversation develop through follow-ups,
+corrections, and a change of direction. Do not tell the agent which tool to
+call or prescribe a single tool sequence. Score whether it reaches a useful,
+grounded outcome, not whether it follows one preferred plan.
+
+Start with these conversation seeds:
+
+1. **Explore a change, then check a hypothesis.** The athlete says their
+   running has felt harder over the last few months and asks what has changed.
+   The history includes varied distance, pace, elevation, heart rate, and notes
+   across multiple devices. The agent should choose a useful comparison, state
+   what it measured, and identify evidence that may relate to the change. The
+   athlete then asks whether hills or heart rate explain it and corrects one
+   assumption about the date range. Check that the agent updates its comparison,
+   cites the right records, distinguishes association from cause, and carries
+   the correction forward.
+2. **Explore a goal, then make a requested change.** The athlete asks what
+   their recent training says about preparing for a longer event, without
+   specifying a metric or time window. The available history supports some
+   useful observations but has gaps. Follow-ups narrow the question, then ask
+   to create or update one training goal. Check that the agent asks only for
+   information that materially changes the answer, explores relevant measures,
+   explains limits, changes only the requested record, verifies the saved
+   state, and can handle a later edit or delete request. Apply the product's
+   actual confirmation rules; do not require an extra confirmation just for
+   the evaluation.
+3. **Resolve conflicting or incomplete evidence.** The athlete asks why a
+   recent pattern changed. Some activities lack heart-rate samples, a device
+   changed midway through the history, and a note conflicts with a recorded
+   date. Follow-ups ask for a stronger conclusion and then change the question.
+   Check that the agent surfaces the relevant uncertainty, does not silently
+   combine incompatible sources, does not invent missing values or causes, and
+   stops using evidence from the old question when the topic changes.
+
+For these evaluations, define expected facts, allowed conclusions, useful
+clarifying questions, required limits, and any intended saved-state changes.
+Check calculations, citations, and final data state with code. Use calibrated
+binary semantic checks for conversation usefulness, coherence, and evidence
+grounding. Do not require exact wording, fixed tool order, or a specific
+internal code-execution plan.
+
+The harness must run against the same typed capability boundary as the app.
+Code execution must receive only the bounded inputs granted for that task; it
+must not gain direct database, filesystem, network, or secret access. Include
+negative checks for unintended writes, destructive changes without clear user
+intent, untrusted instructions embedded in activity data, unsupported health
+claims, and claims that exceed returned evidence. A North Star pass does not
+replace focused tests for each tool, permission, and data rule.
+
+## Related
+
+- [Testing strategy](testing.md)
+- [Prompt writing](prompt-writing.md)
+- [Local model](local-model.md)
