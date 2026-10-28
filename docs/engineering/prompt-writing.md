@@ -22,6 +22,4 @@ Store prompt wording in the owning Markdown file, not in orchestration code. Kee
 
 Review the full prompt the model receives, not only the edited file. Run the affected synthetic evaluations with the production model and settings. Check nearby scenarios too, and repeat runs when model output can vary. Report the result and remaining risk in the PR. Keep prompts, model output, and private user data out of diagnostics.
 
-Use [Agent behavior evaluations](agent-evaluations.md) to define scenarios,
-separate deterministic and semantic checks, calibrate judges, and interpret
-small samples.
+Use [Agent behavior evaluations](agent-evaluations.md) to define scenarios, separate deterministic and semantic checks, calibrate judges, and interpret small samples.
