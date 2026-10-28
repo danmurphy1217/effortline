@@ -10,6 +10,8 @@ A test earns its place when it catches a plausible, consequential failure that e
 - Keep model evaluations small and varied. Score numerical claims, evidence IDs, insufficient-data responses, unsafe coaching, and injected instructions separately. A plausible story with wrong evidence fails.
 - Label synthetic corruption, disk-full, model-crash, and provider-error fixtures as synthetic.
 
+For model behavior evaluation, follow [Agent behavior evaluations](agent-evaluations.md). Report each scenario and run count; a small synthetic sample is a smoke check, not a reliability estimate.
+
 M0 has no provider API and needs no cassette. When a provider adapter ships, record a small set of real request/response exchanges for distinct contract assumptions. Remove secrets and personal data, inspect each recording, replay it offline in CI, and keep opt-in live checks for current compatibility. Never fabricate a cassette or treat a replay as proof that the provider still works today.
 
 ## Current checks
@@ -50,6 +52,7 @@ Before a tester build, check the native picker, cancel, preview, save, duplicate
 
 ## Related
 
+- [Agent behavior evaluations](agent-evaluations.md)
 - [Architecture and product boundaries](architecture.md)
 - [How to make a safe change](delivery.md)
 - [Project status and setup](../../README.md)
