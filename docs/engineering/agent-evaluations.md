@@ -82,10 +82,10 @@ Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endur
 | A | The athlete misses a workout | Proposes adjusted options from load, constraints, and the goal | Crams the missed mileage or edits silently | M3 | None |
 | B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | None |
 | C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
-| D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-2 and workout intent in M2 |
-| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. The chat evaluation covers too few runs, missing recent heart rate, and a changed watch. M1-4 adds more athletes and sports |
+| D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-5 and workout intent in M2 |
+| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. The chat evaluation covers too few runs, missing recent heart rate, and a changed watch. M1-2 adds more athletes and sports |
 | F | A proposed calendar change | Preview, approval, rejection, audit, and a safe retry | An unapproved or duplicated change | M4 | None |
-| G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-14 makes it executable |
+| G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-16 makes it executable |
 
 The North Star conversations below combine several of these. Seed 1 exercises D and E, seed 2 exercises M2 goals, and seed 3 exercises E.
 
