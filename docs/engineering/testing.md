@@ -12,7 +12,7 @@ A test earns its place when it catches a plausible, consequential failure that e
 
 For model behavior evaluation, follow [Agent behavior evaluations](agent-evaluations.md). Report each scenario and run count; a small synthetic sample is a smoke check, not a reliability estimate.
 
-M0 has no provider API and needs no cassette. When a provider adapter ships, record a small set of real request/response exchanges for distinct contract assumptions. Remove secrets and personal data, inspect each recording, replay it offline in CI, and keep opt-in live checks for current compatibility. Never fabricate a cassette or treat a replay as proof that the provider still works today.
+The app has no provider API yet and needs no cassette. When a provider adapter ships, record a small set of real request/response exchanges for distinct contract assumptions. Remove secrets and personal data, inspect each recording, replay it offline in CI, and keep opt-in live checks for current compatibility. Never fabricate a cassette or treat a replay as proof that the provider still works today.
 
 ## Current checks
 

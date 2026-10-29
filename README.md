@@ -1,19 +1,41 @@
 # Effortline
 
-Effortline is a free, local-first desktop app for understanding endurance training history. It will use a local model to ask useful questions, but code will calculate the numbers and link each claim to source activities. There is no feed, account, subscription, or remote inference service.
+Effortline is a free, local-first desktop companion for endurance athletes. You ask about your own training in plain language. Code calculates the numbers and links each measured claim to source activities. Chat needs an optional local model that you download once. There is no feed, account, subscription, or remote inference service. Do not put personal activity files in this repository.
 
-The desktop app can preview and save FIT files, import a batch, and answer one saved-activity question: “How has my running changed recently?” Rust compares the median pace of the three newest eligible runs with the three before them and returns source citations. Heart-rate comparison needs enough recorded samples in every run; missing data stays missing. This first answer is deterministic. A local model is not connected yet. General library browsing and backup are not available. Do not put personal activity files in this repository.
+The direction is in the [product vision](docs/product/vision.md), the order of work is in the [roadmap](docs/product/roadmap.md), and product decisions are in the [decision log](docs/decisions/README.md).
+
+## Current state
+
+Effortline has no tester release yet. On `main`, the desktop app can:
+
+- Preview one FIT file and save it, or import up to 32 FIT files at once.
+- Store activities in an encrypted local library. The library key stays in the macOS Keychain.
+- Download an optional local model after the user asks, verify it, and remove it.
+- Chat about training. The model can reply, ask a clarifying question, or call one Rust tool. The tool compares the median pace of the three newest eligible runs with the three before them. It reports heart-rate coverage and device limits, and cites each source activity. Missing data stays missing.
+
+Known limits:
+
+- The comparison is reachable only through chat, and chat needs the local model.
+- In the latest synthetic evaluation, the model did not choose the comparison tool for paraphrased questions about saved runs. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
+- FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. Only running is analyzed.
+- Library browsing, saved answers, backup and restore, export, and deletion are not available.
+- The current chat does not coach: its prompts and checks block training prescriptions. Coaching arrives in M1.
 
 ## First product slice
 
-M1 will be an Apple Silicon macOS app for early testers. It will import FIT files, answer “Am I running faster at the same effort?” from comparable runs, show the evidence, save the investigation, and support encrypted backup and restore. It will use a free local model with a guided one-time download. Windows and Linux packaging will come later; the core and backup format must stay portable.
+M1 is an Apple Silicon macOS app for early testers. You import FIT files from any sport and ask any question in chat. There is no list of supported questions. The local model answers through a small set of typed tools over your data. Rust calculates every number, and each measured claim cites its source. The agent can coach you, with a clear statement that Effortline takes no liability for its guidance. You can browse your library, save answers, back up and restore your library with a password, and export or delete any of your data. Effortline stays free; a "buy me a coffee" link accepts donations. Windows and Linux packaging will come later; the core and backup format must stay portable. The [roadmap](docs/product/roadmap.md) tracks M1 status and its exit gate.
 
 ## Develop
 
-Install [Rust](https://rust-lang.org/tools/install/), [pnpm](https://pnpm.io/installation), and the [Tauri macOS prerequisites](https://v2.tauri.app/start/prerequisites/). Then run:
+Install [Rust](https://rust-lang.org/tools/install/), [pnpm](https://pnpm.io/installation), and the [Tauri macOS prerequisites](https://v2.tauri.app/start/prerequisites/). Run the setup script to fetch the locked Rust and desktop dependencies:
 
 ```sh
-pnpm --dir apps/desktop install
+./scripts/setup-dev.sh
+```
+
+Then run:
+
+```sh
 cargo test -p effortline-core
 pnpm --dir apps/desktop check
 pnpm --dir apps/desktop tauri dev
@@ -27,19 +49,23 @@ Before a code change, run the relevant checks:
 cargo test --workspace --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+pnpm --dir apps/desktop test
 pnpm --dir apps/desktop check
 pnpm --dir apps/desktop lint
 pnpm --dir apps/desktop format:check
 pnpm --dir apps/desktop build
 ```
 
-## Project rules
+## Documentation
 
+- [Agent instructions](AGENTS.md): rules for every change and the order of precedence between documents
+- [Product vision](docs/product/vision.md) and [roadmap](docs/product/roadmap.md): direction, milestones, exit gates, and the next slice
+- [Decision log](docs/decisions/README.md): approved product decisions
 - [Architecture and product boundaries](docs/engineering/architecture.md)
 - [Code guidelines](docs/engineering/code-guidelines.md)
-- [Testing strategy](docs/engineering/testing.md)
+- [Testing strategy](docs/engineering/testing.md) and [agent evaluations](docs/engineering/agent-evaluations.md)
 - [How to make a safe change](docs/engineering/delivery.md)
-- [Agent instructions](AGENTS.md)
+- [Local model](docs/engineering/local-model.md) and [prompt writing](docs/engineering/prompt-writing.md)
 
 Effortline is licensed under [GNU GPLv3](LICENSE). Contributions must keep private data, secrets, and personal exports out of the repository.
 

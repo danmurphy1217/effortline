@@ -1,6 +1,6 @@
 # Architecture and product boundaries
 
-Effortline keeps an athlete's training history on their device. The desktop app will import source files, calculate measures, and let a local model explain evidence. This document defines the intended boundaries. It does not claim that M1 features already exist.
+Effortline keeps an athlete's training history on their device. The desktop app imports source files, calculates measures, and lets a local model explain evidence. This document defines the boundaries, including some for features that are not built yet. The [roadmap](../product/roadmap.md) tracks which planned features exist.
 
 ## Ownership
 
@@ -10,38 +10,81 @@ Effortline keeps an athlete's training history on their device. The desktop app 
 | Tauri desktop shell | Select files, access the OS secret store, manage the local model runtime, expose typed commands, package the app | Recalculate domain measures or create a second import path |
 | React interface | Show import state, chat, evidence, errors, and backup controls | Read raw activity files or the database directly; treat model text as trusted HTML |
 
-The target flow is `source file → validated importer → encrypted original + canonical record → versioned measures → deterministic comparison → evidence IDs → local model explanation → saved investigation`. A later provider adapter must enter at the validated importer. It cannot bypass identity, provenance, or error handling.
+The target flow is `source file → validated importer → encrypted original + canonical record → versioned measures → typed tool results with evidence IDs → local model answer → saved answer`. A later provider adapter must enter at the validated importer. It cannot bypass identity, provenance, or error handling.
 
 ## Data and evidence
 
 - The imported file is a source fact. Keep it immutable. A later correction must be a separate, versioned overlay.
 - Canonical records are the single read path for activities. Derived measures can be rebuilt from original files. Record the version of every derivation.
 - Only deterministic tool output may support a numeric claim. A citation must resolve to a source revision or an explicit missing-source state.
-- An investigation is a snapshot. New data may mark it stale, but must not rewrite the old answer without the athlete asking.
-- If data are thin, corrupt, or from mixed sensors, show that limit. Do not invent an “easy” run label or a cause of change.
+- A saved answer is a snapshot. New data may mark it stale, but must not rewrite the old answer without the athlete asking.
+- If data are thin, corrupt, or from mixed sensors, show that limit. Do not present an invented label or cause as a measured fact; coaching may suggest one as an interpretation.
 
 ## Local security and portability
 
 M1 targets SQLCipher Community Edition for searchable records, an encrypted object store for source files, and a random library secret held by the macOS Keychain. A portable backup uses a user-set password. The core must request secrets through an interface; it must not know which OS store supplies them. Windows and Linux can later add adapters without replacing the importer, data model, or backup format.
 
-The app may download the chosen model only after a clear user action. After installation, analysis runs locally. Do not add telemetry, silent update checks, or a remote inference fallback.
+The app may download the chosen model only after a clear user action. After installation, analysis runs locally. Do not add remote telemetry, silent update checks, or a remote inference fallback. Local diagnostic logs must pass the [pre-release gate](delivery.md#pre-release-gate).
 
 ## Trade-offs
 
-The first app runs only on Apple Silicon macOS. This keeps packaging and quality checks small. The core stays platform-neutral, and CI will compile it on macOS, Windows, and Linux. M1 indexes only measures needed for the first comparison. Keeping encrypted original FIT files lets later tools replay them without a risky early schema expansion.
+The first app runs only on Apple Silicon macOS. This keeps packaging and quality checks small. The core stays platform-neutral, and CI builds and tests it on macOS, Windows, and Linux. Index only the fields that the toolset needs. Keeping encrypted original FIT files lets later tools replay them without a risky early schema expansion.
 
-## Local agent vision
+## Local agent boundaries
 
-Effortline is building toward a dedicated local agent for each athlete: a useful, lively partner for questions about health, exercise, and training. Chat should accept natural questions and follow-ups. Prompts should be short, direct, and fun. The agent should learn the athlete's preferences and help turn repeated requests into reusable skills. It is not a general personal assistant.
+The agent is a useful, lively partner for questions about health, exercise, and training. It is not a general personal assistant ([D9](../decisions/README.md#d9-agent-scope)). Write prompts that are short, direct, and lively.
 
-Build this in stages. First, keep capabilities typed, reviewed, and registered in code. Let an athlete save a personal skill as a declarative workflow that composes those approved capabilities. Make saved skills local, visible, and easy to edit or remove. The model must not write or run arbitrary code, access the database or filesystem directly, or silently change its own rules.
+- **Free-form questions.** Users ask anything ([D7](../decisions/README.md#d7-free-form-questions)). Do not add a supported-question list, exact-phrase routing, or canned question flows. Make the model safe through its tools and evaluations, not by restricting what users ask.
+- **A small toolset.** Capabilities are typed, reviewed, and registered in code. Prefer a new parameter to a new tool. Add a tool only when no existing tool can express the need. A new sport must not need a new tool ([D2](../decisions/README.md#d2-every-endurance-athlete)).
+- **Coaching.** The model may coach, prescribe training, and discuss possible injuries or conditions. The app shows a clear no-liability statement before the first coaching reply ([D3](../decisions/README.md#d3-coaching-and-liability)). Every number still comes from a tool, and every measured claim cites its source.
+- **No direct access.** The model must not write or run arbitrary code, read the database or filesystem directly, use the network, or silently change its own rules. This holds whichever harness runs the model ([D11](../decisions/README.md#d11-agent-harness)).
+- **Later stages.** Saved personal skills may only combine approved tools, and they stay local, visible, and easy to edit or remove. User-created tools would need narrow capability grants, resource limits, data limits, and review and revocation by the athlete.
 
-Later, Effortline may support more flexible user-created tools in a sandbox. That work must define narrow capability grants, resource limits, data access, and a way for the athlete to review and revoke a tool. The health and training scope sets the product boundary. Local privacy, consent, evidence provenance, and safe handling of health-related claims remain implementation requirements; they should not become a long list of refusals in every prompt.
+Local privacy, consent, and evidence provenance are implementation requirements; do not turn them into a long list of refusals in every prompt. Today, the agent has one registered running-comparison tool and cannot create or save skills. See the [local model guide](local-model.md) for the current runtime and its limits.
 
-These are future goals, not current features. Today, the agent has one registered running-comparison tool and does not create or save skills. See the [local model guide](local-model.md) for the current runtime and its limits.
+## Planned layers and boundaries
+
+The [roadmap](../product/roadmap.md) tracks which parts of this section exist.
+
+| Layer | Responsibility | Owner | Milestone |
+| --- | --- | --- | --- |
+| Ingestion | FIT for every sport (M1-2), later GPX or provider imports; immutable originals, canonical IDs, duplicate checks, provenance | Core | M1 |
+| Training engine | The toolset; versioned measures, comparability, load, evidence, uncertainty | Core | M1–M3 |
+| Agent runtime | Local inference, harness, typed tool calls, action proposals, approvals, audit | Desktop runtime; core tool contracts | M1–M4 |
+| Athlete model | Structured goals, preferences, constraints, intentions; explicit, observed, and inferred memory | Core | M2 |
+| Geospatial engine | Verified route geometry, elevation, terrain, conditions, source dates | Not assigned | M5 hypothesis |
+| Social engine | Permissioned shared goals and coordination | Not assigned | M6 hypothesis |
+
+These rules extend [Data and evidence](#data-and-evidence) to the later layers:
+
+- Keep observations, interpretations, recommendations, proposed actions, and approved actions as distinct types. Label every inference as an inference.
+- A model must not write training state, share private data, or supply elevation, weather, training measures, or safety guarantees.
+
+### Toolset
+
+M1 replaces the single running comparison with three read tools in the core. Desktop commands expose them with typed, versioned requests:
+
+- **Find activities:** filter by sport, date range, and simple ranges. Return activity summaries and source IDs.
+- **Read an activity:** return one summary and bounded, downsampled samples with their coverage.
+- **Compute:** run one measure from a closed list over a selection, such as a median, a total, or a two-period comparison. Return the value, its coverage, its citations, and the analysis version.
+
+Each tool rejects unknown fields and out-of-range limits, bounds its result, and reports missing values without estimating them. In M2 the athlete edits goals directly. Tools that let the model propose writes arrive in M4, with the consent model.
+
+### Athlete context and memory
+
+Goals are structured, versioned records, not chat messages. Store explicit athlete statements apart from observed patterns and model inferences. Record the provenance, date, and confidence of each item. The athlete can correct or delete any item. This arrives in M2 and must be part of backup, export, and deletion.
+
+### Consent and permissions
+
+The default is local and read-only. Five kinds of action need separate permission: local analysis, local writes, external lookups, provider writes, and sharing. A proposed action shows a diff, its evidence, and its trade-offs. The athlete approves it before anything changes. A rejection leaves state unchanged. A retry must not repeat a write. Each approved change is recorded in an audit trail. A write that the athlete starts directly, such as saving an answer or deleting data, needs no proposal step. Writes that the model proposes arrive in M4. External lookups, provider writes, and sharing each need a decision under [D1](../decisions/README.md#d1-local-first-floor).
+
+### Local-first floor
+
+Local-first is permanent ([D1](../decisions/README.md#d1-local-first-floor)): the app works offline, needs no account, and never sends athlete data for remote inference. Today, the only network transfer is the model download that the user starts. M1 adds a donation link that opens the browser only when the athlete selects it ([D6](../decisions/README.md#d6-free-with-donations)). Optional network features may come later, each by its own decision, off by default, and clear about what leaves the device. Development-only evaluation judges may receive synthetic data ([D10](../decisions/README.md#d10-evaluation-grading)); athlete data never leaves the device for evaluation.
 
 ## Related
 
+- [Product vision](../product/vision.md), [roadmap](../product/roadmap.md), and [decision log](../decisions/README.md)
 - [Testing strategy](testing.md)
 - [How to make a safe change](delivery.md)
 - [Project status and setup](../../README.md)
@@ -84,6 +127,8 @@ Once the summary is ready, the UI calls `check_preview_in_library` with the reta
 While checking, the preview has no Save action. A confirmed match shows **Already in your library** immediately. Lookup errors leave the saved status unknown and offer **Check library again**. The UI offers Save only after a not-present result. The save command still deduplicates atomically for other clients or retries. Library-check start, progress, and result events use the same local diagnostic safeguards.
 
 ### Chat-led training investigation
+
+This section describes the current chat. M1 replaces its single tool with the [toolset](#toolset).
 
 The chat accepts free-form messages. It does not route exact questions or use canned question flows. A version-1 Tauri command keeps a bounded, in-memory conversation and gives a local model a fixed set of typed actions: reply, ask one clarifying question, or call a registered Rust training tool. The model cannot create tools or read storage. New tools require a code change and a typed contract.
 

@@ -2,10 +2,16 @@
 
 This is the canonical entry point for coding agents. Read it before changing code. The linked guides hold detailed shared policy. A local module guide may add facts about its module, but it cannot override these rules. If instructions conflict, stop and report the conflict.
 
+## Documents and precedence
+
+- Approved decisions in the [decision log](docs/decisions/README.md) come first. Then this file, then the guides under `docs/engineering/`, then the [roadmap](docs/product/roadmap.md) and [vision](docs/product/vision.md). The README summarizes and links; it does not set rules.
+- A proposal, a future milestone, or a hypothesis is not authorization. Never describe planned work as shipped.
+- If two documents conflict, stop and report the conflict.
+
 ## Product boundaries
 
-- Build a free, local-first tool for an athlete's own training history. Do not add a social feed, account requirement, paywall, analytics SDK, remote inference, or hidden network traffic.
-- Chat leads the experience. Deterministic Rust tools calculate measures and choose evidence. The model can explain results and propose hypotheses; it cannot turn a guess into a recorded fact or invent a citation.
+- Build a free, local-first companion for any endurance athlete's own training history. Local-first is a permanent floor: no account required, no remote inference of athlete data, and no hidden network traffic. Do not add a social feed, paywall, or analytics SDK. Any optional network feature needs its own approved decision. Development-only evaluation judges may receive synthetic data, never athlete data.
+- Chat leads the experience. Users ask anything; do not route or restrict questions. The model answers through a small, sport-agnostic set of typed tools. Rust tools calculate every measure and choose evidence. The model may explain and coach, including training prescriptions, behind a clear no-liability statement. It cannot invent a number, turn a guess into a recorded fact, or invent a citation.
 - Keep original imported files immutable and encrypted once storage exists. Keep source identity, provenance, and derived measures separate. New sources must use one canonical importer.
 - Treat FIT files, provider fields, filenames, notes, prompts, and model tool arguments as untrusted input. A model never gets direct database or filesystem access.
 - Keep private athlete files, credentials, model traces, and unsanitized recordings out of Git. Do not use personal training data in examples or tests that are committed.
@@ -16,9 +22,16 @@ This is the canonical entry point for coding agents. Read it before changing cod
 - `crates/effortline-core/` owns import, canonical records, encryption-independent domain rules, analysis, evidence, and investigation contracts. It must not import Tauri, React, AppKit, Keychain, or platform paths.
 - `apps/desktop/src-tauri/` owns the desktop command boundary and OS adapters: file selection, secret storage, model process, windows, and packaging. Commands validate input and call the core. They do not duplicate analysis rules.
 - `apps/desktop/src/` owns presentation and user interaction. It uses typed, versioned commands. It does not read the database or activity files directly.
+- Keep the toolset small. Prefer a new parameter to a new tool, and add a tool only when no existing tool can express the need. A new sport must not need a new tool.
 - Give each durable fact one owner. Use explicit types and stable error codes across boundaries. Add a new layer only for a real ownership, security, or reuse need.
 - Model application-owned data with explicit Rust structs and enums. Use typed Serde DTOs for every command, provider, and local-model request or response; do not pass `serde_json::Value`, string-keyed maps, or untyped objects across those boundaries. Parse external JSON into a typed DTO at ingress, reject unknown fields where the contract is closed, and map provider data into core-owned types. Use distinct newtypes or enums when two string or numeric values have different meanings.
-- Keep M0 setup honest. A placeholder screen must not claim that import, encryption, or analysis works before it does.
+- Keep the app honest. A placeholder screen must not claim that import, encryption, or analysis works before it does.
+
+## Scope and approval
+
+- Build features only from the approved slice of the active milestone in the [roadmap](docs/product/roadmap.md), and state its non-goals. A bug fix, security fix, or doc correction that stays inside the existing guarantees does not need a slice.
+- Stop for founder approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; start a new milestone; or expand a slice.
+- Update the affected docs, roadmap status, and evaluation status in the same PR as a behavior change.
 
 ## Required workflow
 
@@ -26,14 +39,17 @@ This is the canonical entry point for coding agents. Read it before changing cod
 2. Inspect nearby code and tests. State the intended behavior and any material uncertainty before a broad change.
 3. Make the smallest complete change. Do not copy product code or configuration from another project. Do not add speculative layers or tests.
 4. Run checks that match the risk. Review the full diff and scan for secrets or private activity data before a commit or push.
-5. Report what changed, what ran, what did not run, and any remaining risk. Never claim a test passed unless it ran.
+5. Report the user-visible outcome, what ran, what did not run, remaining risk, open decisions, and the next unblocked slice. Never claim a test passed unless it ran.
 
 ## Commands
 
+- Install locked Rust and desktop dependencies: `./scripts/setup-dev.sh`
 - Rust core tests: `cargo test -p effortline-core --locked`
+- Workspace tests: `cargo test --workspace --locked`
 - Rust core format: `cargo fmt --all --check`
 - Rust core lint: `cargo clippy -p effortline-core --all-targets --locked -- -D warnings`
 - Desktop and core lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- Desktop tests: `pnpm --dir apps/desktop test`
 - Desktop type check: `pnpm --dir apps/desktop check`
 - Desktop lint: `pnpm --dir apps/desktop lint`
 - Desktop format check: `pnpm --dir apps/desktop format:check`

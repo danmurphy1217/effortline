@@ -31,7 +31,7 @@ These rules apply to new and changed code. They make behavior clear without addi
 - Give retryable imports and writes a stable identity. Repeating the same operation must not silently create duplicate activities or overwrite an original file. Define duplicate, stale, and conflicting-source behavior before adding an adapter.
 - Make schema and backup changes recoverable. Test open and upgrade with existing data, interrupted writes, and restore before shipping a format change. Do not edit a migration that has reached testers.
 - Keep work bounded: file size, record count, memory, concurrency, time, and cancellation. A large or damaged export must not freeze the interface or grow without limit.
-- Log only safe diagnostics such as an operation ID, stage, count, duration, and stable error code. Do not log activity contents, routes, notes, raw model prompts, credentials, or full file paths. Do not add telemetry by default.
+- Log only safe diagnostics such as an operation ID, stage, count, duration, and stable error code. Do not log activity contents, routes, notes, raw model prompts, credentials, or full file paths. Do not add remote or product-analytics telemetry by default. Local diagnostic logs and traces must meet the [pre-release gate](delivery.md#pre-release-gate).
 
 ## Add dependencies with intent
 
