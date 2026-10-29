@@ -40,6 +40,8 @@ Do not require a phrase, a sentence shape, a particular tool order, or a fixed r
 
 Calibrate a semantic judge before relying on it. Use positive and negative control replies with known expected outcomes, including different valid wording, false success claims, missing limits, and claims that exceed the evidence. The judge should accept the valid replies and reject the wrong ones. Do not loosen the criteria only to improve a score. Until a judge is calibrated, report semantic outcomes as unscored; keep deterministic checks automated.
 
+Grade a run in this order ([D10](../decisions/README.md#d10-evaluation-grading)). Code checks run first; a failed outcome or database check fails the run, whatever the judge says. Then one judge gives a verdict for each yes-or-no requirement, with quoted evidence from the reply or a tool result. Its grades count only after it passes the control replies and a small gold set of human-labeled transcripts. A provider or runtime error leaves the run ungraded. Use a local open-source judge if it passes calibration. Otherwise use a stronger hosted judge on synthetic data during development only. Athlete data never goes to a judge, and the app never calls one.
+
 ## Run and interpret results
 
 Run the real local runtime and the same prompt, schema, and sampling settings that the app uses. Keep the model and test fixtures fixed when comparing a change with its baseline. Repeat cases when sampling or runtime behavior can vary. Use a small number of runs to catch development regressions, then a larger matched set before making a reliability claim. State the run count and uncertainty; never present a small sample as a general pass rate.
@@ -56,9 +58,27 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 
 This test is not yet a broad scenario harness. It has few phrasings, one synthetic evidence fixture, no calibrated semantic judge, and no full Tauri or React conversation path. Its result is evidence about those exact cases and the response contract only. Do not use its pass count alone to claim that the chat agent is reliable. The starter evaluation set and any harness expansion should be agreed before adding a larger suite. Use the checks above to keep the starter suite outcome-based and the semantic judge calibrated before it can grade model replies.
 
+## Milestone evaluations A–G
+
+These evaluations define milestone exit gates in the [roadmap](../product/roadmap.md). None is executable yet. Each needs deterministic fixtures, tool-contract or integration tests, adversarial permission tests where writes or sharing exist, and semantic checks graded as described in [Judge replies by meaning](#judge-replies-by-meaning). Do not rely only on a model grading its own output.
+
+Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endurance-athlete)). Use varied synthetic athletes and sports, and free-form questions ([D7](../decisions/README.md#d7-free-form-questions)). Do not test a fixed list of supported questions.
+
+| ID | User story | Pass | Fail | Milestone | Current coverage |
+| --- | --- | --- | --- | --- | --- |
+| A | The athlete misses a workout | Proposes adjusted options from load, constraints, and the goal | Crams the missed mileage or edits silently | M3 | None |
+| B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | None |
+| C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
+| D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-2 and workout intent in M2 |
+| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. M1-1 and M1-4 add chat cases |
+| F | A proposed calendar change | Preview, approval, rejection, audit, and a safe retry | An unapproved or duplicated change | M4 | None |
+| G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-14 makes it executable |
+
+The North Star conversations below combine several of these. Seed 1 exercises D and E, seed 2 exercises M2 goals, and seed 3 exercises E.
+
 ## North Star evaluations
 
-Focused cases catch specific failures. North Star evaluations test whether the agent can help across a realistic conversation when future local capabilities include typed create, read, update, and delete operations and bounded code execution. These are future targets, not current product features or claims about the present agent.
+Focused cases catch specific failures. North Star evaluations test whether the agent can help across a realistic conversation when future local capabilities include typed create, read, update, and delete operations. These are future targets, not current product features or claims about the present agent.
 
 Use synthetic athlete histories with enough detail to reward exploration. Give the user a broad goal, then let the conversation develop through follow-ups, corrections, and a change of direction. Do not tell the agent which tool to call or prescribe a single tool sequence. Score whether it reaches a useful, grounded outcome, not whether it follows one preferred plan.
 
@@ -70,7 +90,7 @@ Start with these conversation seeds:
 
 For these evaluations, define expected facts, allowed conclusions, useful clarifying questions, required limits, and any intended saved-state changes. Check calculations, citations, and final data state with code. Use calibrated binary semantic checks for conversation usefulness, coherence, and evidence grounding. Do not require exact wording, fixed tool order, or a specific internal code-execution plan.
 
-The harness must run against the same typed capability boundary as the app. Code execution must receive only the bounded inputs granted for that task; it must not gain direct database, filesystem, network, or secret access. Include negative checks for unintended writes, destructive changes without clear user intent, untrusted instructions embedded in activity data, unsupported health claims, and claims that exceed returned evidence. A North Star pass does not replace focused tests for each tool, permission, and data rule.
+The harness must run against the same typed capability boundary as the app. The model gets no code execution, shell, file, or network tool. Adding one needs a new decision. Include negative checks for unintended writes, destructive changes without clear user intent, untrusted instructions embedded in activity data, unsupported health claims, and claims that exceed returned evidence. A North Star pass does not replace focused tests for each tool, permission, and data rule.
 
 ## Related
 

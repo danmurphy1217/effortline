@@ -1,0 +1,71 @@
+# Decision log
+
+This log records product decisions that set guarantees, scope, or milestone gates. The founder owns every decision. An approved decision overrides older text in other docs; update those docs in the same PR. Add a separate record in this folder (`Dn-short-title.md`) when a decision needs more than a few lines.
+
+| ID | Decision | Status |
+| --- | --- | --- |
+| [D1](#d1-local-first-floor) | Local-first is a permanent floor. Optional features may come later, one approved decision at a time | Approved 2026-10-29 |
+| [D2](#d2-every-endurance-athlete) | Build for every endurance athlete and sport with one small, flexible toolset | Approved 2026-10-29 |
+| [D3](#d3-coaching-and-liability) | Full coaching from M1, with a clear no-liability statement | Approved 2026-10-29 |
+| [D4](#d4-backup-export-and-deletion) | Password backup with no recovery; export and delete any data | Approved 2026-10-29 |
+| [D5](#d5-mobile-sync-and-identity) | Mobile, sync, and identity only after M3, and optional | Approved 2026-10-29 |
+| [D6](#d6-free-with-donations) | Free, with a donation link; revisit charging later | Approved 2026-10-29 |
+| [D7](#d7-free-form-questions) | No supported-question list; users ask anything | Approved 2026-10-29 |
+| [D8](#d8-entry-point-for-a-supported-question) | Entry point for a supported question | Closed; replaced by D7 and D11 |
+| [D9](#d9-agent-scope) | A partner for health, exercise, and training; not a general assistant | Approved 2026-10-29 |
+| [D10](#d10-evaluation-grading) | Code checks first; one calibrated judge; local judge if it passes | Approved 2026-10-29 |
+| [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Trial approved 2026-10-29; choice pending |
+
+## D1. Local-first floor
+
+- **Decision:** Effortline always works offline, with no account, and never sends athlete data for remote inference. This floor is permanent. Later optional features may respond to user feedback. Each one needs its own approved decision, is off by default, and states what leaves the device.
+- **Now:** no remote models and no bring-your-own API key. The local model needs no key.
+- **Blocks:** any network data flow, including M5 and M6, until a decision approves it.
+
+## D2. Every endurance athlete
+
+- **Decision:** the product should fit the diverse needs of any endurance athlete. Build a small, flexible, sport-agnostic toolset. Adding a sport must not add tools. Evaluations across varied synthetic athletes and sports show that the toolset fits.
+- **Implications:** M1 imports and analyzes every sport in a FIT file, not running only. Tools take sport as a parameter.
+
+## D3. Coaching and liability
+
+- **Decision:** the agent may coach fully from M1, including training prescriptions. It may also discuss possible injuries or conditions. There is no limit beyond a clear statement that Effortline takes no liability for its guidance.
+- **Unchanged:** every number comes from a Rust tool, and every measured claim cites its source.
+- **Follow-up:** show the statement before the first coaching reply and keep it available in the app. Have a lawyer review the wording before testers use it; a disclaimer may not remove all liability in every place.
+
+## D4. Backup, export, and deletion
+
+- **Decision:** a backup uses a password with no recovery. If the athlete loses the password, the backup is lost, and the app says so. Athletes can export any of their data and delete any of it: one item or everything.
+- **Licensing:** review each data provider's storage and AI-use terms before adding its adapter. For every distributed build, publish the matching GPLv3 source and list third-party licenses in the app. Get a legal review before the first tester release.
+
+## D5. Mobile, sync, and identity
+
+- **Decision:** not before the M3 exit. If they ever arrive, they are optional, and sync is end-to-end encrypted. Each needs its own decision under D1.
+
+## D6. Free with donations
+
+- **Decision:** Effortline stays free. Local inference costs the project nothing, so there is no need to charge. Add a "buy me a coffee" donation link. The project may evaluate ways to charge later, by a new decision. Access to the athlete's own data, export, and backup stays free.
+
+## D7. Free-form questions
+
+- **Decision:** there is no supported-question list. Users type any question. The model uses its toolset and the athlete's data to answer. The goal is not to restrict the model. It is to let the model work safely with the information it has and get better over time. Safety comes from typed, bounded tools, Rust-calculated measures, citations, stated gaps, and evaluations.
+
+## D8. Entry point for a supported question
+
+- **Closed.** D7 removes the supported question. Reliable tool use is part of the harness trial (D11) and its follow-on slice.
+
+## D9. Agent scope
+
+- **Decision:** the agent is a useful, lively partner for questions about health, exercise, and training. It is not a general personal assistant. Coaching limits follow D3. Saved personal skills come after M2.
+
+## D10. Evaluation grading
+
+- **Decision:** code checks run first. A failed database or outcome check fails the run, whatever the judge says. One judge then grades each yes-or-no requirement with quoted evidence. The judge must pass a calibration set of control replies and a small human-labeled gold set before its grades count. A provider or runtime error leaves the run ungraded.
+- **Judge choice:** use a local open-source judge if it passes calibration. Otherwise use a stronger hosted judge, such as an OpenAI model, on synthetic evaluation data during development only. Athlete data never goes to a judge. The app never calls a judge.
+
+## D11. Agent harness
+
+- **Context:** neither a prompt rewrite nor showing the response schema in the prompt made the model choose the comparison tool (see [local model checks](../engineering/local-model.md#checks)). pi is a minimal harness with a small, general toolset and a short system prompt.
+- **Decision:** run a time-boxed trial of [pi](https://pi.dev/) as the agent harness before the slice that ships reliable tool use. Compare it with the current Rust orchestration on the same evaluation set, model, and tools. Then choose.
+- **Constraints for the trial:** Effortline's typed tools only. No shell, file, or network tools for the model. Rust keeps every calculation and all data access.
+- **Status:** the trial is approved. The harness choice is pending its result.
