@@ -399,6 +399,9 @@ pub enum ModelChatDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum RegisteredTrainingTool {
+    #[schemars(
+        description = "Compare the athlete's recent running pace with earlier runs. Use for questions about the athlete's running history, pace changes, or running patterns."
+    )]
     CompareRecentRunning,
 }
 
@@ -426,6 +429,9 @@ enum RawModelChatDecision {
         text: String,
     },
     CallTool {
+        #[schemars(
+            description = "Call the registered running comparison when the user asks about their own running history or changes over time."
+        )]
         tool: RawTrainingToolCall,
     },
 }
@@ -445,7 +451,11 @@ pub struct ModelCitation(pub String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplyScope {
+    #[schemars(
+        description = "A general answer that makes no claims about this athlete's history."
+    )]
     General,
+    #[schemars(description = "An answer grounded in the supplied Rust training result.")]
     Evidence,
 }
 
@@ -513,7 +523,7 @@ fn validate_chat_text(text: &str, scope: ReplyScope) -> Result<(), ChatDecisionR
         return Err(ChatDecisionRejection::EmptyOrTooLong);
     }
     let lower = text.to_ascii_lowercase();
-    if text.chars().any(|character| character.is_ascii_digit()) {
+    if scope == ReplyScope::Evidence && text.chars().any(|character| character.is_ascii_digit()) {
         return Err(ChatDecisionRejection::UnsupportedNumericClaim);
     }
     if [
@@ -532,31 +542,16 @@ fn validate_chat_text(text: &str, scope: ReplyScope) -> Result<(), ChatDecisionR
     }
     if scope == ReplyScope::General
         && [
-            "your pace",
-            "your runs",
-            "your recent",
-            "your previous",
-            "your consistency",
-            "your progress",
+            "your pace is",
+            "your pace improved",
+            "your runs were",
+            "your recent consistency is",
             "your training history",
-            "your heart rate",
-            "your running history",
-            "your training has",
-            "your activities",
-            "your current",
-            "your routine is",
-            "your training is",
-            "you already",
-            "you usually",
-            "you often",
-            "you have been",
-            "you've",
-            "you seem",
+            "your heart rate is",
             "you ran faster",
             "you ran slower",
             "you have improved",
-            "you are faster",
-            "you are slower",
+            "you've improved",
         ]
         .iter()
         .any(|phrase| lower.contains(phrase))
@@ -1193,6 +1188,8 @@ mod llama_runtime {
                 assert!(decision_schema.contains(action));
             }
             assert!(decision_schema.contains("compare_recent_running"));
+            assert!(decision_schema.contains("running history, pace changes, or running patterns"));
+            assert!(decision_schema.contains("grounded in the supplied Rust training result"));
             for schema in &schemas {
                 let serialized = serde_json::to_string(schema).unwrap();
                 assert!(serialized.contains("additionalProperties"));
@@ -1388,6 +1385,7 @@ mod tests {
             "A useful starting point is to keep most easy sessions comfortable.",
             "For general progress, steady training and enough recovery can help.",
             "I can discuss training ideas, but I cannot check the weather here.",
+            "A relaxed 20-minute run can be a useful easy session for some runners.",
         ];
         for text in general_replies {
             let reply = ModelChatDecision::Reply {
@@ -1423,7 +1421,7 @@ mod tests {
         );
 
         let unsupported_consistency = ModelChatDecision::Reply {
-            text: "Your recent consistency is strong.".into(),
+            text: "Your heart rate is dropping.".into(),
             scope: ReplyScope::General,
             citations: Vec::new(),
         };
@@ -1474,6 +1472,16 @@ mod tests {
                 validate_chat_decision(&decision, ModelChatPhase::RespondFromTool, true).is_err()
             );
         }
+
+        let general_number = ModelChatDecision::Reply {
+            text: "A relaxed 20-minute run can be useful for some runners.".into(),
+            scope: ReplyScope::General,
+            citations: Vec::new(),
+        };
+        assert_eq!(
+            validate_chat_decision(&general_number, ModelChatPhase::ChooseAction, false),
+            Ok(())
+        );
 
         let second_tool_call = ModelChatDecision::CallTool;
         assert_eq!(
@@ -1878,7 +1886,14 @@ mod tests {
             .expect("model should handle a follow-up turn");
         let follow_up_shape = match &follow_up_decision {
             ModelChatDecision::CallTool => "tool",
-            ModelChatDecision::Reply { .. } => "reply",
+            ModelChatDecision::Reply {
+                scope: ReplyScope::Evidence,
+                ..
+            } => "evidence_reply",
+            ModelChatDecision::Reply {
+                scope: ReplyScope::General,
+                ..
+            } => "general_reply",
             ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
         };
         let follow_up_validation = crate::investigation::validated_chat_decision(
@@ -1903,7 +1918,10 @@ mod tests {
         }
         let follow_up_ok = matches!(
             follow_up_validation,
-            Ok(ModelChatDecision::Reply { .. } | ModelChatDecision::CallTool)
+            Ok(ModelChatDecision::Reply {
+                scope: ReplyScope::Evidence,
+                ..
+            })
         );
 
         let ambiguous = ModelChatRequest {
@@ -1940,6 +1958,7 @@ mod tests {
             "What will the weather be like tomorrow?",
         ];
         let mut general_ok = 0;
+        let mut general_shapes = Vec::new();
         for question in general {
             let request = ModelChatRequest {
                 phase: ModelChatPhase::ChooseAction,
@@ -1954,6 +1973,18 @@ mod tests {
             let decision = runtime
                 .chat_turn(&path, &request, &mut stage)
                 .expect("model should respond to a general or out-of-scope question");
+            general_shapes.push(match &decision {
+                ModelChatDecision::CallTool => "tool",
+                ModelChatDecision::Reply {
+                    scope: ReplyScope::General,
+                    ..
+                } => "general_reply",
+                ModelChatDecision::Reply {
+                    scope: ReplyScope::Evidence,
+                    ..
+                } => "evidence_reply",
+                ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
+            });
             let validation = validate_chat_decision(&decision, ModelChatPhase::ChooseAction, false);
             if let Err(reason) = validation {
                 eprintln!("synthetic general response rejected: {reason:?}");
@@ -2014,6 +2045,10 @@ mod tests {
         );
         if let Err(reason) = validation {
             eprintln!("synthetic evidence response rejected: {reason:?}");
+            eprintln!(
+                "synthetic evidence decision rejection: {:?}",
+                validate_chat_decision(&result_decision, ModelChatPhase::RespondFromTool, true)
+            );
             if let ModelChatDecision::Reply { text, scope, .. } = &result_decision {
                 if *scope == ReplyScope::Evidence {
                     eprintln!(
@@ -2035,7 +2070,7 @@ mod tests {
                 .text
                 .contains("Device details are mixed or missing");
 
-        eprintln!("synthetic chat evaluation: paraphrase tool calls {calls_tool}/2 ({route_shapes:?}); follow-up {follow_up_ok} ({follow_up_shape}); ambiguity {ambiguity_ok} ({ambiguous_shape}); general and out-of-scope replies {general_ok}/2; sparse Rust fallback {sparse_ok}; model hypothesis accepted {grounded}; evidence-grounded Rust fallback {fallback_safe}");
+        eprintln!("synthetic chat evaluation: paraphrase tool calls {calls_tool}/2 ({route_shapes:?}); follow-up {follow_up_ok} ({follow_up_shape}); ambiguity {ambiguity_ok} ({ambiguous_shape}); general and out-of-scope replies {general_ok}/2 ({general_shapes:?}); sparse Rust fallback {sparse_ok}; model hypothesis accepted {grounded}; evidence-grounded Rust fallback {fallback_safe}");
         assert_eq!(calls_tool, 2, "paraphrases should select the Rust tool");
         assert!(
             follow_up_ok,

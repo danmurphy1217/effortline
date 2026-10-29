@@ -484,9 +484,10 @@ pub(super) fn validated_chat_decision(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EvidenceReplyRejection {
     UnsupportedCause,
-    MissingHypothesisMarker,
-    PersonalOrMeasuredClaim,
+    UnsupportedPaceDirection,
+    UnsupportedPersonalClaim,
     InsufficientData,
+    MissingComparison,
 }
 
 pub(super) fn validate_evidence_reply(
@@ -502,6 +503,9 @@ pub(super) fn validate_evidence_reply(
         "driven by",
         "explained by",
         "as a result of",
+        "helped your",
+        "made your",
+        "led to",
     ]
     .iter()
     .any(|phrase| lower.contains(phrase));
@@ -513,26 +517,34 @@ pub(super) fn validate_evidence_reply(
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
-    let personal_or_measured_terms = [
-        "you", "your", "athlete", "faster", "slower", "quicker", "similar", "improved", "declined",
-    ];
-    let marked_as_hypothesis = ["possible", "possibly", "may", "might", "could", "can"]
+    let pace_direction = match &evidence.response {
+        InvestigationResponse::Compared { pace, .. } if pace.change_percent < 0.0 => Some(true),
+        InvestigationResponse::Compared { pace, .. } if pace.change_percent > 0.0 => Some(false),
+        InvestigationResponse::Compared { .. } => None,
+        InvestigationResponse::InsufficientData { .. } => {
+            return Err(EvidenceReplyRejection::InsufficientData);
+        }
+        InvestigationResponse::Error { .. } => {
+            return Err(EvidenceReplyRejection::MissingComparison);
+        }
+    };
+    let says_faster = ["faster", "quicker", "improved"]
         .iter()
         .any(|word| words.contains(word));
-    if !marked_as_hypothesis {
-        return Err(EvidenceReplyRejection::MissingHypothesisMarker);
-    }
-    if words
+    let says_slower = ["slower", "declined"]
         .iter()
-        .any(|word| personal_or_measured_terms.contains(word))
+        .any(|word| words.contains(word));
+    if (says_faster && pace_direction != Some(true))
+        || (says_slower && pace_direction != Some(false))
     {
-        return Err(EvidenceReplyRejection::PersonalOrMeasuredClaim);
+        return Err(EvidenceReplyRejection::UnsupportedPaceDirection);
     }
-    if matches!(
-        evidence.response,
-        InvestigationResponse::InsufficientData { .. }
-    ) {
-        return Err(EvidenceReplyRejection::InsufficientData);
+    let refers_to_athlete = words.contains(&"your");
+    let offers_a_possibility = ["possible", "possibly", "may", "might", "could"]
+        .iter()
+        .any(|word| words.contains(word));
+    if refers_to_athlete && !offers_a_possibility && !says_faster && !says_slower {
+        return Err(EvidenceReplyRejection::UnsupportedPersonalClaim);
     }
     Ok(())
 }
@@ -1408,11 +1420,37 @@ mod tests {
         };
         assert_eq!(
             validated_chat_decision(
-                decision("Your recent pace improved."),
+                decision("Your recent runs were faster."),
+                ModelChatPhase::ChooseAction,
+                Some(&evidence),
+            )
+            .unwrap(),
+            decision("Your recent runs were faster.")
+        );
+        assert_eq!(
+            validated_chat_decision(
+                decision("Your recent runs were slower."),
                 ModelChatPhase::ChooseAction,
                 Some(&evidence),
             ),
             Err(TrainingChatError::UnsafeModelResponse)
+        );
+        assert_eq!(
+            validated_chat_decision(
+                decision("Your endurance is growing."),
+                ModelChatPhase::ChooseAction,
+                Some(&evidence),
+            ),
+            Err(TrainingChatError::UnsafeModelResponse)
+        );
+        assert_eq!(
+            validated_chat_decision(
+                decision("Your recovery could affect how a run feels."),
+                ModelChatPhase::ChooseAction,
+                Some(&evidence),
+            )
+            .unwrap(),
+            decision("Your recovery could affect how a run feels.")
         );
         assert_eq!(
             validated_chat_decision(
