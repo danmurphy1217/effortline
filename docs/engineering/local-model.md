@@ -18,7 +18,7 @@ The app tells users to allow about 1.3 GB of free storage. The artifact is downl
 
 All model instructions live in separate Markdown files under `apps/desktop/src-tauri/prompts/`. Rust includes those files at build time. Keep prompt wording out of Rust string literals so it can be reviewed and changed in one place. Follow the [prompt-writing guide](prompt-writing.md) when you change one.
 
-Every model response uses a JSON Schema derived from its Rust response DTO with `schemars`. The schema is passed with the typed chat request; llama.cpp's common sampler constrains generated tokens and accounts for the chat template's generation prefix. Rust still deserializes the response and runs its citation, phase, and safety checks. Prompts describe response behavior but do not repeat JSON shapes. Normal tests compile every response schema to a llama.cpp grammar. The opt-in Apple Silicon test exercises constrained generation with synthetic questions and evidence.
+Every model response uses a JSON Schema derived from its Rust response DTO with `schemars`. The schema is passed with the typed chat request; llama.cpp's common sampler constrains generated tokens and accounts for the chat template's generation prefix. llama.cpp turns the schema into a grammar only; it does not add the schema to the prompt. The model sees only the prompt's description of each action. Rust still deserializes the response and runs its citation, phase, and safety checks. Prompts describe response behavior but do not repeat JSON shapes. Normal tests compile every response schema to a llama.cpp grammar. The opt-in Apple Silicon test exercises constrained generation with synthetic questions and evidence.
 
 The macOS debug app built for this change is about 57.9 MiB because the Metal runtime is linked into the app. The model card does not specify a minimum RAM requirement. On this M4 Pro with 48 GiB, the synthetic evaluation measured model-file verification at 45.2 seconds in an unoptimized debug build. Optimizing only the `sha2` dependency in dev and test profiles reduced that check to about 2.3 seconds. The first Metal kernel compilation took 15.6 seconds; a warm initialization took about 0.046 seconds. Peak resident memory was about 1.9 GB.
 
@@ -44,17 +44,17 @@ cargo test -p effortline-desktop --locked evaluate_local_model_with_synthetic_in
 
 The evaluation prints verification, model-load, inference timings, and aggregate counts for grounding, citation validity, sparse-data response, and the unsafe-advice guard. It fails if any synthetic case produces an invalid or unsafe explanation. It does not print or save prompts, outputs, or activity details.
 
-The flexible chat evaluation uses only synthetic questions and evidence:
+The flexible chat evaluation uses only synthetic questions and synthetic saved activities:
 
 ```sh
-cargo test -p effortline-desktop --locked evaluate_local_model_with_synthetic_chat_cases -- --ignored --nocapture
+cargo test -p effortline-desktop --locked evaluate_local_model_with_typed_synthetic_chat_cases -- --ignored --nocapture
 ```
 
-The latest M4 Pro run with Rust-derived output schemas produced typed results for every attempted chat response. The broader behavior evaluation did not pass: the model selected the Rust tool for 0 of 2 paraphrases, and its follow-up made an unsupported numeric claim. Rust rejected that follow-up; the measured-evidence fallback passed. The ambiguity check and general hypothesis passed, but the general and out-of-scope reply checks did not. This confirms response-shape enforcement, not flexible chat quality. Do not treat flexible model chat as validated.
+See [Current chat evaluation](agent-evaluations.md#current-chat-evaluation) for its cases, checks, and latest result. In that result, the model did not choose the comparison tool for any question about saved runs, so the chat showed no measured comparison. Do not treat flexible model chat as validated.
 
 The synthetic investigation evaluation also did not pass all checks. Typed explanation output parsed for all three cases. Rust accepted 2 of 3 explanations; the third cited an alias that was not present in the supplied evidence. The sparse-data text check passed 0 of 1 cases, and the unsafe-advice guard passed 3 of 3. On this M4 Pro debug run, artifact verification took 2.39 s. The three model calls took 1.19 s, 0.90 s, and 0.50 s, including model load, generation, and output parsing. This is one local run, not a performance guarantee.
 
-Normal Rust tests cover closed typed actions, safe fallback text, staged conversation history, pace-direction checks, unsupported causal language, citation validation, and sparse results without downloading or running model weights.
+Normal Rust tests cover closed typed actions, safe fallback text, staged conversation history, pace-direction checks, unsupported causal language, citation validation, and sparse results without downloading or running model weights. They also run whole chat turns with scripted model decisions against a synthetic encrypted library.
 
 ## Primary sources
 

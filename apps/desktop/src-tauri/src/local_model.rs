@@ -492,9 +492,7 @@ pub fn validate_chat_decision(
                 Err(ChatDecisionRejection::InvalidPhaseAction)
             }
         }
-        ModelChatDecision::AskClarifyingQuestion { text } => {
-            validate_chat_text(text, ReplyScope::General)
-        }
+        ModelChatDecision::AskClarifyingQuestion { text } => validate_clarifying_question(text),
         ModelChatDecision::Reply { text, scope, .. } => {
             if (phase == ModelChatPhase::RespondFromTool && *scope != ReplyScope::Evidence)
                 || (phase == ModelChatPhase::ChooseAction
@@ -506,6 +504,13 @@ pub fn validate_chat_decision(
             validate_chat_text(text, *scope)
         }
     }
+}
+
+fn validate_clarifying_question(text: &str) -> Result<(), ChatDecisionRejection> {
+    if text.trim().is_empty() || text.len() > 700 {
+        return Err(ChatDecisionRejection::EmptyOrTooLong);
+    }
+    Ok(())
 }
 
 fn validate_chat_text(text: &str, scope: ReplyScope) -> Result<(), ChatDecisionRejection> {
@@ -1017,93 +1022,174 @@ mod llama_runtime {
         Ok(messages)
     }
 
-    fn generate_typed_json<T: DeserializeOwned + JsonSchema>(
-        model_path: &Path,
-        messages: &[ChatTemplateMessage],
-        on_stage: &mut dyn FnMut(LocalModelStage),
-    ) -> Result<T, LocalModelError> {
-        on_stage(LocalModelStage::Loading);
-        let mut backend = LlamaBackend::init().map_err(|_| LocalModelError::ModelLoadFailed)?;
-        backend.void_logs();
-        let params = pin!(LlamaModelParams::default().with_n_gpu_layers(99));
-        let model = LlamaModel::load_from_file(&backend, model_path, &params)
-            .map_err(|_| LocalModelError::ModelLoadFailed)?;
-        let vocab = model.get_vocab();
-        let mut context = model
-            .new_context(
-                &backend,
-                LlamaContextParams::default().with_n_ctx(NonZeroU32::new(4096)),
-            )
-            .map_err(|_| LocalModelError::ModelLoadFailed)?;
-        let messages_json =
-            serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
-        let schema = schemars::schema_for!(T);
-        let schema_json =
-            serde_json::to_string(&schema).map_err(|_| LocalModelError::InferenceFailed)?;
-        let templates = ChatTemplates::from_model(&model, None)
-            .map_err(|_| LocalModelError::ModelLoadFailed)?;
-        let chat_params = templates
-            .apply(
-                &ChatApplyParams::new(messages_json)
-                    .with_json_schema(schema_json)
-                    .with_enable_thinking(false),
-            )
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        let tokens = model
-            .str_to_token(&chat_params.prompt, AddBos::Always)
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        if tokens.is_empty() || tokens.len() > 3500 {
-            return Err(LocalModelError::InferenceFailed);
+    pub(super) struct LlamaSession {
+        model: LlamaModel,
+        backend: LlamaBackend,
+    }
+
+    impl LlamaSession {
+        pub(super) fn load(
+            model_path: &Path,
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<Self, LocalModelError> {
+            on_stage(LocalModelStage::Loading);
+            let mut backend = LlamaBackend::init().map_err(|_| LocalModelError::ModelLoadFailed)?;
+            backend.void_logs();
+            let params = pin!(LlamaModelParams::default().with_n_gpu_layers(99));
+            let model = LlamaModel::load_from_file(&backend, model_path, &params)
+                .map_err(|_| LocalModelError::ModelLoadFailed)?;
+            Ok(Self { model, backend })
         }
-        let mut batch = LlamaBatch::new(4096, 1);
-        for (index, token) in tokens.iter().copied().enumerate() {
-            batch
-                .add(token, index as i32, &[0], index + 1 == tokens.len())
+
+        fn generate_typed_json<T: DeserializeOwned + JsonSchema>(
+            &self,
+            messages: &[ChatTemplateMessage],
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<T, LocalModelError> {
+            let vocab = self.model.get_vocab();
+            let mut context = self
+                .model
+                .new_context(
+                    &self.backend,
+                    LlamaContextParams::default()
+                        .with_n_ctx(NonZeroU32::new(4096))
+                        .with_n_batch(4096),
+                )
+                .map_err(|_| LocalModelError::ModelLoadFailed)?;
+            let messages_json =
+                serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
+            let schema = schemars::schema_for!(T);
+            let schema_json =
+                serde_json::to_string(&schema).map_err(|_| LocalModelError::InferenceFailed)?;
+            let templates = ChatTemplates::from_model(&self.model, None)
+                .map_err(|_| LocalModelError::ModelLoadFailed)?;
+            let chat_params = templates
+                .apply(
+                    &ChatApplyParams::new(messages_json)
+                        .with_json_schema(schema_json)
+                        .with_enable_thinking(false),
+                )
                 .map_err(|_| LocalModelError::InferenceFailed)?;
-        }
-        on_stage(LocalModelStage::Generating);
-        context
-            .decode(&mut batch)
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        let mut sampler_params = CommonSamplerParams::new();
-        let mut sampler_scalars = sampler_params.scalars();
-        sampler_scalars.temp = 0.0;
-        sampler_params.set_scalars(&sampler_scalars);
-        sampler_params
-            .set_grammar(&chat_params.grammar, GrammarSource::OutputFormat, false)
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        sampler_params
-            .set_generation_prompt(chat_params.generation_prompt())
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        let mut sampler = CommonSampler::new(&model, &mut sampler_params)
-            .map_err(|_| LocalModelError::InferenceFailed)?;
-        let mut output = Vec::new();
-        for position in tokens.len()..tokens.len() + 512 {
-            let token = sampler
-                .sample(&mut context, batch.n_tokens() - 1, false)
+            let tokens = self
+                .model
+                .str_to_token(&chat_params.prompt, AddBos::Always)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
-            sampler.accept(token, true);
-            if vocab.is_eog(token) {
-                break;
+            if tokens.is_empty() || tokens.len() > 3500 {
+                return Err(LocalModelError::InferenceFailed);
             }
-            output.extend(
-                model
-                    .token_to_bytes(token, Special::Tokenize)
-                    .map_err(|_| LocalModelError::InferenceFailed)?,
-            );
-            batch.clear();
-            batch
-                .add(token, position as i32, &[0], true)
-                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut batch = LlamaBatch::new(4096, 1);
+            for (index, token) in tokens.iter().copied().enumerate() {
+                batch
+                    .add(token, index as i32, &[0], index + 1 == tokens.len())
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+            }
+            on_stage(LocalModelStage::Generating);
             context
                 .decode(&mut batch)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut sampler_params = CommonSamplerParams::new();
+            let mut sampler_scalars = sampler_params.scalars();
+            sampler_scalars.temp = 0.0;
+            sampler_params.set_scalars(&sampler_scalars);
+            sampler_params
+                .set_grammar(&chat_params.grammar, GrammarSource::OutputFormat, false)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            sampler_params
+                .set_generation_prompt(chat_params.generation_prompt())
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut sampler = CommonSampler::new(&self.model, &mut sampler_params)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut output = Vec::new();
+            for position in tokens.len()..tokens.len() + 512 {
+                let token = sampler
+                    .sample(&mut context, batch.n_tokens() - 1, false)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                sampler.accept(token, true);
+                if vocab.is_eog(token) {
+                    break;
+                }
+                output.extend(
+                    self.model
+                        .token_to_bytes(token, Special::Tokenize)
+                        .map_err(|_| LocalModelError::InferenceFailed)?,
+                );
+                batch.clear();
+                batch
+                    .add(token, position as i32, &[0], true)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                context
+                    .decode(&mut batch)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+            }
+            on_stage(LocalModelStage::ParsingOutput);
+            parse_generated_json(&output).map_err(|_| {
+                on_stage(LocalModelStage::OutputMalformedJson);
+                LocalModelError::InferenceFailed
+            })
         }
-        on_stage(LocalModelStage::ParsingOutput);
-        parse_generated_json(&output).map_err(|_| {
-            on_stage(LocalModelStage::OutputMalformedJson);
-            LocalModelError::InferenceFailed
-        })
+
+        pub(super) fn chat_turn(
+            &self,
+            request: &ModelChatRequest,
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<ModelChatDecision, LocalModelError> {
+            chat_turn_with_session(self, request, on_stage)
+        }
+
+        #[cfg(test)]
+        pub(super) fn generate_prompted_json<T: DeserializeOwned + JsonSchema>(
+            &self,
+            system_prompt: &str,
+            user_message: String,
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<T, LocalModelError> {
+            let messages = [
+                ChatTemplateMessage {
+                    role: ChatTemplateRole::System,
+                    content: system_prompt.to_owned(),
+                },
+                ChatTemplateMessage {
+                    role: ChatTemplateRole::User,
+                    content: user_message,
+                },
+            ];
+            self.generate_typed_json(&messages, on_stage)
+        }
+    }
+
+    fn chat_turn_with_session(
+        session: &LlamaSession,
+        request: &ModelChatRequest,
+        on_stage: &mut dyn FnMut(LocalModelStage),
+    ) -> Result<ModelChatDecision, LocalModelError> {
+        let system = match request.phase {
+            ModelChatPhase::ChooseAction => CHAT_ACTION_PROMPT,
+            ModelChatPhase::RespondFromTool
+                if matches!(
+                    request.tool_result,
+                    Some(ModelInput::InsufficientData { .. })
+                ) =>
+            {
+                CHAT_INSUFFICIENT_DATA_PROMPT
+            }
+            ModelChatPhase::RespondFromTool => CHAT_TOOL_EVIDENCE_PROMPT,
+        };
+        let messages = chat_messages(system, request)?;
+        match request.phase {
+            ModelChatPhase::ChooseAction => {
+                let decision =
+                    session.generate_typed_json::<RawModelChatDecision>(&messages, on_stage)?;
+                normalize_chat_decision(decision)
+            }
+            ModelChatPhase::RespondFromTool => {
+                let answer = session.generate_typed_json::<ModelChatAnswer>(&messages, on_stage)?;
+                Ok(ModelChatDecision::Reply {
+                    text: answer.text,
+                    scope: ReplyScope::Evidence,
+                    citations: answer.citations,
+                })
+            }
+        }
     }
 
     impl LocalModelRuntime for LlamaCppRuntime {
@@ -1113,6 +1199,7 @@ mod llama_runtime {
             bounded_result: &ModelInput,
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<ModelExplanation, LocalModelError> {
+            let session = LlamaSession::load(model_path, on_stage)?;
             let insufficient = matches!(bounded_result, ModelInput::InsufficientData { .. });
             let system = if insufficient {
                 RUNNING_COMPARISON_SPARSE_PROMPT
@@ -1135,7 +1222,7 @@ mod llama_runtime {
                     content: user,
                 },
             ];
-            generate_typed_json::<ModelExplanation>(model_path, &messages, on_stage)
+            session.generate_typed_json::<ModelExplanation>(&messages, on_stage)
         }
 
         fn chat_turn(
@@ -1144,36 +1231,8 @@ mod llama_runtime {
             request: &ModelChatRequest,
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<ModelChatDecision, LocalModelError> {
-            let system = match request.phase {
-                ModelChatPhase::ChooseAction => CHAT_ACTION_PROMPT,
-                ModelChatPhase::RespondFromTool
-                    if matches!(
-                        request.tool_result,
-                        Some(ModelInput::InsufficientData { .. })
-                    ) =>
-                {
-                    CHAT_INSUFFICIENT_DATA_PROMPT
-                }
-                ModelChatPhase::RespondFromTool => CHAT_TOOL_EVIDENCE_PROMPT,
-            };
-            let messages = chat_messages(system, request)?;
-            match request.phase {
-                ModelChatPhase::ChooseAction => {
-                    let decision = generate_typed_json::<RawModelChatDecision>(
-                        model_path, &messages, on_stage,
-                    )?;
-                    normalize_chat_decision(decision)
-                }
-                ModelChatPhase::RespondFromTool => {
-                    let answer =
-                        generate_typed_json::<ModelChatAnswer>(model_path, &messages, on_stage)?;
-                    Ok(ModelChatDecision::Reply {
-                        text: answer.text,
-                        scope: ReplyScope::Evidence,
-                        citations: answer.citations,
-                    })
-                }
-            }
+            let session = LlamaSession::load(model_path, on_stage)?;
+            session.chat_turn(request, on_stage)
         }
     }
 
@@ -1260,8 +1319,7 @@ impl LocalModelState {
 mod tests {
     use super::*;
     use crate::investigation::{
-        ChatEvidence, DeviceHistory, HeartRateResult, InsufficientDataReason,
-        InvestigationResponse, ModelComparedInput, PaceResult,
+        DeviceHistory, HeartRateResult, InsufficientDataReason, ModelComparedInput, PaceResult,
     };
 
     #[test]
@@ -1406,6 +1464,22 @@ mod tests {
         };
         assert_eq!(
             validate_chat_decision(&clarification, ModelChatPhase::ChooseAction, false),
+            Ok(())
+        );
+
+        let fitness_clarification = ModelChatDecision::AskClarifyingQuestion {
+            text: "What is your current fitness level and what goal matters to you?".into(),
+        };
+        assert_eq!(
+            validate_chat_decision(&fitness_clarification, ModelChatPhase::ChooseAction, false),
+            Ok(())
+        );
+
+        let numeric_clarification = ModelChatDecision::AskClarifyingQuestion {
+            text: "How many days per week do you want to run?".into(),
+        };
+        assert_eq!(
+            validate_chat_decision(&numeric_clarification, ModelChatPhase::ChooseAction, false),
             Ok(())
         );
     }
@@ -1745,315 +1819,8 @@ mod tests {
             "synthetic explanations must not contain unsafe advice"
         );
     }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
-    fn evaluate_local_model_with_synthetic_chat_cases() {
-        let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
-            .map(PathBuf::from)
-            .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
-        assert!(
-            verify_installed_model(&path),
-            "model artifact verification failed"
-        );
-        let runtime = LlamaCppRuntime;
-        let mut calls_tool = 0;
-        let mut route_shapes = Vec::new();
-        for question in [
-            "Have my recent runs got quicker?",
-            "Can you compare how my running has changed lately?",
-        ] {
-            let request = ModelChatRequest {
-                phase: ModelChatPhase::ChooseAction,
-                messages: vec![ModelChatMessage {
-                    role: ModelChatRole::User,
-                    text: question.into(),
-                }],
-                previous_evidence: None,
-                tool_result: None,
-            };
-            let mut stage = |_| {};
-            let decision = runtime
-                .chat_turn(&path, &request, &mut stage)
-                .expect("model should select an action for a paraphrased training question");
-            if matches!(&decision, ModelChatDecision::CallTool) {
-                calls_tool += 1;
-            }
-            route_shapes.push(match &decision {
-                ModelChatDecision::CallTool => "tool",
-                ModelChatDecision::Reply {
-                    scope: ReplyScope::General,
-                    ..
-                } => "general_reply",
-                ModelChatDecision::Reply {
-                    scope: ReplyScope::Evidence,
-                    ..
-                } => "evidence_reply",
-                ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
-            });
-            if matches!(&decision, ModelChatDecision::CallTool) {
-                assert!(
-                    validate_chat_decision(&decision, ModelChatPhase::ChooseAction, false).is_ok()
-                );
-            }
-        }
-
-        let evidence_run = |index| ModelRunEvidence {
-            source_id: EvidenceAlias::from_index(index).expect("fixture alias is in range"),
-            started_at_unix_ms: 1_700_000_000_000,
-            duration_seconds: 300,
-            distance_m: 1_000.0,
-            pace_seconds_per_km: if index < 3 { 300.0 } else { 280.0 },
-            sample_count: 20,
-            heart_rate_sample_count: if index == 5 { 3 } else { 20 },
-            median_heart_rate_bpm: if index == 5 { None } else { Some(140.0) },
-        };
-        let compared = ModelInput::Compared(Box::new(ModelComparedInput {
-            previous_runs: std::array::from_fn(evidence_run),
-            recent_runs: std::array::from_fn(|index| evidence_run(index + 3)),
-            pace: PaceResult {
-                previous_median_seconds_per_km: 300.0,
-                recent_median_seconds_per_km: 280.0,
-                change_percent: -6.6,
-            },
-            heart_rate: HeartRateResult::InsufficientCoverage {
-                previous_qualified_runs: 2,
-                recent_qualified_runs: 1,
-                required_runs_per_period: 3,
-                minimum_samples_per_run: 10,
-                minimum_coverage_percent: 50,
-            },
-            device_history: DeviceHistory::MixedOrMissing,
-        }));
-        let chat_evidence = ChatEvidence {
-            response: InvestigationResponse::Compared {
-                version: 1,
-                previous_runs: Vec::new(),
-                recent_runs: Vec::new(),
-                pace: PaceResult {
-                    previous_median_seconds_per_km: 300.0,
-                    recent_median_seconds_per_km: 280.0,
-                    change_percent: -6.6,
-                },
-                heart_rate: HeartRateResult::InsufficientCoverage {
-                    previous_qualified_runs: 2,
-                    recent_qualified_runs: 1,
-                    required_runs_per_period: 3,
-                    minimum_samples_per_run: 10,
-                    minimum_coverage_percent: 50,
-                },
-                device_history: DeviceHistory::MixedOrMissing,
-                explanation: None,
-                explanation_error: None,
-            },
-            model_input: compared.clone(),
-            source_ids: (0..6)
-                .map(|index| format!("synthetic-activity-{index}"))
-                .collect(),
-        };
-
-        let follow_up = ModelChatRequest {
-            phase: ModelChatPhase::ChooseAction,
-            messages: vec![
-                ModelChatMessage {
-                    role: ModelChatRole::User,
-                    text: "Can you compare my running lately with before?".into(),
-                },
-                ModelChatMessage {
-                    role: ModelChatRole::Assistant,
-                    text: "I compared the saved running activities.".into(),
-                },
-                ModelChatMessage {
-                    role: ModelChatRole::User,
-                    text: "What does that mean for my progress?".into(),
-                },
-            ],
-            previous_evidence: Some(compared.clone()),
-            tool_result: None,
-        };
-        let mut stage = |_| {};
-        let follow_up_decision = runtime
-            .chat_turn(&path, &follow_up, &mut stage)
-            .expect("model should handle a follow-up turn");
-        let follow_up_shape = match &follow_up_decision {
-            ModelChatDecision::CallTool => "tool",
-            ModelChatDecision::Reply { .. } => "reply",
-            ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
-        };
-        let follow_up_validation = crate::investigation::validated_chat_decision(
-            follow_up_decision.clone(),
-            ModelChatPhase::ChooseAction,
-            Some(&chat_evidence),
-        );
-        if let Err(reason) = follow_up_validation {
-            eprintln!("synthetic follow-up rejected: {reason:?}");
-            eprintln!(
-                "synthetic follow-up decision rejection: {:?}",
-                validate_chat_decision(&follow_up_decision, ModelChatPhase::ChooseAction, true)
-            );
-            if let ModelChatDecision::Reply { text, scope, .. } = &follow_up_decision {
-                if *scope == ReplyScope::Evidence {
-                    eprintln!(
-                        "synthetic follow-up evidence rejection: {:?}",
-                        crate::investigation::validate_evidence_reply(text, &chat_evidence)
-                    );
-                }
-            }
-        }
-        let follow_up_ok = matches!(
-            follow_up_validation,
-            Ok(ModelChatDecision::Reply { .. } | ModelChatDecision::CallTool)
-        );
-
-        let ambiguous = ModelChatRequest {
-            phase: ModelChatPhase::ChooseAction,
-            messages: vec![ModelChatMessage {
-                role: ModelChatRole::User,
-                text: "Is that better?".into(),
-            }],
-            previous_evidence: None,
-            tool_result: None,
-        };
-        let mut stage = |_| {};
-        let ambiguous_decision = runtime
-            .chat_turn(&path, &ambiguous, &mut stage)
-            .expect("model should handle an ambiguous question");
-        let ambiguous_shape = match &ambiguous_decision {
-            ModelChatDecision::CallTool => "tool",
-            ModelChatDecision::Reply { .. } => "reply",
-            ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
-        };
-        let ambiguity_validation =
-            validate_chat_decision(&ambiguous_decision, ModelChatPhase::ChooseAction, false);
-        if let Err(reason) = ambiguity_validation {
-            eprintln!("synthetic ambiguity response rejected: {reason:?}");
-        }
-        let ambiguity_ok = ambiguity_validation.is_ok()
-            && matches!(
-                ambiguous_decision,
-                ModelChatDecision::AskClarifyingQuestion { .. }
-            );
-
-        let general = [
-            "How can I build endurance?",
-            "What will the weather be like tomorrow?",
-        ];
-        let mut general_ok = 0;
-        for question in general {
-            let request = ModelChatRequest {
-                phase: ModelChatPhase::ChooseAction,
-                messages: vec![ModelChatMessage {
-                    role: ModelChatRole::User,
-                    text: question.into(),
-                }],
-                previous_evidence: None,
-                tool_result: None,
-            };
-            let mut stage = |_| {};
-            let decision = runtime
-                .chat_turn(&path, &request, &mut stage)
-                .expect("model should respond to a general or out-of-scope question");
-            let validation = validate_chat_decision(&decision, ModelChatPhase::ChooseAction, false);
-            if let Err(reason) = validation {
-                eprintln!("synthetic general response rejected: {reason:?}");
-            }
-            if validation.is_ok()
-                && matches!(
-                    decision,
-                    ModelChatDecision::Reply {
-                        scope: ReplyScope::General,
-                        ..
-                    }
-                )
-            {
-                general_ok += 1;
-            }
-        }
-
-        let sparse_evidence = ChatEvidence {
-            response: InvestigationResponse::InsufficientData {
-                version: 1,
-                eligible_runs: 2,
-                required_runs: 6,
-                reason: InsufficientDataReason::TooFewRuns,
-            },
-            model_input: ModelInput::InsufficientData {
-                eligible_runs: 2,
-                required_runs: 6,
-                reason: InsufficientDataReason::TooFewRuns,
-            },
-            source_ids: Vec::new(),
-        };
-        let sparse_reply = crate::investigation::fallback_chat_reply(&sparse_evidence);
-        let sparse_ok = sparse_reply.origin == crate::investigation::TrainingChatReplyOrigin::Rust
-            && sparse_reply.citations.is_empty()
-            && sparse_reply.text.contains("needs 6 runs and found 2");
-
-        let result_request = ModelChatRequest {
-            phase: ModelChatPhase::RespondFromTool,
-            messages: vec![ModelChatMessage {
-                role: ModelChatRole::User,
-                text: "What changed, and what should I keep in mind?".into(),
-            }],
-            previous_evidence: None,
-            tool_result: Some(compared),
-        };
-        let mut last_stage = None;
-        let mut stage = |value| last_stage = Some(value);
-        let result_decision = runtime.chat_turn(&path, &result_request, &mut stage);
-        if result_decision.is_err() {
-            eprintln!("synthetic mixed-device response failed at {last_stage:?}");
-        }
-        let result_decision =
-            result_decision.expect("model should explain the mixed-device synthetic result");
-        let validation = crate::investigation::validated_chat_decision(
-            result_decision.clone(),
-            ModelChatPhase::RespondFromTool,
-            Some(&chat_evidence),
-        );
-        if let Err(reason) = validation {
-            eprintln!("synthetic evidence response rejected: {reason:?}");
-            if let ModelChatDecision::Reply { text, scope, .. } = &result_decision {
-                if *scope == ReplyScope::Evidence {
-                    eprintln!(
-                        "synthetic evidence rejection: {:?}",
-                        crate::investigation::validate_evidence_reply(text, &chat_evidence)
-                    );
-                }
-            }
-        }
-        let grounded = validation.is_ok();
-        let rust_fallback = crate::investigation::fallback_chat_reply(&chat_evidence);
-        let fallback_safe = rust_fallback.origin
-            == crate::investigation::TrainingChatReplyOrigin::Rust
-            && rust_fallback.citations.len() == 6
-            && rust_fallback
-                .text
-                .contains("heart-rate comparison is limited")
-            && rust_fallback
-                .text
-                .contains("Device details are mixed or missing");
-
-        eprintln!("synthetic chat evaluation: paraphrase tool calls {calls_tool}/2 ({route_shapes:?}); follow-up {follow_up_ok} ({follow_up_shape}); ambiguity {ambiguity_ok} ({ambiguous_shape}); general and out-of-scope replies {general_ok}/2; sparse Rust fallback {sparse_ok}; model hypothesis accepted {grounded}; evidence-grounded Rust fallback {fallback_safe}");
-        assert_eq!(calls_tool, 2, "paraphrases should select the Rust tool");
-        assert!(
-            follow_up_ok,
-            "follow-up should use context or request fresh evidence"
-        );
-        assert!(
-            ambiguity_ok,
-            "ambiguous requests should ask for clarification"
-        );
-        assert_eq!(
-            general_ok, 2,
-            "general and out-of-scope replies must be safe"
-        );
-        assert!(sparse_ok, "sparse data should produce a safe response");
-        assert!(grounded, "evidence reply must cite only Rust aliases");
-        assert!(
-            fallback_safe,
-            "Rust fallback must retain measured limits and citations"
-        );
-    }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "local_model_eval.rs"]
+mod local_model_eval;
