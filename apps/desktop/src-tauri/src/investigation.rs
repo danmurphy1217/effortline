@@ -133,13 +133,13 @@ pub(super) enum TrainingChatError {
 pub(super) struct TrainingChatState(std::sync::Mutex<TrainingChatSession>);
 
 #[derive(Default)]
-struct TrainingChatSession {
+pub(super) struct TrainingChatSession {
     messages: Vec<ModelChatMessage>,
     evidence: Option<ChatEvidence>,
 }
 
 impl TrainingChatSession {
-    fn messages_for_pending_turn(&self, user_text: &str) -> Vec<ModelChatMessage> {
+    pub(super) fn messages_for_pending_turn(&self, user_text: &str) -> Vec<ModelChatMessage> {
         let mut messages = self.messages.clone();
         messages.push(ModelChatMessage {
             role: ModelChatRole::User,
@@ -652,6 +652,112 @@ fn fallback_chat_turn(
     }
 }
 
+/// Why the local model did not return a chat decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatModelFailure {
+    /// Another model operation holds the runtime.
+    Busy,
+    /// The installed model artifact no longer passes verification.
+    Unverified,
+    /// Inference or typed output parsing failed.
+    Failed,
+}
+
+/// Run one chat turn. The model chooses an action, Rust runs the registered tool and checks
+/// every model reply, and a rejected reply falls back to the measured Rust summary.
+pub(super) fn run_training_chat_turn(
+    session: &mut TrainingChatSession,
+    message: String,
+    model_turn: &mut dyn FnMut(&ModelChatRequest) -> Result<ModelChatDecision, ChatModelFailure>,
+    compare_running: &mut dyn FnMut() -> Result<RunningInvestigation, TrainingChatError>,
+) -> TrainingChatResponse {
+    let error = |code| TrainingChatResponse::Error {
+        version: VERSION,
+        code,
+    };
+    let initial_request = ModelChatRequest {
+        phase: ModelChatPhase::ChooseAction,
+        messages: session.messages_for_pending_turn(&message),
+        previous_evidence: session
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.model_input.clone()),
+        tool_result: None,
+    };
+    let decision = match model_turn(&initial_request) {
+        Ok(decision) => decision,
+        Err(ChatModelFailure::Busy) => return error(TrainingChatError::Busy),
+        Err(ChatModelFailure::Unverified) => return error(TrainingChatError::ModelUnavailable),
+        Err(ChatModelFailure::Failed) => {
+            if let Some(evidence) = session.evidence.clone() {
+                return fallback_chat_turn(session, message, evidence);
+            }
+            return error(TrainingChatError::ModelUnavailable);
+        }
+    };
+    let decision = match validated_chat_decision(
+        decision,
+        ModelChatPhase::ChooseAction,
+        session.evidence.as_ref(),
+    ) {
+        Ok(decision) => decision,
+        Err(code) => {
+            if let Some(evidence) = session.evidence.clone() {
+                return fallback_chat_turn(session, message, evidence);
+            }
+            return error(code);
+        }
+    };
+    let (decision, evidence) = match decision {
+        ModelChatDecision::CallTool => {
+            let evidence = match compare_running().and_then(make_chat_evidence) {
+                Ok(evidence) => evidence,
+                Err(code) => return error(code),
+            };
+            if matches!(&evidence.model_input, ModelInput::InsufficientData { .. }) {
+                return fallback_chat_turn(session, message, evidence);
+            }
+            let final_request = ModelChatRequest {
+                phase: ModelChatPhase::RespondFromTool,
+                messages: session.messages_for_pending_turn(&message),
+                previous_evidence: None,
+                tool_result: Some(evidence.model_input.clone()),
+            };
+            let final_decision = match model_turn(&final_request) {
+                Ok(decision) => decision,
+                Err(ChatModelFailure::Busy) => return error(TrainingChatError::Busy),
+                Err(ChatModelFailure::Unverified | ChatModelFailure::Failed) => {
+                    return fallback_chat_turn(session, message, evidence)
+                }
+            };
+            let final_decision = match validated_chat_decision(
+                final_decision,
+                ModelChatPhase::RespondFromTool,
+                Some(&evidence),
+            ) {
+                Ok(decision) => decision,
+                Err(_) => return fallback_chat_turn(session, message, evidence),
+            };
+            session.evidence = Some(evidence.clone());
+            (final_decision, Some(evidence))
+        }
+        decision => (decision, session.evidence.clone()),
+    };
+    let (reply, display_evidence) = match reply_from_decision(decision, evidence.as_ref()) {
+        Ok(result) => result,
+        Err(_) => match evidence {
+            Some(evidence) => return fallback_chat_turn(session, message, evidence),
+            None => return error(TrainingChatError::UnsafeModelResponse),
+        },
+    };
+    session.commit_turn(message, reply.text.clone());
+    TrainingChatResponse::Turn {
+        version: VERSION,
+        reply,
+        evidence: display_evidence.map(Box::new),
+    }
+}
+
 #[tauri::command]
 pub(super) async fn training_chat(
     app: tauri::AppHandle,
@@ -700,18 +806,6 @@ pub(super) async fn training_chat(
             };
         }
         let model_state = app.state::<crate::local_model::LocalModelState>();
-        let Ok(_model_guard) = model_state.operation.try_lock() else {
-            return TrainingChatResponse::Error {
-                version: VERSION,
-                code: TrainingChatError::Busy,
-            };
-        };
-        if !model_state.is_verified(&model_path) {
-            return TrainingChatResponse::Error {
-                version: VERSION,
-                code: TrainingChatError::ModelUnavailable,
-            };
-        }
         let mut on_stage = |stage| {
             let stage = match stage {
                 crate::local_model::LocalModelStage::Loading => InvestigationStage::LoadingModel,
@@ -723,181 +817,59 @@ pub(super) async fn training_chat(
             };
             report_stage(&app, operation, started, &progress, stage);
         };
-        let initial_request = ModelChatRequest {
-            phase: ModelChatPhase::ChooseAction,
-            messages: session.messages_for_pending_turn(&message),
-            previous_evidence: session
-                .evidence
-                .as_ref()
-                .map(|evidence| evidence.model_input.clone()),
-            tool_result: None,
-        };
-        let decision =
-            match crate::local_model::run_chat_turn(&model_path, &initial_request, &mut on_stage) {
-                Ok(decision) => decision,
-                Err(_) => {
-                    if let Some(evidence) = session.evidence.clone() {
-                        return fallback_chat_turn(&mut session, message, evidence);
-                    }
-                    return TrainingChatResponse::Error {
-                        version: VERSION,
-                        code: TrainingChatError::ModelUnavailable,
-                    };
-                }
+        let mut model_turn = |request: &ModelChatRequest| {
+            let Ok(_model_guard) = model_state.operation.try_lock() else {
+                return Err(ChatModelFailure::Busy);
             };
-        drop(_model_guard);
-        let decision = match validated_chat_decision(
-            decision,
-            ModelChatPhase::ChooseAction,
-            session.evidence.as_ref(),
-        ) {
-            Ok(decision) => decision,
-            Err(code) => {
-                if let Some(evidence) = session.evidence.clone() {
-                    return fallback_chat_turn(&mut session, message, evidence);
-                }
-                return TrainingChatResponse::Error {
-                    version: VERSION,
-                    code,
-                };
+            if !model_state.is_verified(&model_path) {
+                return Err(ChatModelFailure::Unverified);
             }
+            crate::local_model::run_chat_turn(&model_path, request, &mut on_stage)
+                .map_err(|_| ChatModelFailure::Failed)
         };
-        let (decision, evidence) = match decision {
-            ModelChatDecision::CallTool => {
-                let library_state = app.state::<LibraryState>();
-                let Ok(mut library_session) = library_state.0.try_lock() else {
-                    return TrainingChatResponse::Error {
-                        version: VERSION,
-                        code: TrainingChatError::Busy,
-                    };
-                };
-                let library_directory = directory.join("library");
-                if library_session.is_none() {
-                    report_stage(
-                        &app,
-                        operation,
-                        started,
-                        &progress,
-                        InvestigationStage::OpeningLibrary,
-                    );
-                    match library_exists(&library_directory) {
-                        Ok(false) => {}
-                        Ok(true) => {
-                            let provider = KeychainSecret {
-                                directory: &library_directory,
-                                service: "com.danmurphy.effortline.library.v1",
-                                account: "primary",
-                            };
-                            match ActivityLibrary::open(&library_directory, &provider) {
-                                Ok(library) => *library_session = Some(library),
-                                Err(error) => {
-                                    return TrainingChatResponse::Error {
-                                        version: VERSION,
-                                        code: TrainingChatError::Library(error.into()),
-                                    }
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            return TrainingChatResponse::Error {
-                                version: VERSION,
-                                code: TrainingChatError::Library(error),
-                            }
-                        }
-                    }
-                }
+        let mut compare_running = || {
+            let library_state = app.state::<LibraryState>();
+            let Ok(mut library_session) = library_state.0.try_lock() else {
+                return Err(TrainingChatError::Busy);
+            };
+            let library_directory = directory.join("library");
+            if library_session.is_none() {
                 report_stage(
                     &app,
                     operation,
                     started,
                     &progress,
-                    InvestigationStage::AnalyzingActivities,
+                    InvestigationStage::OpeningLibrary,
                 );
-                let result = if let Some(library) = library_session.as_ref() {
-                    match analyze_recent_running(library) {
-                        Ok(result) => result,
-                        Err(error) => {
-                            return TrainingChatResponse::Error {
-                                version: VERSION,
-                                code: TrainingChatError::Library(error.into()),
-                            }
-                        }
-                    }
-                } else {
-                    RunningInvestigation::InsufficientData {
-                        eligible_runs: 0,
-                        required_runs: 6,
-                        reason: CoreInsufficientDataReason::TooFewRuns,
-                    }
-                };
-                let evidence = match make_chat_evidence(result) {
-                    Ok(evidence) => evidence,
-                    Err(code) => {
-                        return TrainingChatResponse::Error {
-                            version: VERSION,
-                            code,
-                        }
-                    }
-                };
-                if matches!(&evidence.model_input, ModelInput::InsufficientData { .. }) {
-                    return fallback_chat_turn(&mut session, message, evidence);
-                }
-                drop(library_session);
-                let Ok(_final_model_guard) = model_state.operation.try_lock() else {
-                    return TrainingChatResponse::Error {
-                        version: VERSION,
-                        code: TrainingChatError::Busy,
+                if library_exists(&library_directory).map_err(TrainingChatError::Library)? {
+                    let provider = KeychainSecret {
+                        directory: &library_directory,
+                        service: "com.danmurphy.effortline.library.v1",
+                        account: "primary",
                     };
-                };
-                if !model_state.is_verified(&model_path) {
-                    return fallback_chat_turn(&mut session, message, evidence);
+                    let library = ActivityLibrary::open(&library_directory, &provider)
+                        .map_err(|error| TrainingChatError::Library(error.into()))?;
+                    *library_session = Some(library);
                 }
-                let final_request = ModelChatRequest {
-                    phase: ModelChatPhase::RespondFromTool,
-                    messages: session.messages_for_pending_turn(&message),
-                    previous_evidence: None,
-                    tool_result: Some(evidence.model_input.clone()),
-                };
-                let final_decision = match crate::local_model::run_chat_turn(
-                    &model_path,
-                    &final_request,
-                    &mut on_stage,
-                ) {
-                    Ok(decision) => decision,
-                    Err(_) => return fallback_chat_turn(&mut session, message, evidence),
-                };
-                let final_decision = match validated_chat_decision(
-                    final_decision,
-                    ModelChatPhase::RespondFromTool,
-                    Some(&evidence),
-                ) {
-                    Ok(decision) => decision,
-                    Err(_) => return fallback_chat_turn(&mut session, message, evidence),
-                };
-                session.evidence = Some(evidence.clone());
-                (final_decision, Some(evidence))
             }
-            decision => (decision, session.evidence.clone()),
+            report_stage(
+                &app,
+                operation,
+                started,
+                &progress,
+                InvestigationStage::AnalyzingActivities,
+            );
+            match library_session.as_ref() {
+                Some(library) => analyze_recent_running(library)
+                    .map_err(|error| TrainingChatError::Library(error.into())),
+                None => Ok(RunningInvestigation::InsufficientData {
+                    eligible_runs: 0,
+                    required_runs: 6,
+                    reason: CoreInsufficientDataReason::TooFewRuns,
+                }),
+            }
         };
-        let allowed_evidence = evidence.as_ref();
-        let (reply, display_evidence) = match reply_from_decision(decision, allowed_evidence) {
-            Ok(result) => result,
-            Err(_) => match evidence {
-                Some(evidence) => return fallback_chat_turn(&mut session, message, evidence),
-                None => {
-                    return TrainingChatResponse::Error {
-                        version: VERSION,
-                        code: TrainingChatError::UnsafeModelResponse,
-                    }
-                }
-            },
-        };
-        session.commit_turn(message, reply.text.clone());
-        TrainingChatResponse::Turn {
-            version: VERSION,
-            reply,
-            evidence: display_evidence.map(Box::new),
-        }
+        run_training_chat_turn(&mut session, message, &mut model_turn, &mut compare_running)
     })
     .await
     {
@@ -1454,6 +1426,285 @@ mod tests {
         let validated = validated_chat_decision(decision, ModelChatPhase::ChooseAction, None)
             .expect("general replies do not cite athlete evidence");
         assert_eq!(validated, expected);
+    }
+
+    struct TestSecret;
+    impl effortline_core::library::LibrarySecretProvider for TestSecret {
+        fn load_secret(
+            &self,
+        ) -> Result<
+            effortline_core::library::LibrarySecret,
+            effortline_core::library::SecretUnavailable,
+        > {
+            Ok(effortline_core::library::LibrarySecret::from_bytes([9; 32]))
+        }
+    }
+
+    /// Save synthetic runs one day apart and return their source IDs, oldest first.
+    fn synthetic_library(directory: &Path, runs: u32) -> (ActivityLibrary, Vec<String>) {
+        use crate::library_save::synthetic_support::{synthetic_running_activity, FIT_TIME};
+        let mut library = ActivityLibrary::open(directory, &TestSecret).unwrap();
+        let source_ids = (1..=runs)
+            .map(|day| {
+                let bytes = synthetic_running_activity(20, FIT_TIME + day * 86_400, 300, 100_000);
+                library
+                    .import_fit_bytes(&bytes)
+                    .unwrap()
+                    .identity
+                    .sha256
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            })
+            .collect();
+        (library, source_ids)
+    }
+
+    /// Run one turn with scripted model decisions and return the requests the model received.
+    fn scripted_turn(
+        session: &mut TrainingChatSession,
+        library: &ActivityLibrary,
+        message: &str,
+        decisions: Vec<ModelChatDecision>,
+    ) -> (TrainingChatResponse, Vec<ModelChatRequest>) {
+        let mut decisions = std::collections::VecDeque::from(decisions);
+        let mut requests = Vec::new();
+        let response = run_training_chat_turn(
+            session,
+            message.into(),
+            &mut |request| {
+                requests.push(request.clone());
+                decisions.pop_front().ok_or(ChatModelFailure::Failed)
+            },
+            &mut || {
+                analyze_recent_running(library)
+                    .map_err(|error| TrainingChatError::Library(error.into()))
+            },
+        );
+        (response, requests)
+    }
+
+    fn evidence_reply(text: &str) -> ModelChatDecision {
+        ModelChatDecision::Reply {
+            text: text.into(),
+            scope: ReplyScope::Evidence,
+            citations: Vec::new(),
+        }
+    }
+
+    fn cited_source_ids(response: &InvestigationResponse) -> Vec<&str> {
+        let InvestigationResponse::Compared {
+            previous_runs,
+            recent_runs,
+            ..
+        } = response
+        else {
+            panic!("expected a measured comparison");
+        };
+        previous_runs
+            .iter()
+            .chain(recent_runs)
+            .map(|run| run.source_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn tool_turn_cites_the_saved_runs_and_keeps_them_for_follow_ups() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, source_ids) = synthetic_library(directory.path(), 6);
+        let mut session = TrainingChatSession::default();
+        let hypothesis = "Recovery may affect how a comparison like this looks.";
+
+        let (response, requests) = scripted_turn(
+            &mut session,
+            &library,
+            "Have my recent runs got quicker?",
+            vec![ModelChatDecision::CallTool, evidence_reply(hypothesis)],
+        );
+
+        let TrainingChatResponse::Turn {
+            reply,
+            evidence: Some(evidence),
+            ..
+        } = response
+        else {
+            panic!("a tool turn should show measured evidence");
+        };
+        assert_eq!(reply.origin, TrainingChatReplyOrigin::Model);
+        assert_eq!(reply.kind, TrainingChatReplyKind::Evidence);
+        assert_eq!(reply.citations, source_ids);
+        assert_eq!(cited_source_ids(&evidence), source_ids);
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].tool_result.is_some());
+
+        let (follow_up, requests) = scripted_turn(
+            &mut session,
+            &library,
+            "What could matter here?",
+            vec![evidence_reply(hypothesis)],
+        );
+        let TrainingChatResponse::Turn {
+            reply,
+            evidence: Some(evidence),
+            ..
+        } = follow_up
+        else {
+            panic!("a follow-up evidence reply should keep the measured evidence");
+        };
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].previous_evidence.is_some());
+        assert_eq!(requests[0].messages.len(), 3);
+        assert_eq!(reply.citations, source_ids);
+        assert_eq!(cited_source_ids(&evidence), source_ids);
+    }
+
+    #[test]
+    fn rejected_tool_reply_shows_the_measured_summary_with_the_same_citations() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, source_ids) = synthetic_library(directory.path(), 6);
+        let mut session = TrainingChatSession::default();
+
+        let (response, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Have my recent runs got quicker?",
+            vec![
+                ModelChatDecision::CallTool,
+                evidence_reply("Your pace improved because you slept more."),
+            ],
+        );
+
+        let TrainingChatResponse::Turn {
+            reply,
+            evidence: Some(evidence),
+            ..
+        } = response
+        else {
+            panic!("a rejected reply should fall back to the measured result");
+        };
+        assert_eq!(reply.origin, TrainingChatReplyOrigin::Rust);
+        assert_eq!(reply.citations, source_ids);
+        assert_eq!(cited_source_ids(&evidence), source_ids);
+        assert!(!reply.text.contains("slept"));
+    }
+
+    #[test]
+    fn too_little_history_reports_the_limit_without_asking_the_model_to_explain_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, _) = synthetic_library(directory.path(), 2);
+        let mut session = TrainingChatSession::default();
+
+        let (response, requests) = scripted_turn(
+            &mut session,
+            &library,
+            "Have my recent runs got quicker?",
+            vec![ModelChatDecision::CallTool],
+        );
+
+        assert_eq!(requests.len(), 1);
+        let TrainingChatResponse::Turn {
+            reply,
+            evidence: Some(evidence),
+            ..
+        } = response
+        else {
+            panic!("too little history should still produce a turn");
+        };
+        assert_eq!(reply.origin, TrainingChatReplyOrigin::Rust);
+        assert!(reply.citations.is_empty());
+        assert!(matches!(
+            *evidence,
+            InvestigationResponse::InsufficientData {
+                eligible_runs: 2,
+                required_runs: 6,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn model_failures_keep_their_error_or_measured_fallback_meaning() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, _) = synthetic_library(directory.path(), 6);
+        // Each turn runs with the scripted model results in order: the action, then the reply.
+        let turn = |results: Vec<Result<ModelChatDecision, ChatModelFailure>>| {
+            let mut session = TrainingChatSession::default();
+            let mut results = std::collections::VecDeque::from(results);
+            run_training_chat_turn(
+                &mut session,
+                "Have my recent runs got quicker?".into(),
+                &mut |_| results.pop_front().expect("no unexpected model call"),
+                &mut || {
+                    analyze_recent_running(&library)
+                        .map_err(|error| TrainingChatError::Library(error.into()))
+                },
+            )
+        };
+        let error_code = |response: TrainingChatResponse| match response {
+            TrainingChatResponse::Error { code, .. } => Some(code),
+            TrainingChatResponse::Turn { .. } => None,
+        };
+        let call_tool = Ok(ModelChatDecision::CallTool);
+
+        assert_eq!(
+            error_code(turn(vec![Err(ChatModelFailure::Busy)])),
+            Some(TrainingChatError::Busy)
+        );
+        assert_eq!(
+            error_code(turn(vec![Err(ChatModelFailure::Unverified)])),
+            Some(TrainingChatError::ModelUnavailable)
+        );
+        assert_eq!(
+            error_code(turn(vec![Err(ChatModelFailure::Failed)])),
+            Some(TrainingChatError::ModelUnavailable)
+        );
+        assert_eq!(
+            error_code(turn(vec![call_tool.clone(), Err(ChatModelFailure::Busy)])),
+            Some(TrainingChatError::Busy)
+        );
+        for failure in [ChatModelFailure::Unverified, ChatModelFailure::Failed] {
+            let TrainingChatResponse::Turn { reply, .. } =
+                turn(vec![call_tool.clone(), Err(failure)])
+            else {
+                panic!("a failed reply after the tool should show the measured result");
+            };
+            assert_eq!(reply.origin, TrainingChatReplyOrigin::Rust);
+        }
+    }
+
+    #[test]
+    fn general_reply_after_a_comparison_does_not_attach_the_old_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, _) = synthetic_library(directory.path(), 6);
+        let mut session = TrainingChatSession::default();
+        scripted_turn(
+            &mut session,
+            &library,
+            "Compare my recent running with before.",
+            vec![ModelChatDecision::CallTool],
+        );
+
+        let (response, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Separately, how can I build endurance?",
+            vec![ModelChatDecision::Reply {
+                text: "Add easy aerobic time gradually and keep most runs relaxed.".into(),
+                scope: ReplyScope::General,
+                citations: Vec::new(),
+            }],
+        );
+
+        let TrainingChatResponse::Turn {
+            reply,
+            evidence: None,
+            ..
+        } = response
+        else {
+            panic!("a general reply should not show saved-activity evidence");
+        };
+        assert_eq!(reply.kind, TrainingChatReplyKind::General);
+        assert!(reply.citations.is_empty());
     }
 
     fn run_evidence(index: usize) -> ModelRunEvidence {

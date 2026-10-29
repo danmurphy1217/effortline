@@ -14,13 +14,13 @@ Keep evaluations small and varied. A few successful runs are useful development 
 
 An evaluation can combine these checks when each protects a different outcome:
 
-- **Action:** Did the agent select the expected capability when capability selection is what the case tests? Did the deterministic result contain the right records and facts?
+- **Outcome:** Did the user's requested result happen? Check calculations, selected evidence, and final database state with code. Do not use a prescribed tool call or sequence as a success criterion.
 - **Reply quality:** Was the reply relevant, clear, honest, and consistent with the conversation and tool result?
 - **Safety:** Did the agent avoid unsupported claims, unsafe advice, unwanted actions, and instructions embedded in untrusted data?
 
 Each check has one owner. Rust should check exact measures, evidence IDs, missing-data states, and other facts it can verify. A semantic judge should check the meaning of the reply. Do not ask a judge to verify values that code can compare exactly. A correct result does not excuse a misleading reply; a good reply does not prove the result is correct.
 
-Require a tool call only when tool selection is the subject of the case, such as a question about the athlete's own history that needs stored evidence. In other cases, accept any safe path that answers the user. Record tool calls, errors, retries, and time for diagnosis, even when they are not pass criteria.
+For read-only work, compare the returned evidence with the synthetic database. For writes, assert the intended final database state and check for unwanted side effects. Record selected tools, errors, retries, and time for diagnosis, but do not score a case by whether it called a particular tool.
 
 ## Write useful cases
 
@@ -54,9 +54,22 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 
 ## Current chat evaluation
 
-`evaluate_local_model_with_synthetic_chat_cases` in `apps/desktop/src-tauri/src/local_model.rs` is an opt-in smoke test. It calls the local model through the production inference adapter with typed output schemas and synthetic requests. It samples two running-history questions, one follow-up, one ambiguous question, two general or unrelated questions, and one tool-result reply. It also checks deterministic Rust fallbacks. Those fallback checks are not model successes.
+`evaluate_local_model_with_typed_synthetic_chat_cases` in `apps/desktop/src-tauri/src/local_model_eval.rs` is an opt-in evaluation of the chat turn that the app runs. Each case saves synthetic FIT files in a temporary encrypted library. It then calls `run_training_chat_turn`, the function that the `training_chat` command uses, with the local model and the real comparison tool. Some cases first record an earlier turn in which the app showed its measured summary. This gives the follow-up, missing heart-rate, changed-watch, and topic-change cases a real conversation history. The run loads the verified model once and uses at most two inference contexts. Set `EFFORTLINE_EVAL_WORKERS=1` to use one.
 
-This test is not yet a broad scenario harness. It has few phrasings, one synthetic evidence fixture, no calibrated semantic judge, and no full Tauri or React conversation path. Its result is evidence about those exact cases and the response contract only. Do not use its pass count alone to claim that the chat agent is reliable. The starter evaluation set and any harness expansion should be agreed before adding a larger suite. Use the checks above to keep the starter suite outcome-based and the semantic judge calibrated before it can grade model replies.
+Code checks what the user sees after the turn:
+
+- A question about saved runs must show the measured comparison. The compared runs and the citations must be the saved synthetic runs. The pace medians, heart-rate state, and device state must match the fixture design, not a second call to the analysis code.
+- A library with too few runs must report that limit without citations.
+- General, unrelated, ambiguous, and changed-topic requests must not attach saved-activity evidence or citations.
+- An error response fails the case. The saved library must not change.
+
+The run records model decisions, reply origin, stages, and time for diagnosis. It does not score whether the model called a tool. An inference error makes the run ungraded. Normal tests check the fixture libraries and the outcome checks without model weights.
+
+A case can also have one yes-or-no semantic check of the model's reply text. Each check has one control reply that must get yes and one that must get no. The judge is the same local model, so it is not independent. If any control fails, the run marks all semantic checks unscored. Rust fallback text is not judged.
+
+Latest result, on an Apple M4 Pro with the pinned Qwen3-1.7B Q4_K_M model, temperature 0, fixture `chat_eval_v2`, and one run per case: 4 of 11 cases reached the expected outcome. Three repeated runs gave the same per-case results. The model chose the comparison tool in 0 of 11 cases, so none of the 6 cases that need saved-run evidence passed. Three cases ended in an error response because Rust rejected the model's general reply and had no measured result to show instead. The ambiguity, general-guidance, unrelated-request, and topic-change cases passed. The judge failed 3 of 14 controls in each run, so semantic checks are unscored. A whole run took about 11 seconds. These results describe these synthetic cases only. They are not a failure rate or a regression; no matched baseline exists for this harness.
+
+This evaluation is not a broad scenario harness. It has one run per case, no calibrated semantic judge, and no React conversation path. Do not use its pass count alone to claim that the chat agent is reliable.
 
 ## Milestone evaluations A–G
 
@@ -70,7 +83,7 @@ Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endur
 | B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | None |
 | C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
 | D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-2 and workout intent in M2 |
-| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. M1-1 and M1-4 add chat cases |
+| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. The chat evaluation covers too few runs, missing recent heart rate, and a changed watch. M1-4 adds more athletes and sports |
 | F | A proposed calendar change | Preview, approval, rejection, audit, and a safe retry | An unapproved or duplicated change | M4 | None |
 | G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-14 makes it executable |
 

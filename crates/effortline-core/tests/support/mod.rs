@@ -152,11 +152,30 @@ pub fn synthetic_running_activity(
     duration_seconds: u32,
     distance_centimeters: u32,
 ) -> Vec<u8> {
+    synthetic_recorded_run(
+        sample_count,
+        start_time,
+        duration_seconds,
+        distance_centimeters,
+        42,
+        Some(140),
+    )
+}
+
+/// Build a running activity from a chosen device product, with or without heart-rate samples.
+pub fn synthetic_recorded_run(
+    sample_count: usize,
+    start_time: u32,
+    duration_seconds: u32,
+    distance_centimeters: u32,
+    product_id: u16,
+    heart_rate_bpm: Option<u8>,
+) -> Vec<u8> {
     let mut data = definition(0, 0, &[(0, 1, 0), (1, 2, 0x84), (2, 2, 0x84), (4, 4, 0x86)]);
     data.push(0);
     data.push(4);
     data.extend(1u16.to_le_bytes());
-    data.extend(42u16.to_le_bytes());
+    data.extend(product_id.to_le_bytes());
     data.extend(start_time.to_le_bytes());
 
     data.extend(definition(
@@ -170,11 +189,11 @@ pub fn synthetic_running_activity(
     data.extend(distance_centimeters.to_le_bytes());
     data.extend((start_time + duration_seconds).to_le_bytes());
 
-    data.extend(definition(
-        2,
-        20,
-        &[(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84), (3, 1, 0x02)],
-    ));
+    let mut record_fields = vec![(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84)];
+    if heart_rate_bpm.is_some() {
+        record_fields.push((3, 1, 0x02));
+    }
+    data.extend(definition(2, 20, &record_fields));
     for index in 0..sample_count {
         let denominator = sample_count.saturating_sub(1).max(1) as u64;
         let offset = u64::from(duration_seconds) * index as u64 / denominator;
@@ -183,7 +202,7 @@ pub fn synthetic_running_activity(
         data.extend((start_time + offset as u32).to_le_bytes());
         data.extend((distance as u32).to_le_bytes());
         data.extend(3_000u16.to_le_bytes());
-        data.push(140);
+        data.extend(heart_rate_bpm);
     }
     fit_file(&data, 12)
 }

@@ -93,3 +93,53 @@ fn uses_saved_running_records_as_cited_evidence_and_reports_missing_hr() {
         Err(LibraryError::CorruptOriginal)
     ));
 }
+
+#[test]
+fn saved_activity_rows_determine_the_reported_pace_comparison() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+    let durations = [360, 420, 480, 300, 360, 420];
+    let mut source_ids = Vec::new();
+    for (index, duration) in durations.into_iter().enumerate() {
+        let bytes = support::synthetic_running_activity(
+            20,
+            support::FIT_TIME + (index as u32 + 1) * 86_400,
+            duration,
+            100_000,
+        );
+        source_ids.push(
+            library
+                .import_fit_bytes(&bytes)
+                .unwrap()
+                .identity
+                .sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        );
+    }
+
+    let RunningInvestigation::Compared {
+        previous_runs,
+        recent_runs,
+        pace,
+        heart_rate,
+        ..
+    } = investigate_recent_running(&library).unwrap()
+    else {
+        panic!("six saved running activities should be compared");
+    };
+
+    assert_eq!(pace.previous_median_seconds_per_km, 420.0);
+    assert_eq!(pace.recent_median_seconds_per_km, 360.0);
+    assert!((pace.change_percent - (-14.285_714_285_714_285)).abs() < 0.000_001);
+    assert_eq!(
+        previous_runs
+            .iter()
+            .chain(&recent_runs)
+            .map(|run| run.source_id.as_str())
+            .collect::<Vec<_>>(),
+        source_ids.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert!(matches!(heart_rate, HeartRateComparison::Available { .. }));
+}

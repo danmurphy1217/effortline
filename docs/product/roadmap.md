@@ -11,8 +11,9 @@ Status labels:
 
 ## Active milestone and next slice
 
-- **Active milestone:** M0, documentation alignment, until the founder approves this doc set. Then M1.
-- **Next slice:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation).
+- **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
+- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation).
+- **Next slice:** [M1-2](#m1-2-import-every-sport). [M1-8](#m1-8-browse-the-library) and [M1-15](#m1-15-real-device-coverage-check) may follow M1-2 in parallel with the chat slices.
 
 ## Dependency order
 
@@ -57,7 +58,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Partial | `Sport` in `fit_import.rs` has `Running`, `Other`, and `Unknown` | Non-running activities are stored but not analyzed. Samples have time, distance, speed, and heart rate only; no altitude, cadence, or power |
 | Rust measures with citations | Partial | One running comparison in `crates/effortline-core/src/investigation.rs` | One fixed comparison, not a general toolset. Results carry no analysis version |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; opt-in evaluation in [local model](../engineering/local-model.md#checks) | One tool. The model chose it for 0 of 2 paraphrases. Chat needs the local model |
+| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; opt-in evaluation in [local model](../engineering/local-model.md#checks) | One tool. In the outcome-based evaluation, the model chose it in 0 of 11 cases and 4 of 11 outcomes passed. Chat needs the local model |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
 | Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
 | Library browsing | Planned | None | Not built |
@@ -74,8 +75,9 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-1 Land the outcome-based chat evaluation
 
+- **Status:** done.
 - **Prerequisites:** approval of this doc set.
-- **Change:** move the chat-turn logic out of the Tauri command into one function that the app and tests share, with no behavior change. Add an opt-in evaluation that runs real turns against synthetic encrypted libraries and checks the user-visible result in code. A draft exists outside `main`; it is not pushed or reviewed.
+- **Change:** move the chat-turn logic out of the Tauri command into one function that the app and tests share, with no behavior change. Add an opt-in evaluation that runs real turns against synthetic encrypted libraries and checks the user-visible result in code.
 - **Acceptance:** no user-visible change. Fast tests cover cited tool turns, fallback after a rejected reply, too few runs, no stale evidence after a topic change, and model failures. The opt-in run records a baseline per case.
 - **Tests and evaluations:** `cargo test --workspace --locked`, both clippy commands, `cargo fmt --all --check`, and the opt-in chat evaluation.
 - **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [local model](../engineering/local-model.md).
