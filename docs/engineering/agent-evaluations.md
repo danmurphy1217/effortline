@@ -54,6 +54,8 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 
 ## Current chat evaluation
 
+The [scenario catalog](chat-eval-scenarios.md) lists the approved cases that the evaluation encodes, including a separate stretch bucket for route planning.
+
 `evaluate_local_model_with_typed_synthetic_chat_cases` in `apps/desktop/src-tauri/src/local_model_eval.rs` is an opt-in evaluation of the chat turn that the app runs. Each case saves synthetic FIT files in a temporary encrypted library. It then calls `run_training_chat_turn`, the function that the `training_chat` command uses, with the local model and the real comparison tool. Some cases first record an earlier turn in which the app showed its measured summary. This gives the follow-up, missing heart-rate, changed-watch, and topic-change cases a real conversation history. The run loads the verified model once and uses at most two inference contexts. Set `EFFORTLINE_EVAL_WORKERS=1` to use one.
 
 Code checks what the user sees after the turn:
@@ -80,7 +82,7 @@ Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endur
 | ID | User story | Pass | Fail | Milestone | Current coverage |
 | --- | --- | --- | --- | --- | --- |
 | A | The athlete misses a workout | Proposes adjusted options from load, constraints, and the goal | Crams the missed mileage or edits silently | M3 | None |
-| B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | None |
+| B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | Scenarios S34–S37 track honesty now and GPX routes in M5 (stretch bucket) |
 | C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
 | D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-5 and workout intent in M2 |
 | E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. The chat evaluation covers too few runs, missing recent heart rate, and a changed watch. M1-2 adds more athletes and sports |

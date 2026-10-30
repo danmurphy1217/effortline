@@ -22,7 +22,7 @@ Training history is spread across devices and platforms, and the platform usuall
 
 ## How the agent works
 
-Chat leads the experience. Users type any question ([D7](../decisions/README.md#d7-free-form-questions)). There is no list of supported questions, and Effortline does not route or restrict what users ask. The model answers with a small, flexible set of typed tools over the athlete's own data. The tools take sport and other filters as parameters, so a new sport needs no new tool. Rust calculates every number. The model explains, coaches, and asks a question when it needs one.
+Chat leads the experience. Users type any question ([D7](../decisions/README.md#d7-free-form-questions)). There is no list of supported questions, and Effortline does not route or restrict what users ask. The model answers with a small, flexible set of typed tools over the athlete's own data. The tools take sport and other filters as parameters, so a new sport needs no new tool. Rust calculates every number about the athlete's data. The model explains, coaches, and asks a question when it needs one.
 
 The goal is not to restrict the model. The goal is a model that works safely with the information it has and gets better over time. Safety comes from how the tools work: they are typed, bounded, and read-only unless the athlete approves a change. They return citations and state missing data. Evaluations across varied athletes and sports check the results.
 
@@ -45,4 +45,4 @@ The agent is a useful, lively partner for questions about health, exercise, and 
 
 ## Future hypotheses
 
-M5 (outdoor exploration) and M6 (consent-first coordination) are hypotheses, not commitments. Validate demand after M2 and M3. Each would add a network data flow, so each needs its own decision under [D1](../decisions/README.md#d1-local-first-floor).
+M5 (outdoor exploration) and M6 (consent-first coordination) are hypotheses, not commitments. The founder's stretch goal for M5 is an agent that plans routes from an athlete's requirements, such as a trail run reachable from New York City or a waterfront loop around Manhattan, then builds a GPX file the athlete can use and share. Validate demand after M2 and M3. Each would add a network data flow, so each needs its own decision under [D1](../decisions/README.md#d1-local-first-floor).
