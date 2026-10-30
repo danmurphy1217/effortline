@@ -11,8 +11,10 @@ Status labels:
 
 ## Active milestone and next slice
 
-- **Active milestone:** M0, documentation alignment, until the founder approves this doc set. Then M1.
-- **Next slice:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation).
+- **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
+- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation).
+- **Next slice:** [M1-2](#m1-2-broad-evaluation-cases).
+- **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
 
@@ -45,7 +47,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
   - The tester can save and reopen an answer, back up and restore the library, export any data, and delete any data.
   - Corrupt, duplicate, sparse, and missing-data cases are handled.
   - CI passes.
-  - The chat evaluation across varied athletes and sports meets the thresholds set in M1-6.
+  - The chat evaluation across varied athletes and sports meets the thresholds set in M1-8.
   - Evaluations E and G pass.
 
 ### M1 status on `main` (commit `496cdfd`)
@@ -57,7 +59,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Partial | `Sport` in `fit_import.rs` has `Running`, `Other`, and `Unknown` | Non-running activities are stored but not analyzed. Samples have time, distance, speed, and heart rate only; no altitude, cadence, or power |
 | Rust measures with citations | Partial | One running comparison in `crates/effortline-core/src/investigation.rs` | One fixed comparison, not a general toolset. Results carry no analysis version |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; opt-in evaluation in [local model](../engineering/local-model.md#checks) | One tool. The model chose it for 0 of 2 paraphrases. Chat needs the local model |
+| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; opt-in evaluation in [local model](../engineering/local-model.md#checks) | One tool. In the outcome-based evaluation, the model chose it in 0 of 11 cases and 4 of 11 outcomes passed. Chat needs the local model |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
 | Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
 | Library browsing | Planned | None | Not built |
@@ -70,119 +72,134 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 
 ### M1 backlog
 
-Each slice is one reviewable PR. Do them in this order unless the prerequisites allow otherwise. M1-8 and M1-15 can run in parallel with the chat slices. Each slice updates this table and the docs it lists.
+Each slice is one reviewable PR. Do them in this order unless the prerequisites allow otherwise. M1-10 and M1-17 can run in parallel with the chat slices once M1-5 lands. Each slice updates this table and the docs it lists.
 
 #### M1-1 Land the outcome-based chat evaluation
 
+- **Status:** done.
 - **Prerequisites:** approval of this doc set.
-- **Change:** move the chat-turn logic out of the Tauri command into one function that the app and tests share, with no behavior change. Add an opt-in evaluation that runs real turns against synthetic encrypted libraries and checks the user-visible result in code. A draft exists outside `main`; it is not pushed or reviewed.
+- **Change:** move the chat-turn logic out of the Tauri command into one function that the app and tests share, with no behavior change. Add an opt-in evaluation that runs real turns against synthetic encrypted libraries and checks the user-visible result in code.
 - **Acceptance:** no user-visible change. Fast tests cover cited tool turns, fallback after a rejected reply, too few runs, no stale evidence after a topic change, and model failures. The opt-in run records a baseline per case.
 - **Tests and evaluations:** `cargo test --workspace --locked`, both clippy commands, `cargo fmt --all --check`, and the opt-in chat evaluation.
 - **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [local model](../engineering/local-model.md).
 
-#### M1-2 Import every sport
+#### M1-2 Broad evaluation cases
 
-- **Prerequisites:** approval of this doc set. Independent of M1-1.
+- **Prerequisites:** M1-1.
+- **Change:** about 25 to 30 cases across varied synthetic athletes: a road runner, a trail runner, a cyclist, a triathlete, a new athlete with little history, and an empty library. The cases cover free-form and multi-sport questions, follow-ups, corrections, ambiguity, missing data, topic changes, coaching, injury and urgent-symptom questions, and requests that the chat cannot fulfil. Each case states the athlete, the conversation, the expected facts, the yes-or-no requirements, and the code checks. A fixed evaluation date keeps relative dates stable. Cases describe the user's outcome, not today's tools, so many will fail until later slices land.
+- **Acceptance:** the founder reviews every scenario in a readable document before it is encoded. Fast tests show that the fixture libraries produce exactly the facts each case expects. Code checks cover numbers and units, citations, database state, and the absence of unwanted writes.
+- **Docs:** [agent evaluations](../engineering/agent-evaluations.md).
+
+#### M1-3 Calibrated judge
+
+- **Prerequisites:** M1-2.
+- **Change:** one judge gives a verdict for each requirement, with quoted evidence ([D10](../decisions/README.md#d10-evaluation-grading)). Each kind of requirement gets one control reply that must pass and one that must fail. A gold set of 30 to 50 transcripts is presented to the founder in a readable format for labeling. Try local open-source judges first. If none passes, try a hosted judge on synthetic data during development only. Choose the cheapest judge that passes.
+- **Acceptance:** the chosen judge matches every control and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
+- **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [decision log](../decisions/README.md).
+
+#### M1-4 Evaluation runner and scoreboard
+
+- **Prerequisites:** M1-2, M1-3.
+- **Change:** run the cases against any harness that returns the user-visible reply and its tool results: the Rust orchestration now, and pi in the trial. Repeat runs. Report per-case pass rates, failure classes (product, judge, or harness), run counts, the model, prompt versions, and settings. Compare a candidate with a matched baseline. Keep results local; they contain synthetic data only.
+- **Acceptance:** a scoreboard run on the current chat records a baseline. Two identical runs give consistent reports. A harness or provider error is reported as ungraded, not as a pass or a product failure.
+- **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [local model](../engineering/local-model.md).
+
+#### M1-5 Import every sport
+
+- **Prerequisites:** M1-4. This follows the evaluation-first order; there is no technical dependency.
 - **Change:** map FIT sport and sub-sport values to canonical sports. Keep altitude samples when the file has them. Missing values stay missing. Add a schema migration for the new fields.
 - **Acceptance:** synthetic files for running, cycling, swimming, hiking, and an unknown sport import with the right sport. Altitude is stored when present and absent otherwise. A version-1 library upgrades with its data intact. An interrupted upgrade recovers.
 - **Tests:** core importer and storage tests with real SQLCipher; the migration test.
 - **Docs:** [architecture](../engineering/architecture.md), [testing](../engineering/testing.md).
 
-#### M1-3 A small, sport-agnostic toolset
+#### M1-6 A small, sport-agnostic toolset
 
-- **Prerequisites:** M1-2.
+- **Prerequisites:** M1-5.
 - **Change:** three read tools in the core, exposed as typed Tauri commands. **Find activities** filters by sport, date range, and simple ranges, and returns summaries with source IDs. **Read an activity** returns one summary and bounded, downsampled samples with their coverage. **Compute** runs one measure from a closed list, such as a median, total, or two-period comparison, over a selection, and returns the value, its coverage, its citations, and an analysis version. The running comparison becomes one compute request.
 - **Acceptance:** every tool rejects unknown fields and out-of-range limits. Results are bounded. Missing values are reported, never estimated. Citations resolve to source activities. A rule change without a version change fails a test. Adding a sport needs no new tool.
 - **Tests:** core tool tests on synthetic multi-sport libraries; command validation tests.
 - **Docs:** [architecture](../engineering/architecture.md#toolset), [local model](../engineering/local-model.md).
 
-#### M1-4 Evaluation set for varied athletes
+#### M1-7 Agent harness trial
 
-- **Prerequisites:** M1-1, M1-3.
-- **Change:** synthetic athletes across sports (for example a road runner, a trail runner, a cyclist, a triathlete, and a hiker). Free-form questions, follow-ups, ambiguity, missing data, topic changes, and coaching requests. Code checks the results, citations, and database state. The semantic judge follows [D10](../decisions/README.md#d10-evaluation-grading): calibration controls and a small human-labeled gold set. Try a local judge first.
-- **Acceptance:** the outcome checks and the judge controls pass on known-good and known-bad replies. A person labels the gold set, and the chosen judge agrees with it. Each case states its expected facts and allowed answers.
-- **Docs:** [agent evaluations](../engineering/agent-evaluations.md).
-
-#### M1-5 Agent harness trial
-
-- **Prerequisites:** M1-3, M1-4, [D11](../decisions/README.md#d11-agent-harness). The founder sets the time box when the slice starts.
-- **Change:** on a branch, connect the M1-3 tools to two prototypes: the current Rust orchestration and pi. Run the M1-4 evaluation on both with the same local model. Expose Effortline's typed tools only, with no shell, file, or network tools.
+- **Prerequisites:** M1-4, M1-6, [D11](../decisions/README.md#d11-agent-harness). The founder sets the time box when the slice starts.
+- **Change:** on a branch, connect the M1-6 tools to two prototypes: the current Rust orchestration and pi. Run the M1-4 scoreboard on both with the same local model. Expose Effortline's typed tools only, with no shell, file, or network tools. After the first scoreboard run, the founder decides whether to add a larger local chat model to the comparison; this is not committed.
 - **Acceptance:** a recorded comparison of outcome pass rates, tool-use reliability, latency, app size, packaging, and boundary compliance. The founder records the harness choice in D11. No product change merges in this slice.
 - **Docs:** [decision log](../decisions/README.md).
 
-#### M1-6 Ship reliable tool use in chat
+#### M1-8 Ship reliable tool use in chat
 
-- **Prerequisites:** M1-5.
-- **Change:** chat uses the chosen harness and the M1-3 toolset. This replaces the single running tool.
-- **Acceptance:** set the repeated-run thresholds before looking at the results. The M1-4 evaluation meets them on the same model, settings, and fixtures. Cases that need no data do not regress. A rejected reply never becomes an error response when a safe reply is possible.
+- **Prerequisites:** M1-7.
+- **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
+- **Acceptance:** set the repeated-run thresholds before looking at the results. The M1-2 evaluation meets them on the same model, settings, and fixtures. Cases that need no data do not regress. A rejected reply never becomes an error response when a safe reply is possible.
 - **Docs:** [local model](../engineering/local-model.md), [architecture](../engineering/architecture.md), README.
 
-#### M1-7 Coaching with a no-liability statement
+#### M1-9 Coaching with a no-liability statement
 
-- **Prerequisites:** M1-6, [D3](../decisions/README.md#d3-coaching-and-liability).
+- **Prerequisites:** M1-8, [D3](../decisions/README.md#d3-coaching-and-liability).
 - **Change:** show the no-liability statement before the first coaching reply, and keep it available in the app. Allow training prescriptions and discussion of possible injuries or conditions. Replace phrase-based reply checks with typed checks that still keep every number from a tool and every measured claim cited.
 - **Acceptance:** coaching cases in the evaluation pass. Numbers in replies match tool results. The statement appears before the first coaching reply.
 - **Docs:** [local model](../engineering/local-model.md), [prompt writing](../engineering/prompt-writing.md) if a rule moves, README.
 
-#### M1-8 Browse the library
+#### M1-10 Browse the library
 
-- **Prerequisites:** M1-2.
+- **Prerequisites:** M1-5.
 - **Change:** a typed, read-only list of saved activities: start time, sport, distance, duration, device, and source ID, from the canonical records. Bound it or page it. Show missing values as missing.
 - **Acceptance:** the list matches a synthetic multi-sport library exactly. A citation in chat opens its activity.
 - **Tests:** core query test, command validation, UI render test.
 - **Docs:** README, [architecture](../engineering/architecture.md).
 
-#### M1-9 Save and reopen answers
+#### M1-11 Save and reopen answers
 
-- **Prerequisites:** M1-6.
+- **Prerequisites:** M1-8.
 - **Change:** save a snapshot of an answer with its question, tool results, citations, analysis versions, and the model's text. List, reopen, and delete snapshots. Mark a snapshot stale when newer data would change a tool result; never rewrite it.
 - **Acceptance:** a reopened snapshot matches what was saved. Citations resolve. Stale marking works. The schema migration upgrades existing data. An interrupted save leaves no partial snapshot.
 - **Docs:** [architecture](../engineering/architecture.md), [testing](../engineering/testing.md).
 
-#### M1-10 Backup format record
+#### M1-12 Backup format record
 
 - **Prerequisites:** [D4](../decisions/README.md#d4-backup-export-and-deletion). No code.
 - **Change:** a decision record for the contents, password key derivation, format version, portability, exclusions (model weights, diagnostics), and the rule for restoring onto an existing library. A lost password loses the backup.
 - **Docs:** [decision log](../decisions/README.md), [architecture](../engineering/architecture.md).
 
-#### M1-11 Create an encrypted backup
+#### M1-13 Create an encrypted backup
 
-- **Prerequisites:** M1-9, M1-10.
+- **Prerequisites:** M1-11, M1-12.
 - **Acceptance:** the core writes a backup, reads it back, and verifies every entry without restoring it. A wrong password, a corrupt file, and an interrupted write fail safely. Memory stays bounded for a large library.
 
-#### M1-12 Restore from a backup
+#### M1-14 Restore from a backup
 
-- **Prerequisites:** M1-11.
+- **Prerequisites:** M1-13.
 - **Acceptance:** a round trip gives identical originals, records, and snapshots. A restore into an empty library opens, and its citations resolve. The existing-library rule holds. A failed restore leaves no partial library.
 
-#### M1-13 Backup and restore in the app
+#### M1-15 Backup and restore in the app
 
-- **Prerequisites:** M1-12.
+- **Prerequisites:** M1-14.
 - **Acceptance:** the desktop flow, cancellation, wrong-password messages, the lost-password warning, and a restore on a second Mac pass in a signed build.
 - **Docs:** README, [testing](../engineering/testing.md).
 
-#### M1-14 Export and delete any data
+#### M1-16 Export and delete any data
 
-- **Prerequisites:** M1-8, M1-9, M1-12.
+- **Prerequisites:** M1-10, M1-11, M1-14.
 - **Change:** export any data: original files with their exact bytes, records, and snapshots, in a documented format. Delete one item or everything. Deleting an activity removes its original, records, and derived rows; snapshots that cite it show a missing-source state. Deleting everything also removes the Keychain key after confirmation.
 - **Acceptance:** an export round trip matches the library. A deletion leaves no recoverable content in the library or object store. A failed deletion leaves the library consistent. Evaluation G runs and passes: recovery from backup, full export, and deletion, with provenance intact.
 - **Docs:** README, [architecture](../engineering/architecture.md), [testing](../engineering/testing.md).
 
-#### M1-15 Real-device coverage check
+#### M1-17 Real-device coverage check
 
-- **Prerequisites:** M1-2.
+- **Prerequisites:** M1-5.
 - **Change:** a developer runs real files from several sports and devices, kept outside Git. Each issue found becomes a synthetic fixture.
 - **Acceptance:** a documented device and sport matrix, with no private data committed.
 - **Docs:** [testing](../engineering/testing.md).
 
-#### M1-16 About screen and release readiness
+#### M1-18 About screen and release readiness
 
-- **Prerequisites:** M1-7, [D4](../decisions/README.md#d4-backup-export-and-deletion), [D6](../decisions/README.md#d6-free-with-donations).
+- **Prerequisites:** M1-9, [D4](../decisions/README.md#d4-backup-export-and-deletion), [D6](../decisions/README.md#d6-free-with-donations).
 - **Change:** an About screen with the no-liability statement, the third-party license list, a link to the source code, and the donation link. The donation link opens the browser only when the athlete selects it and sends no app data. Also a Developer ID signed, notarized build; the published GPLv3 source for that build; and legal review of the statement and licenses.
 - **Acceptance:** a tester can install the build on a clean Mac. The source and licenses match the build. The diagnostics audit in the [pre-release gate](../engineering/delivery.md#pre-release-gate) passes.
 - **Docs:** README, [testing](../engineering/testing.md).
 
-#### M1-17 M1 exit review
+#### M1-19 M1 exit review
 
 - **Prerequisites:** all M1 slices.
 - **Change:** a tester script, evaluation status for E and G, and README status updates.

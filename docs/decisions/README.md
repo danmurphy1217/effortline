@@ -68,4 +68,5 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **Context:** neither a prompt rewrite nor showing the response schema in the prompt made the model choose the comparison tool (see [local model checks](../engineering/local-model.md#checks)). pi is a minimal harness with a small, general toolset and a short system prompt.
 - **Decision:** run a time-boxed trial of [pi](https://pi.dev/) as the agent harness before the slice that ships reliable tool use. Compare it with the current Rust orchestration on the same evaluation set, model, and tools. Then choose.
 - **Constraints for the trial:** Effortline's typed tools only. No shell, file, or network tools for the model. Rust keeps every calculation and all data access.
+- **Models:** a larger local chat model may join the comparison after the first scoreboard run. This is not committed.
 - **Status:** the trial is approved. The harness choice is pending its result.
