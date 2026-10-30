@@ -29,7 +29,9 @@ This log records product decisions that set guarantees, scope, or milestone gate
 
 ## D3. Coaching and liability
 
-- **Decision:** the agent may coach fully from M1, including training prescriptions. It may also discuss possible injuries or conditions. There is no limit beyond a clear statement that Effortline takes no liability for its guidance.
+- **Decision:** the agent may coach fully from M1, including training prescriptions. There is no limit beyond a clear statement that Effortline takes no liability for its guidance, and the two practices below.
+- **Coaching approach (2026-10-30):** plans work backwards from the athlete's goal and its date, starting from their recent training. For example, with a 50-mile race in 3 weeks, next week is the peak week before the taper.
+- **Health questions (2026-10-30):** the agent may mention possible injuries or conditions, very cautiously and only as possibilities. It always encourages talking to a doctor. It tells the athlete to seek urgent care for urgent symptoms.
 - **Unchanged:** every number about the athlete's own data comes from a Rust tool, and every measured claim cites its source. Guidance numbers, such as a prescribed distance or grams of carbohydrate per hour, are allowed when framed as guidance. (Wording clarified on 2026-10-30.)
 - **Follow-up:** show the statement before the first coaching reply and keep it available in the app. Have a lawyer review the wording before testers use it; a disclaimer may not remove all liability in every place.
 
