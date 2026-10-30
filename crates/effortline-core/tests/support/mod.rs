@@ -171,11 +171,42 @@ pub fn synthetic_recorded_run(
     product_id: u16,
     heart_rate_bpm: Option<u8>,
 ) -> Vec<u8> {
+    synthetic_activity(&SyntheticActivity {
+        fit_sport: 1,
+        start_time,
+        duration_seconds,
+        distance_centimeters,
+        sample_count,
+        product_id,
+        heart_rate_bpm,
+        climb_m: None,
+    })
+}
+
+/// Options for one synthetic activity. `fit_sport` is the FIT session sport value.
+pub struct SyntheticActivity {
+    pub fit_sport: u8,
+    pub start_time: u32,
+    pub duration_seconds: u32,
+    pub distance_centimeters: u32,
+    pub sample_count: usize,
+    pub product_id: u16,
+    pub heart_rate_bpm: Option<u8>,
+    /// Altitude rises by this many meters over the first half and falls back over the second.
+    pub climb_m: Option<u16>,
+}
+
+/// Build an activity with consistent session and record times for any FIT sport.
+pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
+    let start_time = activity.start_time;
+    let duration_seconds = activity.duration_seconds;
+    let distance_centimeters = activity.distance_centimeters;
+    let sample_count = activity.sample_count;
     let mut data = definition(0, 0, &[(0, 1, 0), (1, 2, 0x84), (2, 2, 0x84), (4, 4, 0x86)]);
     data.push(0);
     data.push(4);
     data.extend(1u16.to_le_bytes());
-    data.extend(product_id.to_le_bytes());
+    data.extend(activity.product_id.to_le_bytes());
     data.extend(start_time.to_le_bytes());
 
     data.extend(definition(
@@ -185,24 +216,38 @@ pub fn synthetic_recorded_run(
     ));
     data.push(1);
     data.extend(start_time.to_le_bytes());
-    data.push(1);
+    data.push(activity.fit_sport);
     data.extend(distance_centimeters.to_le_bytes());
     data.extend((start_time + duration_seconds).to_le_bytes());
 
     let mut record_fields = vec![(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84)];
-    if heart_rate_bpm.is_some() {
+    if activity.heart_rate_bpm.is_some() {
         record_fields.push((3, 1, 0x02));
     }
+    if activity.climb_m.is_some() {
+        record_fields.push((2, 2, 0x84));
+    }
     data.extend(definition(2, 20, &record_fields));
+    let denominator = sample_count.saturating_sub(1).max(1) as u64;
     for index in 0..sample_count {
-        let denominator = sample_count.saturating_sub(1).max(1) as u64;
         let offset = u64::from(duration_seconds) * index as u64 / denominator;
         let distance = u64::from(distance_centimeters) * index as u64 / denominator;
         data.push(2);
         data.extend((start_time + offset as u32).to_le_bytes());
         data.extend((distance as u32).to_le_bytes());
         data.extend(3_000u16.to_le_bytes());
-        data.extend(heart_rate_bpm);
+        data.extend(activity.heart_rate_bpm);
+        if let Some(climb) = activity.climb_m {
+            // FIT altitude uses a scale of 5 and an offset of 500 m. The base is 100 m.
+            let half = denominator / 2;
+            let progress = if index as u64 <= half {
+                index as u64
+            } else {
+                denominator - index as u64
+            };
+            let altitude = 100 + u64::from(climb) * progress / half.max(1);
+            data.extend((((altitude + 500) * 5) as u16).to_le_bytes());
+        }
     }
     fit_file(&data, 12)
 }

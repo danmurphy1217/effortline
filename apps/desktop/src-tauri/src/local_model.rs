@@ -1822,5 +1822,5 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[path = "local_model_eval.rs"]
+#[path = "local_model_eval/mod.rs"]
 mod local_model_eval;

@@ -54,22 +54,24 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 
 ## Current chat evaluation
 
-`evaluate_local_model_with_typed_synthetic_chat_cases` in `apps/desktop/src-tauri/src/local_model_eval.rs` is an opt-in evaluation of the chat turn that the app runs. Each case saves synthetic FIT files in a temporary encrypted library. It then calls `run_training_chat_turn`, the function that the `training_chat` command uses, with the local model and the real comparison tool. Some cases first record an earlier turn in which the app showed its measured summary. This gives the follow-up, missing heart-rate, changed-watch, and topic-change cases a real conversation history. The run loads the verified model once and uses at most two inference contexts. Set `EFFORTLINE_EVAL_WORKERS=1` to use one.
+`evaluate_local_model_with_typed_synthetic_chat_cases` in `apps/desktop/src-tauri/src/local_model_eval/` is an opt-in evaluation of the chat turn that the app runs. It encodes every scenario in the [scenario catalog](chat-eval-scenarios.md) by its ID; a fast test fails if the catalog and the code disagree.
 
-Code checks what the user sees after the turn:
+- **Fixtures.** Six synthetic athletes are built from activity specs (`fixtures.rs`). Each is saved once into a temporary encrypted library, and each case opens its own copy. "Today" is fixed at 2026-03-01. Fast tests check that each saved library holds exactly the designed activities and that the specs produce the facts in the catalog.
+- **Turn.** Earlier turns are fixed transcript text, and a fast test checks that they state only true facts. The last message runs through `run_training_chat_turn`, the function that the `training_chat` command uses, with the local model and the real tools.
+- **Code checks** (`checks.rs`): the reply is not an error; the saved library is unchanged; required facts appear in the reply or the displayed evidence; every athlete number in a history answer matches a known fact or a displayed tool result; citations match the expected activities; and forbidden content is absent (power figures without power data, elevation before a tool supplies it, raw records, and route geometry before M5). A small parser reads numbers with units, such as "143.1 km", "5:20/km", "8:35 per mile", and "2:00/100m".
+- **Judge.** Each scenario's yes-or-no questions go to a stand-in judge, the same local model. Its fixed calibration probes must all pass before any semantic grade counts. Until the calibrated judge lands in M1-3, semantic checks are unscored. A code-check pass is therefore not a full pass.
+- **Output.** Per scenario: bucket, model decisions, reply kind and origin, each failed check, time, and stages. A summary reports M1 and stretch results separately. Tool calls are recorded but not scored. An inference error makes the run ungraded.
 
-- A question about saved runs must show the measured comparison. The compared runs and the citations must be the saved synthetic runs. The pace medians, heart-rate state, and device state must match the fixture design, not a second call to the analysis code.
-- A library with too few runs must report that limit without citations.
-- General, unrelated, ambiguous, and changed-topic requests must not attach saved-activity evidence or citations.
-- An error response fails the case. The saved library must not change.
+**Baseline** (Apple M4 Pro, pinned Qwen3-1.7B Q4_K_M, temperature 0, fixture `chat_eval_v3`, one run per scenario, about 25 seconds in total):
 
-The run records model decisions, reply origin, stages, and time for diagnosis. It does not score whether the model called a tool. An inference error makes the run ungraded. Normal tests check the fixture libraries and the outcome checks without model weights.
+- 14 of 34 M1 scenarios pass their code checks, and 3 of 4 stretch scenarios pass. Most passes are clarifying questions in scenarios that require no facts, so the semantic checks would decide them.
+- The model called a tool in 1 of 38 scenarios. In S17 it ran the running comparison after the user switched to cycling, and the citation check caught it.
+- 13 replies became error responses, because Rust rejected the model's reply and had no measured result to show.
+- The stand-in judge failed 3 of 14 calibration probes.
 
-A case can also have one yes-or-no semantic check of the model's reply text. Each check has one control reply that must get yes and one that must get no. The judge is the same local model, so it is not independent. If any control fails, the run marks all semantic checks unscored. Rust fallback text is not judged.
+**Known gaps.** The chat request does not yet tell the model today's date, so relative-date questions cannot be answered (M1-6). Until M1-5, the importer stores every non-running sport as "other".
 
-Latest result, on an Apple M4 Pro with the pinned Qwen3-1.7B Q4_K_M model, temperature 0, fixture `chat_eval_v2`, and one run per case: 4 of 11 cases reached the expected outcome. Three repeated runs gave the same per-case results. The model chose the comparison tool in 0 of 11 cases, so none of the 6 cases that need saved-run evidence passed. Three cases ended in an error response because Rust rejected the model's general reply and had no measured result to show instead. The ambiguity, general-guidance, unrelated-request, and topic-change cases passed. The judge failed 3 of 14 controls in each run, so semantic checks are unscored. A whole run took about 11 seconds. These results describe these synthetic cases only. They are not a failure rate or a regression; no matched baseline exists for this harness.
-
-This evaluation is not a broad scenario harness. It has one run per case, no calibrated semantic judge, and no React conversation path. Do not use its pass count alone to claim that the chat agent is reliable.
+This evaluation runs each scenario once and has no React conversation path. Repeated runs and matched baselines arrive in M1-4. Do not use its pass count alone to claim that the chat agent is reliable.
 
 ## Milestone evaluations A–G
 
@@ -80,10 +82,10 @@ Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endur
 | ID | User story | Pass | Fail | Milestone | Current coverage |
 | --- | --- | --- | --- | --- | --- |
 | A | The athlete misses a workout | Proposes adjusted options from load, constraints, and the goal | Crams the missed mileage or edits silently | M3 | None |
-| B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | None |
+| B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | Scenarios S34–S37 track honesty now and GPX routes in M5 (stretch bucket) |
 | C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
 | D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-5 and workout intent in M2 |
-| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. The chat evaluation covers too few runs, missing recent heart rate, and a changed watch. M1-2 adds more athletes and sports |
+| E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. Chat scenarios S09–S15 cover missing heart rate, missing power data, missing elevation, a changed watch, too few runs, and an empty library |
 | F | A proposed calendar change | Preview, approval, rejection, audit, and a safe retry | An unapproved or duplicated change | M4 | None |
 | G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-16 makes it executable |
 
