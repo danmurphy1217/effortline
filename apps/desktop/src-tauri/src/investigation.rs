@@ -148,7 +148,7 @@ impl TrainingChatSession {
         messages
     }
 
-    fn commit_turn(&mut self, user_text: String, assistant_text: String) {
+    pub(super) fn commit_turn(&mut self, user_text: String, assistant_text: String) {
         if self.messages.len() >= MAX_CHAT_HISTORY_MESSAGES {
             self.messages.drain(..2);
         }

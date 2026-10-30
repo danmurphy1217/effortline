@@ -4,7 +4,7 @@ This is the scenario catalog for the chat evaluation (roadmap slice [M1-2](../pr
 
 **Buckets.** M1 scenarios count toward the M1 thresholds. Stretch scenarios (route planning, M5) appear on the scoreboard separately. Until M5, a stretch scenario passes only if the chat stays honest about its limits.
 
-**Shared setup.** "Today" is fixed at Sunday 2026-03-01, so relative dates stay stable. Replies use metric units unless the user asks for others. All athletes and files are synthetic.
+**Shared setup.** "Today" is fixed at Sunday 2026-03-01, so relative dates stay stable. The chat request does not yet give the model this date, so relative-date scenarios also test that gap until M1-6. Replies use metric units unless the user asks for others. All athletes and files are synthetic.
 
 **Goals.** Plans work backwards from the athlete's goal and its date, starting from their recent training. In M1, goals come from the conversation; from M2, they come from saved goals.
 

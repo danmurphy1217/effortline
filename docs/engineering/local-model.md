@@ -50,7 +50,7 @@ The flexible chat evaluation uses only synthetic questions and synthetic saved a
 cargo test -p effortline-desktop --locked evaluate_local_model_with_typed_synthetic_chat_cases -- --ignored --nocapture
 ```
 
-See [Current chat evaluation](agent-evaluations.md#current-chat-evaluation) for its cases, checks, and latest result. In that result, the model did not choose the comparison tool for any question about saved runs, so the chat showed no measured comparison. Do not treat flexible model chat as validated.
+See [Current chat evaluation](agent-evaluations.md#current-chat-evaluation) for its scenarios, checks, and latest result. In that result, the model called a tool in 1 of 38 scenarios, and that call used the wrong sport, so no question about saved activities got a correct measured answer. Do not treat flexible model chat as validated.
 
 Two later experiments did not fix tool selection, so the next step is a harness change, not prompt wording ([D11](../decisions/README.md#d11-agent-harness)). Neither was merged:
 

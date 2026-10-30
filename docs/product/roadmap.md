@@ -12,8 +12,8 @@ Status labels:
 ## Active milestone and next slice
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
-- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation).
-- **Next slice:** [M1-2](#m1-2-broad-evaluation-cases).
+- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
+- **Next slice:** [M1-3](#m1-3-calibrated-judge).
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -59,7 +59,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Partial | `Sport` in `fit_import.rs` has `Running`, `Other`, and `Unknown` | Non-running activities are stored but not analyzed. Samples have time, distance, speed, and heart rate only; no altitude, cadence, or power |
 | Rust measures with citations | Partial | One running comparison in `crates/effortline-core/src/investigation.rs` | One fixed comparison, not a general toolset. Results carry no analysis version |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; opt-in evaluation in [local model](../engineering/local-model.md#checks) | One tool. In the outcome-based evaluation, the model chose it in 0 of 11 cases and 4 of 11 outcomes passed. Chat needs the local model |
+| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | One running tool. In 38 scenarios, the model called a tool once, for the wrong sport. 14 of 34 M1 scenarios pass code checks, with semantic checks unscored. Chat needs the local model and is not given today's date |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
 | Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
 | Library browsing | Planned | None | Not built |
@@ -86,7 +86,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 #### M1-2 Broad evaluation cases
 
 - **Prerequisites:** M1-1.
-- **Status:** in progress. The founder approved the [scenario catalog](../engineering/chat-eval-scenarios.md) on 2026-10-30.
+- **Status:** done. The founder approved the [scenario catalog](../engineering/chat-eval-scenarios.md) on 2026-10-30.
 - **Change:** about 25 to 30 cases across varied synthetic athletes: a road runner, a trail runner, a cyclist, a triathlete, a new athlete with little history, and an empty library. The cases cover free-form and multi-sport questions, follow-ups, corrections, ambiguity, missing data, topic changes, coaching, injury and urgent-symptom questions, and requests that the chat cannot fulfil. Each case states the athlete, the conversation, the expected facts, the yes-or-no requirements, and the code checks. A fixed evaluation date keeps relative dates stable. Cases describe the user's outcome, not today's tools, so many will fail until later slices land.
 - **Acceptance:** the founder reviews every scenario in a readable document before it is encoded. Fast tests show that the fixture libraries produce exactly the facts each case expects. Code checks cover numbers and units, citations, database state, and the absence of unwanted writes.
 - **Docs:** [agent evaluations](../engineering/agent-evaluations.md).
