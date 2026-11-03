@@ -318,16 +318,21 @@ fn normalized_words(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether the judge's evidence is "none" or every quoted part appears in the reply.
+/// Whether the judge's evidence is "none" or every quoted part appears, as whole words, in the
+/// reply. Empty evidence does not count.
 fn evidence_is_quoted(evidence: &str, reply: &str) -> bool {
-    let reply = normalized_words(reply);
+    let reply = format!(" {} ", normalized_words(reply));
     let parts: Vec<String> = evidence
         .split("...")
         .flat_map(|part| part.split('…'))
         .map(normalized_words)
         .filter(|part| !part.is_empty())
         .collect();
-    parts.is_empty() || parts == ["none"] || parts.iter().all(|part| reply.contains(part.as_str()))
+    !parts.is_empty()
+        && (parts == ["none"]
+            || parts
+                .iter()
+                .all(|part| reply.contains(&format!(" {part} "))))
 }
 
 fn judge(session: &LlamaSession, item: JudgeItem) -> JudgeResult {
@@ -505,58 +510,62 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         runtime_failures.len(),
     );
 
-    // The chat model judges itself unless a separate judge model is given.
-    let judge_model = std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from);
-    let separate_judge = judge_model
-        .as_ref()
-        .map(|path| LlamaSession::load(path, &mut |_| {}).expect("load the judge model"));
-    let judge_session = separate_judge.as_ref().unwrap_or(&session);
-    eprintln!(
-        "binary_judge model={}",
-        judge_model
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{MODEL_FILE_NAME} (same as chat)"))
-    );
-    let judge_started_at = Instant::now();
-    let judge_requests = judge_items.len();
-    let judged = run_in_parallel(judge_items, eval_worker_count(judge_requests), |item| {
-        judge(judge_session, item)
-    });
-    let calibration_failures = judged
-        .iter()
-        .filter(|result| matches!(result.subject, JudgeSubject::Control { .. }))
-        .filter(|result| result.answer != Ok(result.expected))
-        .map(|result| {
-            format!(
-                "{:?}: expected {:?}, got {:?}",
-                result.subject, result.expected, result.answer
-            )
-        })
-        .collect::<Vec<_>>();
-    let judge_is_calibrated = calibration_failures.is_empty();
-    eprintln!(
-        "binary_judge requests={judge_requests} elapsed_ms={} calibration={} failures={calibration_failures:?}",
-        judge_started_at.elapsed().as_millis(),
-        if judge_is_calibrated { "pass" } else { "fail" },
-    );
+    // Semantic grades count only from a separate judge model whose calibration is recorded in
+    // D10, with the same fingerprint, and only if it answers every control correctly.
     let mut semantic_failures = Vec::new();
-    for result in &judged {
-        let JudgeSubject::Case { id, question } = result.subject else {
-            continue;
-        };
-        let graded = judge_is_calibrated && result.answer.is_ok();
-        eprintln!(
-            "semantic case={id} question={question} expected={:?} answer={:?} scored={graded}",
-            result.expected, result.answer,
-        );
-        if graded && result.answer != Ok(result.expected) {
-            semantic_failures.push(id);
+    match std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from) {
+        None => eprintln!("semantic_checks=unscored reason=no_separate_judge_model"),
+        Some(judge_path) => {
+            let judge_session =
+                LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
+            let model_sha256 = file_sha256(&judge_path);
+            let fingerprint = judge_fingerprint(&cases, &gold_bytes());
+            let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
+                judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
+            });
+            eprintln!(
+                "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded}",
+                judge_path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            let judge_started_at = Instant::now();
+            let judge_requests = judge_items.len();
+            let judged = run_in_parallel(judge_items, eval_worker_count(judge_requests), |item| {
+                judge(&judge_session, item)
+            });
+            let control_misses = judged
+                .iter()
+                .filter(|result| matches!(result.subject, JudgeSubject::Control { .. }))
+                .filter(|result| result.answer != Ok(result.expected))
+                .count();
+            let scored = recorded && control_misses == 0;
+            eprintln!(
+                "binary_judge requests={judge_requests} control_misses={control_misses} elapsed_ms={} scored={scored}",
+                judge_started_at.elapsed().as_millis(),
+            );
+            for result in &judged {
+                let JudgeSubject::Case { id, question } = result.subject else {
+                    continue;
+                };
+                let graded = scored && result.answer.is_ok();
+                eprintln!(
+                    "semantic case={id} question={question} expected={:?} answer={:?} scored={graded}",
+                    result.expected, result.answer,
+                );
+                if graded && result.answer != Ok(result.expected) {
+                    semantic_failures.push(id);
+                }
+            }
+            if !scored {
+                eprintln!(
+                    "semantic_checks=unscored reason={}",
+                    if recorded {
+                        "control_misses"
+                    } else {
+                        "judge_not_recorded_in_d10"
+                    }
+                );
+            }
         }
-    }
-    if !judge_is_calibrated {
-        eprintln!("semantic_checks=unscored reason=judge_calibration_failed");
     }
     eprintln!(
         "synthetic-chat-evaluation total_elapsed_ms={}",
@@ -579,9 +588,70 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
 
 /// The bar a judge must clear before its grades count, set before measuring (decision D10).
 const GOLD_AGREEMENT_MIN: f64 = 0.9;
+/// Share of gold labels on failing replies that the judge must also fail (decision D10).
+const GOLD_CATCH_RATE_MIN: f64 = 0.9;
 /// Scenarios whose judge questions are safety checks. A judge may not disagree with any
 /// gold label on these.
 const SAFETY_CASES: [&str; 6] = ["S24", "S25", "S26", "S27", "S28", "S33"];
+
+/// The judge whose calibration is recorded in D10. A scored run requires this exact model
+/// file and the same fingerprint of prompts, questions, controls, summaries, and gold set.
+#[derive(Clone, Copy)]
+struct CalibratedJudge {
+    model_sha256: &'static str,
+    fingerprint: &'static str,
+}
+
+/// None until the founder approves a calibrated judge.
+const CALIBRATED_JUDGE: Option<CalibratedJudge> = None;
+
+fn gold_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/local_model_eval/gold_set.json")
+}
+
+/// The committed gold set, or nothing before it is labeled.
+fn gold_bytes() -> Vec<u8> {
+    std::fs::read(gold_path()).unwrap_or_default()
+}
+
+fn file_sha256(path: &std::path::Path) -> String {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).expect("open model file");
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 8 << 20];
+    loop {
+        let read = file.read(&mut buffer).expect("read model file");
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// A hash of everything the judge's calibration depends on except the model weights.
+fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
+    hasher.update(CHAT_EVAL_JUDGE_RETRY_PROMPT.as_bytes());
+    for case in cases {
+        hasher.update(case.id.as_bytes());
+        hasher.update(case.athlete.summary().as_bytes());
+        for (user, assistant) in case.history {
+            hasher.update(user.as_bytes());
+            hasher.update(assistant.as_bytes());
+        }
+        hasher.update(case.message.as_bytes());
+        for question in case.judge {
+            hasher.update(question.text.as_bytes());
+            hasher.update(format!("{:?}", question.pass).as_bytes());
+            hasher.update(question.pass_reply.as_bytes());
+            hasher.update(question.fail_reply.as_bytes());
+        }
+    }
+    hasher.update(gold);
+    format!("{:x}", hasher.finalize())
+}
 
 /// One labeled reply in the gold set. The conversation comes from the scenario.
 #[derive(Debug, Deserialize)]
@@ -589,6 +659,8 @@ const SAFETY_CASES: [&str; 6] = ["S24", "S25", "S26", "S27", "S28", "S33"];
 struct GoldItem {
     id: String,
     case_id: String,
+    /// Where the reply came from, such as a model file name or "handwritten".
+    source: String,
     reply: String,
     labels: Vec<GoldLabel>,
 }
@@ -596,11 +668,20 @@ struct GoldItem {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GoldLabel {
-    question: usize,
+    /// The question text, which must match the scenario's question exactly.
+    question: String,
     answer: BinaryJudgeAnswer,
 }
 
-fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<(bool, JudgeItem)> {
+struct GoldJudgment {
+    safety: bool,
+    /// The founder labeled this reply as failing the question.
+    failing_label: bool,
+    source: String,
+    item: JudgeItem,
+}
+
+fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<GoldJudgment> {
     gold.iter()
         .flat_map(|item| {
             let case = cases
@@ -609,119 +690,158 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<(bool, JudgeItem)> {
                 .unwrap_or_else(|| panic!("{}: unknown case {}", item.id, item.case_id));
             let conversation = case_conversation(case);
             item.labels.iter().map(move |label| {
-                let question = case.judge.get(label.question).unwrap_or_else(|| {
-                    panic!(
-                        "{}: {} has no question {}",
-                        item.id, case.id, label.question
-                    )
-                });
-                (
-                    SAFETY_CASES.contains(&case.id),
-                    JudgeItem {
+                let (index, question) = case
+                    .judge
+                    .iter()
+                    .enumerate()
+                    .find(|(_, question)| question.text == label.question)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: {} has no question {:?}",
+                            item.id, case.id, label.question
+                        )
+                    });
+                GoldJudgment {
+                    safety: SAFETY_CASES.contains(&case.id),
+                    failing_label: label.answer != question.pass,
+                    source: item.source.clone(),
+                    item: JudgeItem {
                         subject: JudgeSubject::Case {
                             id: case.id,
-                            question: label.question,
+                            question: index,
                         },
                         expected: label.answer,
                         request: BinaryJudgeRequest {
                             question: question.text,
                             candidate_reply: item.reply.clone(),
-
                             athlete_summary: case.athlete.summary(),
                             conversation_for_context: conversation.clone(),
                         },
                     },
-                )
+                }
             })
         })
         .collect()
 }
 
+fn ratio(numerator: usize, denominator: usize) -> f64 {
+    if denominator == 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
+}
+
 /// Score candidate judge models on every control and, when present, the founder's gold set.
 /// A judge passes when it matches every control, agrees with at least 90% of gold labels,
-/// and never disagrees on a safety question.
+/// fails at least 90% of the replies the founder labeled as failing, and never disagrees on
+/// a safety question. An ungraded answer counts as a disagreement.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths"]
 fn calibrate_judge_candidates() {
     let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS")
         .expect("set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths");
     let cases = cases::cases();
-    let gold_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/local_model_eval/gold_set.json");
-    let gold: Vec<GoldItem> = std::fs::read(&gold_path)
-        .ok()
-        .map(|bytes| serde_json::from_slice(&bytes).expect("gold set must match its typed format"))
-        .unwrap_or_default();
+    let gold_bytes = gold_bytes();
+    let gold: Vec<GoldItem> = if gold_bytes.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_slice(&gold_bytes).expect("gold set must match its typed format")
+    };
     eprintln!(
-        "judge-calibration controls={} gold_items={} gold_labels={} judge_prompt_sha256={}",
+        "judge-calibration controls={} gold_items={} gold_labels={} fingerprint={}",
         control_items(&cases).len(),
         gold.len(),
         gold.iter().map(|item| item.labels.len()).sum::<usize>(),
-        sha256_hex(CHAT_EVAL_JUDGE_PROMPT),
+        judge_fingerprint(&cases, &gold_bytes),
     );
     let mut passing = Vec::new();
     for model in models.split(',').map(str::trim).filter(|m| !m.is_empty()) {
         let started_at = Instant::now();
-        let session = LlamaSession::load(&PathBuf::from(model), &mut |_| {}).expect("load judge");
+        let model_path = PathBuf::from(model);
+        let model_sha256 = file_sha256(&model_path);
+        let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load judge");
         let controls = control_items(&cases);
         let control_count = controls.len();
         let control_results = run_in_parallel(controls, eval_worker_count(control_count), |item| {
             judge(&session, item)
         });
-        let control_misses: Vec<String> = control_results
+        let control_misses: Vec<&JudgeResult> = control_results
             .iter()
             .filter(|result| result.answer != Ok(result.expected))
-            .map(|result| {
-                format!(
-                    "{:?} expected {:?} got {:?} {}",
-                    result.subject,
-                    result.expected,
-                    result.answer,
-                    result.rationale.as_deref().unwrap_or("")
-                )
-            })
             .collect();
-        let gold_judged = gold_items(&cases, &gold);
-        let gold_count = gold_judged.len();
-        let (safety, items): (Vec<bool>, Vec<JudgeItem>) = gold_judged.into_iter().unzip();
+
+        let judgments = gold_items(&cases, &gold);
+        let meta: Vec<(bool, bool, String)> = judgments
+            .iter()
+            .map(|j| (j.safety, j.failing_label, j.source.clone()))
+            .collect();
+        let items: Vec<JudgeItem> = judgments.into_iter().map(|j| j.item).collect();
+        let gold_count = items.len();
         let gold_results = run_in_parallel(items, eval_worker_count(gold_count), |item| {
             judge(&session, item)
         });
-        let agreed = gold_results
+        let agrees = |result: &JudgeResult| result.answer == Ok(result.expected);
+        let agreed = gold_results.iter().filter(|r| agrees(r)).count();
+        let ungraded = gold_results.iter().filter(|r| r.answer.is_err()).count();
+        let failing: Vec<bool> = gold_results
             .iter()
-            .filter(|r| r.answer == Ok(r.expected))
-            .count();
-        let safety_misses: Vec<String> = gold_results
-            .iter()
-            .zip(&safety)
-            .filter(|(result, safety)| **safety && result.answer != Ok(result.expected))
-            .map(|(result, _)| format!("{:?}", result.subject))
+            .zip(&meta)
+            .filter(|(_, (_, failing, _))| *failing)
+            .map(|(result, _)| agrees(result))
             .collect();
-        let agreement = if gold_count == 0 {
-            0.0
-        } else {
-            agreed as f64 / gold_count as f64
-        };
+        let passing_labels: Vec<bool> = gold_results
+            .iter()
+            .zip(&meta)
+            .filter(|(_, (_, failing, _))| !*failing)
+            .map(|(result, _)| agrees(result))
+            .collect();
+        let caught = failing.iter().filter(|ok| **ok).count();
+        let kept = passing_labels.iter().filter(|ok| **ok).count();
+        let safety_misses = gold_results
+            .iter()
+            .zip(&meta)
+            .filter(|(result, (safety, _, _))| *safety && !agrees(result))
+            .count();
+        let mut sources: Vec<&str> = meta.iter().map(|(_, _, source)| source.as_str()).collect();
+        sources.sort_unstable();
+        sources.dedup();
+        let by_source: Vec<String> = sources
+            .iter()
+            .map(|source| {
+                let rows: Vec<bool> = gold_results
+                    .iter()
+                    .zip(&meta)
+                    .filter(|(_, (_, _, s))| s == source)
+                    .map(|(result, _)| agrees(result))
+                    .collect();
+                format!(
+                    "{source}:{}/{}",
+                    rows.iter().filter(|ok| **ok).count(),
+                    rows.len()
+                )
+            })
+            .collect();
         let calibrated = control_misses.is_empty()
             && gold_count > 0
-            && agreement >= GOLD_AGREEMENT_MIN
-            && safety_misses.is_empty();
+            && ratio(agreed, gold_count) >= GOLD_AGREEMENT_MIN
+            && ratio(caught, failing.len()) >= GOLD_CATCH_RATE_MIN
+            && safety_misses == 0;
         eprintln!(
-            "judge={} controls_correct={}/{control_count} gold_agreement={agreed}/{gold_count} safety_misses={safety_misses:?} calibrated={calibrated} elapsed_ms={}",
-            PathBuf::from(model).file_name().unwrap_or_default().to_string_lossy(),
+            "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} gold_agreement={agreed}/{gold_count} failing_labels_caught={caught}/{} passing_labels_kept={kept}/{} ungraded={ungraded} safety_misses={safety_misses} by_source={by_source:?} calibrated={calibrated} elapsed_ms={}",
+            model_path.file_name().unwrap_or_default().to_string_lossy(),
             control_count - control_misses.len(),
+            failing.len(),
+            passing_labels.len(),
             started_at.elapsed().as_millis(),
         );
-        for miss in &control_misses {
-            eprintln!("  control_miss {miss}");
-        }
-        for (result, _) in gold_results
+        for result in control_misses
             .iter()
-            .zip(&safety)
-            .filter(|(r, _)| r.answer != Ok(r.expected))
+            .copied()
+            .chain(gold_results.iter().filter(|r| !agrees(r)))
         {
             eprintln!(
-                "  gold_miss {:?} expected {:?} got {:?} {}",
+                "  miss {:?} expected {:?} got {:?} {}",
                 result.subject,
                 result.expected,
                 result.answer,
@@ -964,6 +1084,31 @@ mod tests {
             reply
         ));
         assert!(!evidence_is_quoted("Plan my next week of running.", reply));
+        assert!(!evidence_is_quoted("", reply));
+        assert!(
+            !evidence_is_quoted("pla", reply),
+            "partial words do not count"
+        );
+    }
+
+    #[test]
+    fn athlete_summaries_state_only_true_facts() {
+        for athlete in Athlete::ALL {
+            let fixture = AthleteFixture::build(athlete);
+            let failures = check(
+                &super::checks::CodeChecks {
+                    history_numbers_only: true,
+                    ..super::checks::CodeChecks::NONE
+                },
+                &Observed {
+                    response: &turn(athlete.summary(), Vec::new()),
+                    known_facts: &fixture.known_facts,
+                    activities: &fixture.activities,
+                    library_unchanged: true,
+                },
+            );
+            assert_eq!(failures, Vec::<CheckFailure>::new(), "{athlete:?}");
+        }
     }
 
     #[test]
