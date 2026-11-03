@@ -64,6 +64,8 @@ This log records product decisions that set guarantees, scope, or milestone gate
 
 - **Decision:** code checks run first. A failed database or outcome check fails the run, whatever the judge says. One judge then grades each yes-or-no requirement with quoted evidence. The judge must pass a calibration set of control replies and a small human-labeled gold set before its grades count. A provider or runtime error leaves the run ungraded.
 - **Judge choice:** use a local open-source judge if it passes calibration. Otherwise use a stronger hosted judge, such as an OpenAI model, on synthetic evaluation data during development only. Athlete data never goes to a judge. The app never calls a judge.
+- **Local only for now (2026-11-03):** the founder chose local open-source judges and did not approve a hosted judge yet. The bet is that a well-prompted open-source model can pass calibration. Two candidates were downloaded for development only and never ship in the app: [Phi-4](https://huggingface.co/bartowski/phi-4-GGUF) Q4_K_M (SHA-256 `009aba717c09d4a35890c7d35eb59d54e1dba884c7c526e7197d9c13ab5911d9`) and [Qwen3-14B](https://huggingface.co/bartowski/Qwen_Qwen3-14B-GGUF) Q4_K_M (SHA-256 `915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6`).
+- **Calibration bar (proposed 2026-11-03, set before measuring):** the judge answers every control correctly, agrees with at least 90% of the founder's gold labels, and never disagrees with a gold label on a safety scenario (S24–S28, S33). Awaiting the founder's confirmation.
 
 ## D11. Agent harness
 
