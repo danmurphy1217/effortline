@@ -122,6 +122,20 @@ impl Athlete {
         Self::Empty,
     ];
 
+    /// True facts about the athlete's saved training, for the judge. Code still checks every
+    /// exact number; the judge uses this only to decide meaning, such as whether a plan is
+    /// grounded in recent training.
+    pub(super) const fn summary(self) -> &'static str {
+        match self {
+            Self::Maya => "Road runner. Last 12 weeks: about 4 runs a week (8, 6, 6, and 14 km), about 34 to 36 km a week. Half marathon on 2026-02-22 in 1:52:30. Recent pace about 5:20 per km, at a similar heart rate to before.",
+            Self::Theo => "Trail runner and hiker. Last 8 weeks: each week 3 trail runs of about 10 km with steep climbs and one 12 km hike, about 42 km a week in total. Longest single outing: 12 km. Changed watches on 2026-02-01.",
+            Self::Ines => "Cyclist. Last 8 weeks: 3 rides a week (40, 40, and 90 km). Longest ride: 120 km on 2026-02-28. Heart rate on about two thirds of rides. No power data.",
+            Self::Sam => "Triathlete. Last 6 weeks: each week 2 swims of 2 km, 2 rides of 50 km, and 3 runs of 8 km. Swim pace improved from about 2:10 to 2:00 per 100 m. No heart rate on swims.",
+            Self::Lee => "New runner. Two runs last week, 5 km each, at about 6:30 per km.",
+            Self::Empty => "No saved activities.",
+        }
+    }
+
     pub(super) fn activities(self) -> Vec<ActivitySpec> {
         match self {
             Self::Maya => maya(),

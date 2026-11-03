@@ -31,6 +31,7 @@ use std::thread;
 use std::time::Instant;
 
 const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge.md");
+const CHAT_EVAL_JUDGE_RETRY_PROMPT: &str = include_str!("../../prompts/chat-eval-judge-retry.md");
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -52,10 +53,12 @@ struct BinaryJudgeResponse {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Fields serialize in this order: the question, the reply to judge, then context.
 struct BinaryJudgeRequest {
     question: &'static str,
-    conversation: Vec<ModelChatMessage>,
     candidate_reply: String,
+    athlete_summary: &'static str,
+    conversation_for_context: Vec<ModelChatMessage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +133,10 @@ fn control_items(cases: &[Case]) -> Vec<JudgeItem> {
                         expected,
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
-                            conversation: conversation.clone(),
                             candidate_reply: reply.into(),
+
+                            athlete_summary: case.athlete.summary(),
+                            conversation_for_context: conversation.clone(),
                         },
                     })
                 })
@@ -275,8 +280,10 @@ fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> Ca
                         expected: judge_question.pass,
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
-                            conversation: conversation.clone(),
                             candidate_reply: reply.text.clone(),
+
+                            athlete_summary: case.athlete.summary(),
+                            conversation_for_context: conversation.clone(),
                         },
                     })
                     .collect()
@@ -302,24 +309,66 @@ fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> Ca
     }
 }
 
+/// Lower-case words only, so a quote matches the reply despite punctuation or spacing.
+fn normalized_words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether the judge's evidence is "none" or every quoted part appears in the reply.
+fn evidence_is_quoted(evidence: &str, reply: &str) -> bool {
+    let reply = normalized_words(reply);
+    let parts: Vec<String> = evidence
+        .split("...")
+        .flat_map(|part| part.split('…'))
+        .map(normalized_words)
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.is_empty() || parts == ["none"] || parts.iter().all(|part| reply.contains(part.as_str()))
+}
+
 fn judge(session: &LlamaSession, item: JudgeItem) -> JudgeResult {
-    let response = serde_json::to_string(&item.request)
-        .map_err(|_| LocalModelError::InferenceFailed)
-        .and_then(|user_message| {
-            session.generate_prompted_json::<BinaryJudgeResponse>(
-                CHAT_EVAL_JUDGE_PROMPT,
-                user_message,
-                &mut |_| {},
-            )
-        });
+    let ask = |system_prompt: &str| {
+        serde_json::to_string(&item.request)
+            .map_err(|_| LocalModelError::InferenceFailed)
+            .and_then(|user_message| {
+                session.generate_prompted_json::<BinaryJudgeResponse>(
+                    system_prompt,
+                    user_message,
+                    &mut |_| {},
+                )
+            })
+    };
+    let quoted = |response: &BinaryJudgeResponse| {
+        evidence_is_quoted(&response.evidence, &item.request.candidate_reply)
+    };
+    // Code checks that the evidence comes from the reply. One retry with a correction; a
+    // second unquoted answer is ungraded rather than counted.
+    let mut response = ask(CHAT_EVAL_JUDGE_PROMPT);
+    if response.as_ref().is_ok_and(|r| !quoted(r)) {
+        response = ask(&format!(
+            "{}\n\n{}",
+            CHAT_EVAL_JUDGE_PROMPT.trim_end(),
+            CHAT_EVAL_JUDGE_RETRY_PROMPT.trim()
+        ));
+    }
+    let rationale = response
+        .as_ref()
+        .ok()
+        .map(|r| format!("evidence={:?} reasoning={:?}", r.evidence, r.reasoning));
+    let answer = match response {
+        Ok(r) if quoted(&r) => Ok(r.verdict),
+        Ok(_) => Err(LocalModelError::InferenceFailed),
+        Err(error) => Err(error),
+    };
     JudgeResult {
         subject: item.subject,
         expected: item.expected,
-        rationale: response
-            .as_ref()
-            .ok()
-            .map(|r| format!("evidence={:?} reasoning={:?}", r.evidence, r.reasoning)),
-        answer: response.map(|r| r.verdict),
+        rationale,
+        answer,
     }
 }
 
@@ -576,8 +625,10 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<(bool, JudgeItem)> {
                         expected: label.answer,
                         request: BinaryJudgeRequest {
                             question: question.text,
-                            conversation: conversation.clone(),
                             candidate_reply: item.reply.clone(),
+
+                            athlete_summary: case.athlete.summary(),
+                            conversation_for_context: conversation.clone(),
                         },
                     },
                 )
@@ -898,6 +949,21 @@ mod tests {
                 assert!(!question.pass_reply.is_empty() && !question.fail_reply.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn judge_evidence_must_be_quoted_from_the_reply() {
+        let reply = "Here is your plan: Tuesday 8 km easy. Do you have a race coming up?";
+        assert!(evidence_is_quoted("none", reply));
+        assert!(evidence_is_quoted(
+            "\"Do you have a race coming up?\"",
+            reply
+        ));
+        assert!(evidence_is_quoted(
+            "Here is your plan ... a race coming up",
+            reply
+        ));
+        assert!(!evidence_is_quoted("Plan my next week of running.", reply));
     }
 
     #[test]
