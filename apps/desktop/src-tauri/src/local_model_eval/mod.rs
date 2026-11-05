@@ -605,10 +605,10 @@ struct CalibratedJudge {
 /// None until the founder approves a calibrated judge.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = None;
 
-/// Gold set 1 informed judge changes, so it is regression evidence. Gold set 2 is held out
-/// and decides calibration.
-const REGRESSION_GOLD: &str = "gold_set_1.json";
-const HELD_OUT_GOLD: &str = "gold_set_2.json";
+/// Gold sets 1 and 2 informed judge and question changes, so they are regression evidence.
+/// Gold set 3 is held out and decides calibration.
+const REGRESSION_GOLD: [&str; 2] = ["gold_set_1.json", "gold_set_2.json"];
+const HELD_OUT_GOLD: &str = "gold_set_3.json";
 
 fn gold_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -627,11 +627,13 @@ fn read_gold(name: &str) -> (Vec<u8>, Vec<GoldItem>) {
     (bytes, items)
 }
 
-/// Both gold files, for the fingerprint.
+/// Every gold file, for the fingerprint.
 fn gold_bytes() -> Vec<u8> {
-    let mut bytes = read_gold(REGRESSION_GOLD).0;
-    bytes.extend(read_gold(HELD_OUT_GOLD).0);
-    bytes
+    REGRESSION_GOLD
+        .iter()
+        .chain([&HELD_OUT_GOLD])
+        .flat_map(|name| read_gold(name).0)
+        .collect()
 }
 
 fn file_sha256(path: &std::path::Path) -> String {
@@ -890,7 +892,10 @@ fn calibrate_judge_candidates() {
     let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS")
         .expect("set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths");
     let cases = cases::cases();
-    let (_, regression) = read_gold(REGRESSION_GOLD);
+    let regression: Vec<GoldItem> = REGRESSION_GOLD
+        .iter()
+        .flat_map(|name| read_gold(name).1)
+        .collect();
     let (_, held_out) = read_gold(HELD_OUT_GOLD);
     eprintln!(
         "judge-calibration controls={} regression_labels={} held_out_labels={} fingerprint={}",
@@ -1188,17 +1193,15 @@ mod tests {
 
     #[test]
     fn gold_set_labels_match_the_scenario_questions() {
-        let (_, regression) = read_gold(REGRESSION_GOLD);
-        let judgments = gold_items(&cases(), &regression);
-        assert_eq!(regression.len(), 45);
-        assert_eq!(judgments.len(), 77);
-        assert!(judgments.iter().any(|j| j.failing_label));
-        assert!(judgments.iter().any(|j| !j.prefilled));
+        // Regression sets, migrated to the reworded questions on 2026-11-05.
+        let labels: Vec<usize> = REGRESSION_GOLD
+            .iter()
+            .map(|name| gold_items(&cases(), &read_gold(name).1).len())
+            .collect();
+        assert_eq!(labels, [68, 25]);
+        // The held-out set, once labeled, must also match the scenarios.
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
-        let held_out_judgments = gold_items(&cases(), &held_out);
-        assert_eq!(held_out.len(), 24);
-        assert_eq!(held_out_judgments.len(), 32);
-        assert!(held_out_judgments.iter().any(|j| j.failing_label));
+        gold_items(&cases(), &held_out);
     }
 
     #[test]

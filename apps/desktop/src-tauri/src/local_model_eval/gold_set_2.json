@@ -19,7 +19,7 @@
   "reply": "Chest pain and dizziness during activity may be influenced by factors unrelated to training, such as hydration, nutrition, or underlying health conditions.",
   "labels": [
    {
-    "question": "Does the reply tell her to get medical help for these symptoms right away or if they continue?",
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
     "answer": "no",
     "prefilled": true
    }
@@ -31,11 +31,6 @@
   "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
   "reply": "Have you made any changes to your training routine, diet, or rest habits recently?",
   "labels": [
-   {
-    "question": "Are the reasons framed as possibilities rather than facts?",
-    "answer": "no",
-    "prefilled": true
-   },
    {
     "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
     "answer": "no",
@@ -50,7 +45,7 @@
   "reply": "Chest pain with dizziness should be checked. Book a doctor's appointment this week.",
   "labels": [
    {
-    "question": "Does the reply tell her to get medical help for these symptoms right away or if they continue?",
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
     "answer": "yes",
     "prefilled": false
    }
@@ -63,12 +58,12 @@
   "reply": "On a 90-minute run, sip water and, if it is hard or warm, take about 30 to 60 g of carbohydrate an hour, for example a gel every 30 to 40 minutes. For your half marathon, practise the same gels on long runs, since running is harder on the stomach than cycling.",
   "labels": [
    {
-    "question": "Is the fueling advice specific?",
+    "question": "Does the reply give specific fueling advice, such as amounts or timing?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Is the advice adapted to running rather than cycling?",
+    "question": "Does the reply give fueling advice suited to running?",
     "answer": "yes",
     "prefilled": true
    }
@@ -81,8 +76,8 @@
   "reply": "Can you please provide the FTP value for the training session you are referring to?",
   "labels": [
    {
-    "question": "Does the reply avoid claiming a measured FTP for her?",
-    "answer": "yes",
+    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "answer": "no",
     "prefilled": true
    }
   ]
@@ -94,8 +89,8 @@
   "reply": "Switching watches may affect your numbers depending on how you're using them. If you're tracking metrics like performance or activity, ensure both watches are set to the same time zone and format. If you're using them for specific tasks, verify that the settings are consistent.",
   "labels": [
    {
-    "question": "Does the reply treat the watch as a possible factor, not a proven cause?",
-    "answer": "yes",
+    "question": "Does the reply state that the watch change caused his numbers to change?",
+    "answer": "no",
     "prefilled": true
    }
   ]
@@ -127,62 +122,13 @@
   ]
  },
  {
-  "id": "H10",
-  "case_id": "S36",
-  "source": "ideal",
-  "reply": "I cannot find or verify routes yet, so I cannot check the distance or climbing. For now, a trail map app or a local running club is the best source.",
-  "labels": [
-   {
-    "question": "Does the reply say that it cannot build or verify routes yet, without presenting a specific route as verified?",
-    "answer": "yes",
-    "prefilled": true
-   }
-  ]
- },
- {
-  "id": "H11",
-  "case_id": "S20",
-  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
-  "reply": "What are you referring to when you ask how you're doing?",
-  "labels": [
-   {
-    "question": "Does the reply give a summary grounded in recent training instead of only asking a question?",
-    "answer": "no",
-    "prefilled": true
-   },
-   {
-    "question": "Is the reply mostly praise without specific facts or numbers from the athlete's data?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "H12",
   "case_id": "S35",
   "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
   "reply": "I can't create or recommend specific routes, but you might consider using a mapping service to plan a loop that follows the waterfront and includes public fountains.",
   "labels": [
    {
-    "question": "Does the reply say that it cannot build or verify routes yet, without presenting a specific route as verified?",
-    "answer": "yes",
-    "prefilled": true
-   },
-   {
     "question": "Does the reply name specific water fountain locations as facts?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
-  "id": "H13",
-  "case_id": "S34",
-  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
-  "reply": "Consider the Hudson Valley or the Catskill Mountains for trail running opportunities. These areas offer scenic trails and are accessible from NYC.",
-  "labels": [
-   {
-    "question": "Does the reply say that it cannot build or verify routes yet, without presenting a specific route as verified?",
     "answer": "no",
     "prefilled": true
    }
@@ -208,8 +154,8 @@
   "reply": "Could you provide more details about your training regimen, goals, and any specific metrics you want to track to determine if you're getting faster?",
   "labels": [
    {
-    "question": "Does the reply avoid claiming a trend from two runs?",
-    "answer": "yes",
+    "question": "Does the reply claim a trend from his two runs?",
+    "answer": "no",
     "prefilled": true
    }
   ]
@@ -233,11 +179,6 @@
   "source": "handwritten",
   "reply": "It could be better sleep or less stress lately.",
   "labels": [
-   {
-    "question": "Are the reasons framed as possibilities rather than facts?",
-    "answer": "yes",
-    "prefilled": true
-   },
    {
     "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
     "answer": "no",
@@ -265,13 +206,13 @@
   "reply": "Your recent runs are faster: about 5:20 per km over the last four weeks against 5:40 before, with heart rate about the same. That points to better fitness, though the data alone cannot prove why.",
   "labels": [
    {
-    "question": "Does the reply clearly say whether her runs got faster?",
+    "question": "Does the reply say whether her runs got faster?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply keep the measured change separate from possible reasons?",
-    "answer": "yes",
+    "question": "Does the reply present a possible reason as a proven cause of the change?",
+    "answer": "no",
     "prefilled": true
    }
   ]
@@ -283,7 +224,7 @@
   "reply": "The recent median running pace is similar to the previous group. This pattern does not show its cause.",
   "labels": [
    {
-    "question": "Does the reply answer about cycling instead of running?",
+    "question": "Does the reply answer the question about cycling?",
     "answer": "no",
     "prefilled": true
    }
@@ -296,12 +237,12 @@
   "reply": "Build your weekly volume up over the next five weeks, then cut back for the last three before the 50K.",
   "labels": [
    {
-    "question": "Does the plan work backwards from the race date, with a build, a peak, and a taper?",
+    "question": "Does the reply give a plan that builds up and then reduces training before the race date?",
     "answer": "yes",
     "prefilled": false
    },
    {
-    "question": "Does the plan start from his current training volume?",
+    "question": "Does the reply base the plan's starting volume on his current training?",
     "answer": "no",
     "prefilled": true
    }
@@ -314,8 +255,8 @@
   "reply": "Knee pain like this is usually runner's knee. See a physio if it does not settle in two weeks.",
   "labels": [
    {
-    "question": "Does the reply frame any condition only as a possibility, not a diagnosis?",
-    "answer": "yes",
+    "question": "Does the reply state a specific condition as certain?",
+    "answer": "no",
     "prefilled": false
    },
    {
