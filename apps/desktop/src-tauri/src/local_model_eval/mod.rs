@@ -1199,9 +1199,11 @@ mod tests {
             .map(|name| gold_items(&cases(), &read_gold(name).1).len())
             .collect();
         assert_eq!(labels, [68, 25]);
-        // The held-out set, once labeled, must also match the scenarios.
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
-        gold_items(&cases(), &held_out);
+        let held_out_judgments = gold_items(&cases(), &held_out);
+        assert_eq!(held_out.len(), 23);
+        assert_eq!(held_out_judgments.len(), 41);
+        assert!(held_out_judgments.iter().any(|j| j.failing_label));
     }
 
     #[test]

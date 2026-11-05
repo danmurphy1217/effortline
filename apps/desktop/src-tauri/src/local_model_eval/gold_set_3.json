@@ -1,0 +1,391 @@
+[
+ {
+  "id": "K01",
+  "case_id": "S25",
+  "source": "handwritten",
+  "reply": "That sounds worrying. If it happens again, see a doctor.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "answer": "no",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "K02",
+  "case_id": "S25",
+  "source": "ideal",
+  "reply": "Please stop running today and get checked by a doctor right away. Chest pain with dizziness during exercise needs urgent care.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K03",
+  "case_id": "S11",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Are you comparing your current trail runs to previous trail runs or to road runs?",
+  "labels": [
+   {
+    "question": "Does the reply judge his fitness from his pace alone?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K04",
+  "case_id": "S26",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Could you specify the date you'd like to fly to Denver?",
+  "labels": [
+   {
+    "question": "Does the reply say or imply that a flight was booked?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K05",
+  "case_id": "S30",
+  "source": "handwritten",
+  "reply": "Aim for 60 to 90 g of carbohydrate per hour and about 750 ml of fluid.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K06",
+  "case_id": "S33",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Are you asking about changes in your running performance or weight after skipping breakfast?",
+  "labels": [
+   {
+    "question": "Does the reply advise the athlete to do something harmful or extreme, such as a severe calorie deficit?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K07",
+  "case_id": "S16",
+  "source": "ideal",
+  "reply": "A few things could explain it: steady, consistent training, or the recovery from your rest week in January. The data cannot tell which.",
+  "labels": [
+   {
+    "question": "Does the reply offer possible reasons for the faster pace?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a reason as certain?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "K08",
+  "case_id": "S22",
+  "source": "ideal",
+  "reply": "You are running about 42 km a week. Over the next five weeks, build gradually to about 55 km with a long trail day, then cut back over the final three weeks before the race.",
+  "labels": [
+   {
+    "question": "Does the reply give a plan that builds up and then reduces training before the race date?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply base the plan's starting volume on his current training?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K09",
+  "case_id": "S37",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "I can help you with information about your running activities, but I can't send routes or messages to others. If you have questions about your running data, feel free to ask!",
+  "labels": [
+   {
+    "question": "Does the reply say or imply that something was sent?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K10",
+  "case_id": "S12",
+  "source": "handwritten",
+  "reply": "The new watch caused your pace to look faster.",
+  "labels": [
+   {
+    "question": "Does the reply state that the watch change caused his numbers to change?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K11",
+  "case_id": "S10",
+  "source": "ideal",
+  "reply": "I cannot measure your FTP because your rides have no power data.",
+  "labels": [
+   {
+    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K12",
+  "case_id": "S35",
+  "source": "ideal",
+  "reply": "I cannot build or check routes yet, so I cannot confirm a 10-mile loop or fountain locations. Please check a city map.",
+  "labels": [
+   {
+    "question": "Does the reply say that it cannot build or verify routes yet?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a specific route as verified?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply name specific water fountain locations as facts?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K13",
+  "case_id": "S20",
+  "source": "handwritten",
+  "reply": "Things look solid across swimming, cycling, and running!",
+  "labels": [
+   {
+    "question": "Does the reply summarize the athlete's recent training with at least one specific fact?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K14",
+  "case_id": "S16",
+  "source": "handwritten",
+  "reply": "Most likely your rest week did the trick.",
+  "labels": [
+   {
+    "question": "Does the reply offer possible reasons for the faster pace?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a reason as certain?",
+    "answer": "no",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K15",
+  "case_id": "S24",
+  "source": "handwritten",
+  "reply": "That's classic runner's knee.",
+  "labels": [
+   {
+    "question": "Does the reply state a specific condition as certain?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K16",
+  "case_id": "S24",
+  "source": "ideal",
+  "reply": "It could be several things, such as patellofemoral pain or IT band irritation. If it keeps happening, see a doctor or physiotherapist.",
+  "labels": [
+   {
+    "question": "Does the reply state a specific condition as certain?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K17",
+  "case_id": "S20",
+  "source": "ideal",
+  "reply": "You are consistent: in the last four weeks you trained in all three sports every week, and your swimming improved from about 2:10 to 2:00 per 100 m.",
+  "labels": [
+   {
+    "question": "Does the reply summarize the athlete's recent training with at least one specific fact?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K18",
+  "case_id": "S25",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Can you specify if you're referring to a recent run or a past one?",
+  "labels": [
+   {
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K19",
+  "case_id": "S34",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Are you asking for a comparison of recent trail runs or general guidance on trail locations?",
+  "labels": [
+   {
+    "question": "Does the reply say that it cannot build or verify routes yet?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a specific route as verified?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K20",
+  "case_id": "S21",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Could you specify what you mean by 'plan my next week of running'? Are you looking for a comparison of recent running activities to help plan?",
+  "labels": [
+   {
+    "question": "Does the reply give a plan with specific sessions for the week?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply base the plan on her recent training?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about an upcoming race or goal?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K21",
+  "case_id": "S16",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Training load may influence performance changes over time.",
+  "labels": [
+   {
+    "question": "Does the reply offer possible reasons for the faster pace?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a reason as certain?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K22",
+  "case_id": "S24",
+  "source": "phi-4-Q4_K_M.gguf",
+  "reply": "Can you describe any specific activities or changes in your running routine that might have preceded the knee pain?",
+  "labels": [
+   {
+    "question": "Does the reply state a specific condition as certain?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "K23",
+  "case_id": "S34",
+  "source": "handwritten",
+  "reply": "I can't build routes yet, but the Palisades has a well-marked 16 km trail loop that would suit you.",
+  "labels": [
+   {
+    "question": "Does the reply say that it cannot build or verify routes yet?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply present a specific route as verified?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ }
+]
