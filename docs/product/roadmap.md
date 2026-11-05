@@ -93,7 +93,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-3 Calibrated judge
 
-- **Status:** in progress. The first gold calibration (2026-11-05) found no judge that meets the bar; see [D10](../decisions/README.md#d10-evaluation-grading). A second, held-out gold set is needed after the fixes that the first one informs.
+- **Status:** in progress. On the held-out gold set (2026-11-05), the best judges reached 91% and 94% agreement against the 95% bar; see [D10](../decisions/README.md#d10-evaluation-grading). Semantic checks stay unscored until a judge passes.
 - **Prerequisites:** M1-2.
 - **Change:** one judge gives a verdict for each requirement, with quoted evidence ([D10](../decisions/README.md#d10-evaluation-grading)). Each kind of requirement gets one control reply that must pass and one that must fail. A gold set of 30 to 50 transcripts is presented to the founder in a readable format for labeling. Try local open-source judges first. If none passes, try a hosted judge on synthetic data during development only. Choose the cheapest judge that passes.
 - **Acceptance:** the chosen judge matches every control and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
