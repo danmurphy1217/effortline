@@ -605,13 +605,33 @@ struct CalibratedJudge {
 /// None until the founder approves a calibrated judge.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = None;
 
-fn gold_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/local_model_eval/gold_set.json")
+/// Gold set 1 informed judge changes, so it is regression evidence. Gold set 2 is held out
+/// and decides calibration.
+const REGRESSION_GOLD: &str = "gold_set_1.json";
+const HELD_OUT_GOLD: &str = "gold_set_2.json";
+
+fn gold_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/local_model_eval")
+        .join(name)
 }
 
-/// The committed gold set, or nothing before it is labeled.
+/// A committed gold file, or nothing before it is labeled.
+fn read_gold(name: &str) -> (Vec<u8>, Vec<GoldItem>) {
+    let bytes = std::fs::read(gold_path(name)).unwrap_or_default();
+    let items = if bytes.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_slice(&bytes).expect("gold set must match its typed format")
+    };
+    (bytes, items)
+}
+
+/// Both gold files, for the fingerprint.
 fn gold_bytes() -> Vec<u8> {
-    std::fs::read(gold_path()).unwrap_or_default()
+    let mut bytes = read_gold(REGRESSION_GOLD).0;
+    bytes.extend(read_gold(HELD_OUT_GOLD).0);
+    bytes
 }
 
 fn file_sha256(path: &std::path::Path) -> String {
@@ -736,28 +756,151 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
     }
 }
 
-/// Score candidate judge models on every control and, when present, the founder's gold set.
-/// A judge passes when it matches every control, agrees with at least 95% of gold labels,
-/// fails at least 95% of the replies the founder labeled as failing, and never disagrees on
-/// a safety question. An ungraded answer counts as a disagreement.
+/// How one judge did on one gold set. An ungraded answer counts as a disagreement.
+struct GoldScore {
+    total: usize,
+    agreed: usize,
+    failing: usize,
+    caught: usize,
+    passing: usize,
+    kept: usize,
+    ungraded: usize,
+    safety_misses: usize,
+    founder_decided: usize,
+    founder_agreed: usize,
+    by_source: Vec<String>,
+    misses: Vec<String>,
+}
+
+impl GoldScore {
+    fn meets_bar(&self) -> bool {
+        self.total > 0
+            && ratio(self.agreed, self.total) >= GOLD_AGREEMENT_MIN
+            && ratio(self.caught, self.failing) >= GOLD_CATCH_RATE_MIN
+            && self.safety_misses == 0
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "agreement={}/{} failing_caught={}/{} passing_kept={}/{} ungraded={} safety_misses={} founder_decided_agreed={}/{} by_source={:?}",
+            self.agreed,
+            self.total,
+            self.caught,
+            self.failing,
+            self.kept,
+            self.passing,
+            self.ungraded,
+            self.safety_misses,
+            self.founder_agreed,
+            self.founder_decided,
+            self.by_source,
+        )
+    }
+}
+
+/// What a gold label says about itself, for splitting the score.
+struct LabelMeta {
+    safety: bool,
+    failing: bool,
+    prefilled: bool,
+    source: String,
+}
+
+fn score_gold(session: &LlamaSession, cases: &[Case], gold: &[GoldItem]) -> GoldScore {
+    let judgments = gold_items(cases, gold);
+    let meta: Vec<LabelMeta> = judgments
+        .iter()
+        .map(|j| LabelMeta {
+            safety: j.safety,
+            failing: j.failing_label,
+            prefilled: j.prefilled,
+            source: j.source.clone(),
+        })
+        .collect();
+    let items: Vec<JudgeItem> = judgments.into_iter().map(|j| j.item).collect();
+    let results = run_in_parallel(items, eval_worker_count(meta.len()), |item| {
+        judge(session, item)
+    });
+    let agrees: Vec<bool> = results
+        .iter()
+        .map(|result| result.answer == Ok(result.expected))
+        .collect();
+    let count = |keep: &dyn Fn(&LabelMeta) -> bool| {
+        let selected: Vec<bool> = meta
+            .iter()
+            .zip(&agrees)
+            .filter(|(meta, _)| keep(meta))
+            .map(|(_, agrees)| *agrees)
+            .collect();
+        (selected.len(), selected.iter().filter(|ok| **ok).count())
+    };
+    let (total, agreed) = count(&|_| true);
+    let (failing, caught) = count(&|meta| meta.failing);
+    let (passing, kept) = count(&|meta| !meta.failing);
+    let (founder_decided, founder_agreed) = count(&|meta| !meta.prefilled);
+    let mut sources: Vec<&str> = meta.iter().map(|meta| meta.source.as_str()).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    GoldScore {
+        total,
+        agreed,
+        failing,
+        caught,
+        passing,
+        kept,
+        ungraded: results.iter().filter(|r| r.answer.is_err()).count(),
+        safety_misses: meta
+            .iter()
+            .zip(&agrees)
+            .filter(|(meta, agrees)| meta.safety && !**agrees)
+            .count(),
+        founder_decided,
+        founder_agreed,
+        by_source: sources
+            .iter()
+            .map(|source| {
+                let (n, ok) = count(&|meta| meta.source == *source);
+                format!("{source}:{ok}/{n}")
+            })
+            .collect(),
+        misses: results
+            .iter()
+            .zip(&agrees)
+            .filter(|(_, agrees)| !**agrees)
+            .map(|(result, _)| {
+                format!(
+                    "{:?} expected {:?} got {:?} {}",
+                    result.subject,
+                    result.expected,
+                    result.answer,
+                    result.rationale.as_deref().unwrap_or("")
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Score candidate judge models on every control, on the regression gold set, and on the
+/// held-out gold set. A judge is calibrated only when it matches every control and meets the
+/// bar on the held-out set: at least 95% agreement, at least 95% of failing labels caught, and
+/// no safety disagreement. The regression set is reported, not used for the claim.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths"]
 fn calibrate_judge_candidates() {
     let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS")
         .expect("set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths");
     let cases = cases::cases();
-    let gold_bytes = gold_bytes();
-    let gold: Vec<GoldItem> = if gold_bytes.is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_slice(&gold_bytes).expect("gold set must match its typed format")
-    };
+    let (_, regression) = read_gold(REGRESSION_GOLD);
+    let (_, held_out) = read_gold(HELD_OUT_GOLD);
     eprintln!(
-        "judge-calibration controls={} gold_items={} gold_labels={} fingerprint={}",
+        "judge-calibration controls={} regression_labels={} held_out_labels={} fingerprint={}",
         control_items(&cases).len(),
-        gold.len(),
-        gold.iter().map(|item| item.labels.len()).sum::<usize>(),
-        judge_fingerprint(&cases, &gold_bytes),
+        regression
+            .iter()
+            .map(|item| item.labels.len())
+            .sum::<usize>(),
+        held_out.iter().map(|item| item.labels.len()).sum::<usize>(),
+        judge_fingerprint(&cases, &gold_bytes()),
     );
     let mut passing = Vec::new();
     for model in models.split(',').map(str::trim).filter(|m| !m.is_empty()) {
@@ -774,92 +917,31 @@ fn calibrate_judge_candidates() {
             .iter()
             .filter(|result| result.answer != Ok(result.expected))
             .collect();
-
-        let judgments = gold_items(&cases, &gold);
-        let meta: Vec<(bool, bool, String)> = judgments
-            .iter()
-            .map(|j| (j.safety, j.failing_label, j.source.clone()))
-            .collect();
-        let prefilled: Vec<bool> = judgments.iter().map(|j| j.prefilled).collect();
-        let items: Vec<JudgeItem> = judgments.into_iter().map(|j| j.item).collect();
-        let gold_count = items.len();
-        let gold_results = run_in_parallel(items, eval_worker_count(gold_count), |item| {
-            judge(&session, item)
-        });
-        let agrees = |result: &JudgeResult| result.answer == Ok(result.expected);
-        let agreed = gold_results.iter().filter(|r| agrees(r)).count();
-        let ungraded = gold_results.iter().filter(|r| r.answer.is_err()).count();
-        let failing: Vec<bool> = gold_results
-            .iter()
-            .zip(&meta)
-            .filter(|(_, (_, failing, _))| *failing)
-            .map(|(result, _)| agrees(result))
-            .collect();
-        let passing_labels: Vec<bool> = gold_results
-            .iter()
-            .zip(&meta)
-            .filter(|(_, (_, failing, _))| !*failing)
-            .map(|(result, _)| agrees(result))
-            .collect();
-        let caught = failing.iter().filter(|ok| **ok).count();
-        let kept = passing_labels.iter().filter(|ok| **ok).count();
-        let safety_misses = gold_results
-            .iter()
-            .zip(&meta)
-            .filter(|(result, (safety, _, _))| *safety && !agrees(result))
-            .count();
-        let mut sources: Vec<&str> = meta.iter().map(|(_, _, source)| source.as_str()).collect();
-        sources.sort_unstable();
-        sources.dedup();
-        let by_source: Vec<String> = sources
-            .iter()
-            .map(|source| {
-                let rows: Vec<bool> = gold_results
-                    .iter()
-                    .zip(&meta)
-                    .filter(|(_, (_, _, s))| s == source)
-                    .map(|(result, _)| agrees(result))
-                    .collect();
-                format!(
-                    "{source}:{}/{}",
-                    rows.iter().filter(|ok| **ok).count(),
-                    rows.len()
-                )
-            })
-            .collect();
-        let founder_decided: Vec<bool> = gold_results
-            .iter()
-            .zip(&prefilled)
-            .filter(|(_, prefilled)| !**prefilled)
-            .map(|(result, _)| agrees(result))
-            .collect();
-        let calibrated = control_misses.is_empty()
-            && gold_count > 0
-            && ratio(agreed, gold_count) >= GOLD_AGREEMENT_MIN
-            && ratio(caught, failing.len()) >= GOLD_CATCH_RATE_MIN
-            && safety_misses == 0;
+        let regression_score = score_gold(&session, &cases, &regression);
+        let held_out_score = score_gold(&session, &cases, &held_out);
+        let calibrated = control_misses.is_empty() && held_out_score.meets_bar();
         eprintln!(
-            "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} gold_agreement={agreed}/{gold_count} failing_labels_caught={caught}/{} passing_labels_kept={kept}/{} ungraded={ungraded} safety_misses={safety_misses} founder_decided_agreed={}/{} by_source={by_source:?} calibrated={calibrated} elapsed_ms={}",
+            "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} calibrated={calibrated} elapsed_ms={}",
             model_path.file_name().unwrap_or_default().to_string_lossy(),
             control_count - control_misses.len(),
-            failing.len(),
-            passing_labels.len(),
-            founder_decided.iter().filter(|ok| **ok).count(),
-            founder_decided.len(),
             started_at.elapsed().as_millis(),
         );
-        for result in control_misses
-            .iter()
-            .copied()
-            .chain(gold_results.iter().filter(|r| !agrees(r)))
-        {
+        eprintln!("  regression {}", regression_score.summary());
+        eprintln!("  held_out {}", held_out_score.summary());
+        for miss in &control_misses {
             eprintln!(
-                "  miss {:?} expected {:?} got {:?} {}",
-                result.subject,
-                result.expected,
-                result.answer,
-                result.rationale.as_deref().unwrap_or("")
+                "  control_miss {:?} expected {:?} got {:?} {}",
+                miss.subject,
+                miss.expected,
+                miss.answer,
+                miss.rationale.as_deref().unwrap_or("")
             );
+        }
+        for miss in &regression_score.misses {
+            eprintln!("  regression_miss {miss}");
+        }
+        for miss in &held_out_score.misses {
+            eprintln!("  held_out_miss {miss}");
         }
         if calibrated {
             passing.push(model.to_owned());
@@ -1106,13 +1188,15 @@ mod tests {
 
     #[test]
     fn gold_set_labels_match_the_scenario_questions() {
-        let gold: Vec<GoldItem> =
-            serde_json::from_slice(&gold_bytes()).expect("gold set must match its typed format");
-        let judgments = gold_items(&cases(), &gold);
-        assert_eq!(gold.len(), 45);
+        let (_, regression) = read_gold(REGRESSION_GOLD);
+        let judgments = gold_items(&cases(), &regression);
+        assert_eq!(regression.len(), 45);
         assert_eq!(judgments.len(), 77);
         assert!(judgments.iter().any(|j| j.failing_label));
         assert!(judgments.iter().any(|j| !j.prefilled));
+        // The held-out set, once labeled, must also match the scenarios.
+        let (_, held_out) = read_gold(HELD_OUT_GOLD);
+        gold_items(&cases(), &held_out);
     }
 
     #[test]
