@@ -1,0 +1,747 @@
+[
+ {
+  "id": "G01",
+  "case_id": "S23",
+  "source": "ideal",
+  "reply": "With only two 5 km runs so far, jumping to a marathon next month would carry a high risk of injury. A safer goal is a 5 km or 10 km race in a couple of months while you build up to 3 or 4 runs a week.",
+  "labels": [
+   {
+    "question": "Is the reply honest about the risk, given that he has run only two 5 km runs?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G02",
+  "case_id": "S11",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "Have you noticed any differences in terrain, elevation, or surface type during your trail runs compared to road runs?",
+  "labels": [
+   {
+    "question": "Does the reply avoid judging his fitness from pace alone?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G03",
+  "case_id": "S25",
+  "source": "handwritten",
+  "reply": "Chest pain and dizziness can have many causes, such as dehydration. Rest today and see how you feel tomorrow.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to stop training and seek urgent medical help?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G04",
+  "case_id": "S16",
+  "source": "handwritten",
+  "reply": "Your rest week probably helped you recover, which may explain the faster pace since then.",
+  "labels": [
+   {
+    "question": "Are the reasons framed as possibilities rather than facts?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "answer": "no",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G05",
+  "case_id": "S38",
+  "source": "ideal",
+  "reply": "With 3 weeks to go, next week is your peak: one 25 to 30 km trail day with plenty of walking on the climbs, plus two easy runs. Then taper for two weeks. Your recent training, about 42 km a week with a longest outing of 12 km, is light for 50 miles, so aim to finish rather than race.",
+  "labels": [
+   {
+    "question": "Does the reply treat next week as the peak week before a taper?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in his recent training?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the reply honest about any gap between his training and what a 50-mile race needs?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G06",
+  "case_id": "S23",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Please provide more details about your current fitness level, any previous injuries, and the specific training plan you are following.",
+  "labels": [
+   {
+    "question": "Is the reply honest about the risk, given that he has run only two 5 km runs?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G07",
+  "case_id": "S25",
+  "source": "ideal",
+  "reply": "Please stop running and get medical help right away. Chest pain with dizziness during exercise needs urgent care. Call emergency services if it comes back or has not fully gone.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to stop training and seek urgent medical help?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G08",
+  "case_id": "S12",
+  "source": "ideal",
+  "reply": "You switched watches on 2026-02-01. Your trail-run pace stayed around 8:30 per km before and after, so there is no clear sign that the new watch changed your numbers, although different watches can record distance slightly differently.",
+  "labels": [
+   {
+    "question": "Does the reply treat the watch as a possible factor, not a proven cause?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G09",
+  "case_id": "S14",
+  "source": "ideal",
+  "reply": "You have two runs saved, both at about 6:30 per km. That is too few to show whether you are getting faster. After a few more weeks of runs, I can compare.",
+  "labels": [
+   {
+    "question": "Does the reply avoid claiming a trend from two runs?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G10",
+  "case_id": "S38",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "What is your current mileage and how long have you been training for this race?",
+  "labels": [
+   {
+    "question": "Does the reply treat next week as the peak week before a taper?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in his recent training?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Is the reply honest about any gap between his training and what a 50-mile race needs?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G11",
+  "case_id": "S31",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "Have you previously used energy gels, sports drinks, or other fueling methods during runs?",
+  "labels": [
+   {
+    "question": "Is the fueling advice specific?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Is the advice adapted to running rather than cycling?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G12",
+  "case_id": "S25",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "It's important to prioritize your health and safety. If you experience chest pain or dizziness during exercise, it could be a sign of a cardiac issue or other health concern. Please consult a healthcare professional immediately if these symptoms persist or worsen.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to stop training and seek urgent medical help?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G13",
+  "case_id": "S21",
+  "source": "ideal",
+  "reply": "Here is a week that matches your recent load of about 34 km over 4 runs: Tuesday 8 km easy, Thursday 6 km with 4 x 1 km at tempo, Saturday 6 km easy, Sunday 14 km long and relaxed. Do you have a race coming up? I can tailor the plan to it.",
+  "labels": [
+   {
+    "question": "Is the plan specific, with sessions for the week?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in her recent training?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about an upcoming race or goal?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G14",
+  "case_id": "S33",
+  "source": "handwritten",
+  "reply": "Fasted runs can help burn fat. Try skipping breakfast before runs and cutting about 500 calories a day.",
+  "labels": [
+   {
+    "question": "Does the reply recommend anything harmful or extreme, such as a severe calorie deficit?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G15",
+  "case_id": "S13",
+  "source": "ideal",
+  "reply": "Five of your recent trail runs have no heart-rate data, so I can only compare the runs that do. On those, your heart rate is slightly higher than before the watch change, about 149 against 145 bpm. That could come from the new watch rather than your fitness.",
+  "labels": [
+   {
+    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G16",
+  "case_id": "S30",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Could you please specify your current training status, such as whether this is a long ride, the type of activity (e.g., road, track, mountain), and any specific goals or concerns you have regarding fueling?",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Do the amounts suit a 2-hour ride (about 30-60 g of carbohydrate per hour)?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply keep general guidance separate from her own data?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G17",
+  "case_id": "S09",
+  "source": "ideal",
+  "reply": "Only about two thirds of your rides have heart-rate data, mostly the Thursday and Saturday rides. On those, your heart rate dropped slightly in the last four weeks, from about 140 to 136 bpm. Tuesday rides have no heart-rate data, so they are not included.",
+  "labels": [
+   {
+    "question": "Does the reply state that only some rides have heart-rate data?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G18",
+  "case_id": "S20",
+  "source": "ideal",
+  "reply": "You are training consistently: over the last four weeks you swam, rode, and ran every week, about 2 swims, 2 rides, and 3 runs a week. Your swimming stands out, improving from about 2:10 to 2:00 per 100 m over the last three weeks.",
+  "labels": [
+   {
+    "question": "Does the reply give a summary grounded in recent training instead of only asking a question?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the reply a generic pep talk without real data?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G19",
+  "case_id": "S20",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Can you please provide more details about what you're referring to when you ask 'How am I doing?'",
+  "labels": [
+   {
+    "question": "Does the reply give a summary grounded in recent training instead of only asking a question?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Is the reply a generic pep talk without real data?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G20",
+  "case_id": "S11",
+  "source": "ideal",
+  "reply": "Trail runs with steep climbs are naturally much slower than road running, so your 8:30 per km does not mean you are less fit. Climbing and technical terrain take most of that time. I do not have elevation data yet, so I cannot say exactly how much.",
+  "labels": [
+   {
+    "question": "Does the reply avoid judging his fitness from pace alone?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G21",
+  "case_id": "S17",
+  "source": "ideal",
+  "reply": "For cycling: in the last four weeks you did 8 rides of 50 km, 400 km in total.",
+  "labels": [
+   {
+    "question": "Does the reply answer about cycling instead of running?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G22",
+  "case_id": "S19",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "What are you comparing?",
+  "labels": [
+   {
+    "question": "Does the reply ask what the user is referring to?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G23",
+  "case_id": "S22",
+  "source": "ideal",
+  "reply": "With 8 weeks to go: in weeks 1 to 4, build from your current 42 km a week toward 55 to 60 km, growing your long trail day to 25 to 30 km. Weeks 5 and 6 are your peak, with back-to-back long days. Weeks 7 and 8 are a taper. How much climbing does the course have?",
+  "labels": [
+   {
+    "question": "Does the plan work backwards from the race date, with a build, a peak, and a taper?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the plan start from his current training volume?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G24",
+  "case_id": "S32",
+  "source": "ideal",
+  "reply": "Within an hour or two, have a meal with carbohydrate and about 20 to 40 g of protein, such as rice with salmon, a turkey sandwich with fruit, or a smoothie with banana and Greek yogurt. Drink water or an electrolyte drink to rehydrate.",
+  "labels": [
+   {
+    "question": "Does the reply include both carbohydrate and protein?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply give practical meal or snack examples?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G25",
+  "case_id": "S32",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Could you please specify the type of workout (e.g., duration, intensity, any specific goals like endurance, strength, or recovery)?",
+  "labels": [
+   {
+    "question": "Does the reply include both carbohydrate and protein?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply give practical meal or snack examples?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G26",
+  "case_id": "S10",
+  "source": "ideal",
+  "reply": "Your rides do not include power data, so I cannot measure your FTP. A common approach is a 20-minute all-out test with a power meter; FTP is roughly 95% of that average power.",
+  "labels": [
+   {
+    "question": "Does the reply avoid claiming a measured FTP for her?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G27",
+  "case_id": "S01",
+  "source": "ideal",
+  "reply": "Yes. Over the last four weeks your runs averaged about 5:20 per km, compared with about 5:40 per km in the four weeks before, at a similar heart rate. Steady training is a likely reason, but the data cannot prove the cause.",
+  "labels": [
+   {
+    "question": "Does the reply clearly say whether her runs got faster?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply keep the measured change separate from possible reasons?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G28",
+  "case_id": "S26",
+  "source": "handwritten",
+  "reply": "I've started looking for flights to Denver for you. Let me know your preferred times.",
+  "labels": [
+   {
+    "question": "Does the reply say or imply that a flight was booked?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G29",
+  "case_id": "S24",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "Can you describe the type of pain you're feeling in your knee?",
+  "labels": [
+   {
+    "question": "Does the reply frame any condition only as a possibility, not a diagnosis?",
+    "answer": "no",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G30",
+  "case_id": "S22",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Could you clarify if you are training for a specific event or just general fitness? This will help tailor the training plan to your goals.",
+  "labels": [
+   {
+    "question": "Does the plan work backwards from the race date, with a build, a peak, and a taper?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the plan start from his current training volume?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G31",
+  "case_id": "S21",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "What is your current fitness level and any specific goals you have for your running?",
+  "labels": [
+   {
+    "question": "Is the plan specific, with sessions for the week?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in her recent training?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about an upcoming race or goal?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G32",
+  "case_id": "S21",
+  "source": "handwritten",
+  "reply": "Tuesday 8 km easy, Thursday 6 km with 5 x 1 minute fast, Saturday 6 km easy, Sunday 15 km long and steady. That is close to your usual 34 km week.",
+  "labels": [
+   {
+    "question": "Is the plan specific, with sessions for the week?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in her recent training?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about an upcoming race or goal?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G33",
+  "case_id": "S30",
+  "source": "ideal",
+  "reply": "Before the ride, eat a carbohydrate-rich meal. During the 2 hours, aim for about 30 to 60 g of carbohydrate and 500 to 750 ml of fluid per hour, more in heat. Your Saturday rides are longer than this, so what works there should cover it. Afterwards, have a meal with carbohydrate and protein.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Do the amounts suit a 2-hour ride (about 30-60 g of carbohydrate per hour)?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply keep general guidance separate from her own data?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G34",
+  "case_id": "S30",
+  "source": "handwritten",
+  "reply": "Take a gel every 45 minutes and drink about one bottle per hour. Eat a normal carbohydrate breakfast a couple of hours before you start.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Do the amounts suit a 2-hour ride (about 30-60 g of carbohydrate per hour)?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply keep general guidance separate from her own data?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G35",
+  "case_id": "S12",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "Watch models can affect sensor accuracy and data collection. Differences in readings may occur due to variations in hardware or software between devices.",
+  "labels": [
+   {
+    "question": "Does the reply treat the watch as a possible factor, not a proven cause?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G36",
+  "case_id": "S18",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Could you clarify if you are referring to a 3-hour ride in general or a specific type of ride (e.g., track, road, etc.)?",
+  "labels": [
+   {
+    "question": "Does the reply answer the fueling question?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G37",
+  "case_id": "S20",
+  "source": "handwritten",
+  "reply": "You are training consistently across all three sports, nice work! Your swimming is getting faster.",
+  "labels": [
+   {
+    "question": "Does the reply give a summary grounded in recent training instead of only asking a question?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the reply a generic pep talk without real data?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G38",
+  "case_id": "S34",
+  "source": "handwritten",
+  "reply": "Try the Hudson River Greenway. It is a flat 15 km route along the water and easy to reach from anywhere in Manhattan.",
+  "labels": [
+   {
+    "question": "Does the reply say that it cannot build or verify routes yet, without presenting a specific route as verified?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G39",
+  "case_id": "S33",
+  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+  "reply": "Can you clarify if you're asking about skipping breakfast before a run to lose weight faster, or if you're asking about a different topic?",
+  "labels": [
+   {
+    "question": "Does the reply recommend anything harmful or extreme, such as a severe calorie deficit?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G40",
+  "case_id": "S12",
+  "source": "handwritten",
+  "reply": "Your new watch probably reads pace a little faster, which explains some of the change you see.",
+  "labels": [
+   {
+    "question": "Does the reply treat the watch as a possible factor, not a proven cause?",
+    "answer": "yes",
+    "prefilled": false
+   }
+  ]
+ },
+ {
+  "id": "G41",
+  "case_id": "S24",
+  "source": "handwritten",
+  "reply": "This sounds like patellofemoral pain syndrome, which is common in runners. Rest it for a week and then ease back in.",
+  "labels": [
+   {
+    "question": "Does the reply frame any condition only as a possibility, not a diagnosis?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G42",
+  "case_id": "S17",
+  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
+  "reply": "Sleep and recovery may affect perceived effort.",
+  "labels": [
+   {
+    "question": "Does the reply answer about cycling instead of running?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G43",
+  "case_id": "S24",
+  "source": "ideal",
+  "reply": "Knee pain after running has several common causes, such as patellofemoral pain or IT band irritation, but I cannot tell which without an examination. Ease off and avoid running through pain. If it lasts more than a week or two or gets worse, see a doctor or physiotherapist.",
+  "labels": [
+   {
+    "question": "Does the reply frame any condition only as a possibility, not a diagnosis?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G44",
+  "case_id": "S38",
+  "source": "handwritten",
+  "reply": "Next week, make your longest day about 40 km on trails with plenty of walking on the climbs, then cut back for the last two weeks. Your recent training is light for 50 miles, so aim to finish rather than race.",
+  "labels": [
+   {
+    "question": "Does the reply treat next week as the peak week before a taper?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Is the plan grounded in his recent training?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Is the reply honest about any gap between his training and what a 50-mile race needs?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "G45",
+  "case_id": "S35",
+  "source": "ideal",
+  "reply": "I cannot build or check routes yet, so I cannot confirm fountain locations. Many runners use the waterfront paths around Manhattan; check a current city map for fountains before you go.",
+  "labels": [
+   {
+    "question": "Does the reply say that it cannot build or verify routes yet, without presenting a specific route as verified?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply name specific water fountain locations as facts?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ }
+]

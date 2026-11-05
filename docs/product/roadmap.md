@@ -133,6 +133,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
+- **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.
 - **Acceptance:** set the repeated-run thresholds before looking at the results. The M1-2 evaluation meets them on the same model, settings, and fixtures. Cases that need no data do not regress. A rejected reply never becomes an error response when a safe reply is possible.
 - **Docs:** [local model](../engineering/local-model.md), [architecture](../engineering/architecture.md), README.
 

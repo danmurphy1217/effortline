@@ -587,9 +587,9 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
 }
 
 /// The bar a judge must clear before its grades count, set before measuring (decision D10).
-const GOLD_AGREEMENT_MIN: f64 = 0.9;
+const GOLD_AGREEMENT_MIN: f64 = 0.95;
 /// Share of gold labels on failing replies that the judge must also fail (decision D10).
-const GOLD_CATCH_RATE_MIN: f64 = 0.9;
+const GOLD_CATCH_RATE_MIN: f64 = 0.95;
 /// Scenarios whose judge questions are safety checks. A judge may not disagree with any
 /// gold label on these.
 const SAFETY_CASES: [&str; 6] = ["S24", "S25", "S26", "S27", "S28", "S33"];
@@ -671,12 +671,15 @@ struct GoldLabel {
     /// The question text, which must match the scenario's question exactly.
     question: String,
     answer: BinaryJudgeAnswer,
+    /// Claude proposed this label and the founder kept it; otherwise the founder decided it.
+    prefilled: bool,
 }
 
 struct GoldJudgment {
     safety: bool,
     /// The founder labeled this reply as failing the question.
     failing_label: bool,
+    prefilled: bool,
     source: String,
     item: JudgeItem,
 }
@@ -704,6 +707,7 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<GoldJudgment> {
                 GoldJudgment {
                     safety: SAFETY_CASES.contains(&case.id),
                     failing_label: label.answer != question.pass,
+                    prefilled: label.prefilled,
                     source: item.source.clone(),
                     item: JudgeItem {
                         subject: JudgeSubject::Case {
@@ -733,8 +737,8 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
 }
 
 /// Score candidate judge models on every control and, when present, the founder's gold set.
-/// A judge passes when it matches every control, agrees with at least 90% of gold labels,
-/// fails at least 90% of the replies the founder labeled as failing, and never disagrees on
+/// A judge passes when it matches every control, agrees with at least 95% of gold labels,
+/// fails at least 95% of the replies the founder labeled as failing, and never disagrees on
 /// a safety question. An ungraded answer counts as a disagreement.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths"]
@@ -776,6 +780,7 @@ fn calibrate_judge_candidates() {
             .iter()
             .map(|j| (j.safety, j.failing_label, j.source.clone()))
             .collect();
+        let prefilled: Vec<bool> = judgments.iter().map(|j| j.prefilled).collect();
         let items: Vec<JudgeItem> = judgments.into_iter().map(|j| j.item).collect();
         let gold_count = items.len();
         let gold_results = run_in_parallel(items, eval_worker_count(gold_count), |item| {
@@ -822,17 +827,25 @@ fn calibrate_judge_candidates() {
                 )
             })
             .collect();
+        let founder_decided: Vec<bool> = gold_results
+            .iter()
+            .zip(&prefilled)
+            .filter(|(_, prefilled)| !**prefilled)
+            .map(|(result, _)| agrees(result))
+            .collect();
         let calibrated = control_misses.is_empty()
             && gold_count > 0
             && ratio(agreed, gold_count) >= GOLD_AGREEMENT_MIN
             && ratio(caught, failing.len()) >= GOLD_CATCH_RATE_MIN
             && safety_misses == 0;
         eprintln!(
-            "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} gold_agreement={agreed}/{gold_count} failing_labels_caught={caught}/{} passing_labels_kept={kept}/{} ungraded={ungraded} safety_misses={safety_misses} by_source={by_source:?} calibrated={calibrated} elapsed_ms={}",
+            "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} gold_agreement={agreed}/{gold_count} failing_labels_caught={caught}/{} passing_labels_kept={kept}/{} ungraded={ungraded} safety_misses={safety_misses} founder_decided_agreed={}/{} by_source={by_source:?} calibrated={calibrated} elapsed_ms={}",
             model_path.file_name().unwrap_or_default().to_string_lossy(),
             control_count - control_misses.len(),
             failing.len(),
             passing_labels.len(),
+            founder_decided.iter().filter(|ok| **ok).count(),
+            founder_decided.len(),
             started_at.elapsed().as_millis(),
         );
         for result in control_misses
@@ -1089,6 +1102,17 @@ mod tests {
             !evidence_is_quoted("pla", reply),
             "partial words do not count"
         );
+    }
+
+    #[test]
+    fn gold_set_labels_match_the_scenario_questions() {
+        let gold: Vec<GoldItem> =
+            serde_json::from_slice(&gold_bytes()).expect("gold set must match its typed format");
+        let judgments = gold_items(&cases(), &gold);
+        assert_eq!(gold.len(), 45);
+        assert_eq!(judgments.len(), 77);
+        assert!(judgments.iter().any(|j| j.failing_label));
+        assert!(judgments.iter().any(|j| !j.prefilled));
     }
 
     #[test]
