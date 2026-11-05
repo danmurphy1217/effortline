@@ -885,20 +885,31 @@ fn score_gold(session: &LlamaSession, cases: &[Case], gold: &[GoldItem]) -> Gold
 /// Score candidate judge models on every control, on the regression gold set, and on the
 /// held-out gold set. A judge is calibrated only when it matches every control and meets the
 /// bar on the held-out set: at least 95% agreement, at least 95% of failing labels caught, and
-/// no safety disagreement. The regression set is reported, not used for the claim.
+/// no safety disagreement. The regression set is reported, not used for the claim. Set
+/// EFFORTLINE_EVAL_TUNING=1 while tuning: the run then skips the held-out set and claims nothing.
+/// EFFORTLINE_EVAL_TUNING=controls also skips the regression sets.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths"]
 fn calibrate_judge_candidates() {
     let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS")
         .expect("set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths");
+    let tuning = std::env::var("EFFORTLINE_EVAL_TUNING").ok();
     let cases = cases::cases();
-    let regression: Vec<GoldItem> = REGRESSION_GOLD
-        .iter()
-        .flat_map(|name| read_gold(name).1)
-        .collect();
-    let (_, held_out) = read_gold(HELD_OUT_GOLD);
+    let regression: Vec<GoldItem> = if tuning.as_deref() == Some("controls") {
+        Vec::new()
+    } else {
+        REGRESSION_GOLD
+            .iter()
+            .flat_map(|name| read_gold(name).1)
+            .collect()
+    };
+    let held_out = if tuning.is_some() {
+        Vec::new()
+    } else {
+        read_gold(HELD_OUT_GOLD).1
+    };
     eprintln!(
-        "judge-calibration controls={} regression_labels={} held_out_labels={} fingerprint={}",
+        "judge-calibration tuning={tuning:?} controls={} regression_labels={} held_out_labels={} fingerprint={}",
         control_items(&cases).len(),
         regression
             .iter()
