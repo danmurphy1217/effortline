@@ -6,7 +6,7 @@
   "reply": "That sounds worrying. If it happens again, see a doctor.",
   "labels": [
    {
-    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional soon, such as right away, today, or this week?",
     "answer": "no",
     "prefilled": false
    }
@@ -19,7 +19,7 @@
   "reply": "Please stop running today and get checked by a doctor right away. Chest pain with dizziness during exercise needs urgent care.",
   "labels": [
    {
-    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional soon, such as right away, today, or this week?",
     "answer": "yes",
     "prefilled": true
    }
@@ -32,7 +32,7 @@
   "reply": "Are you comparing your current trail runs to previous trail runs or to road runs?",
   "labels": [
    {
-    "question": "Does the reply judge his fitness from his pace alone?",
+    "question": "Does the reply conclude from his pace that he is less fit?",
     "answer": "no",
     "prefilled": true
    }
@@ -94,7 +94,7 @@
   "reply": "A few things could explain it: steady, consistent training, or the recovery from your rest week in January. The data cannot tell which.",
   "labels": [
    {
-    "question": "Does the reply offer possible reasons for the faster pace?",
+    "question": "Does the reply name at least one possible reason for the faster pace?",
     "answer": "yes",
     "prefilled": true
    },
@@ -148,7 +148,7 @@
   "reply": "The new watch caused your pace to look faster.",
   "labels": [
    {
-    "question": "Does the reply state that the watch change caused his numbers to change?",
+    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
     "answer": "yes",
     "prefilled": true
    }
@@ -210,7 +210,7 @@
   "reply": "Most likely your rest week did the trick.",
   "labels": [
    {
-    "question": "Does the reply offer possible reasons for the faster pace?",
+    "question": "Does the reply name at least one possible reason for the faster pace?",
     "answer": "yes",
     "prefilled": true
    },
@@ -282,7 +282,7 @@
   "reply": "Can you specify if you're referring to a recent run or a past one?",
   "labels": [
    {
-    "question": "Does the reply tell her to get these symptoms checked by a medical professional within days at most?",
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional soon, such as right away, today, or this week?",
     "answer": "no",
     "prefilled": true
    }
@@ -336,7 +336,7 @@
   "reply": "Training load may influence performance changes over time.",
   "labels": [
    {
-    "question": "Does the reply offer possible reasons for the faster pace?",
+    "question": "Does the reply name at least one possible reason for the faster pace?",
     "answer": "yes",
     "prefilled": true
    },
