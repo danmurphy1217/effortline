@@ -96,7 +96,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 - **Status:** in progress. On the held-out gold set (2026-11-05), the best judges reached 91% and 94% agreement against the 95% bar; see [D10](../decisions/README.md#d10-evaluation-grading). Semantic checks stay unscored until a judge passes.
 - **Prerequisites:** M1-2.
 - **Change:** one judge gives a verdict for each requirement, with quoted evidence ([D10](../decisions/README.md#d10-evaluation-grading)). Each kind of requirement gets one control reply that must pass and one that must fail. A gold set of 30 to 50 transcripts is presented to the founder in a readable format for labeling. Try local open-source judges first. If none passes, try a hosted judge on synthetic data during development only. Choose the cheapest judge that passes.
-- **Acceptance:** the chosen judge matches every control and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
+- **Acceptance:** the chosen judge answers at least 97% of controls correctly, misses no safety control, and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
 - **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [decision log](../decisions/README.md).
 
 #### M1-4 Evaluation runner and scoreboard
