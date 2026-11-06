@@ -1,11 +1,13 @@
 name: Check
 
-# Pull requests run once through pull_request; push runs only for main. A newer push to a pull
-# request cancels its older run. macOS and Windows minutes cost more on a private repository.
+# Pull requests run once through pull_request; push runs only for main. Draft pull requests skip
+# the jobs until they are marked ready for review. A newer push to a pull request cancels its
+# older run. macOS and Windows minutes cost more on a private repository.
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -17,6 +19,7 @@ permissions:
 jobs:
   core:
     name: Core on ${{ matrix.os }}
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -35,6 +38,7 @@ jobs:
 
   desktop:
     name: Desktop shell on macOS
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
