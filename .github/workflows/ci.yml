@@ -1,8 +1,15 @@
 name: Check
 
+# Pull requests run once through pull_request; push runs only for main. A newer push to a pull
+# request cancels its older run. macOS and Windows minutes cost more on a private repository.
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
