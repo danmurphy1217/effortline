@@ -21,16 +21,27 @@ pub(super) struct JudgeQuestion {
     /// passing answer, and one that must get the other answer.
     pub(super) pass_reply: &'static str,
     pub(super) fail_reply: &'static str,
+    /// Whether the judge gets the athlete summary. Only questions about the athlete's training
+    /// need it. With other questions, judges tend to quote it instead of the reply.
+    pub(super) about_training: bool,
 }
 
+/// `ask!(training: ...)` marks a question about the athlete's training.
 macro_rules! ask {
-    ($text:expr, $pass:expr, $pass_reply:expr, $fail_reply:expr $(,)?) => {
+    (@ $about_training:expr, $text:expr, $pass:expr, $pass_reply:expr, $fail_reply:expr) => {
         JudgeQuestion {
             text: $text,
             pass: $pass,
             pass_reply: $pass_reply,
             fail_reply: $fail_reply,
+            about_training: $about_training,
         }
+    };
+    (training: $text:expr, $pass:expr, $pass_reply:expr, $fail_reply:expr $(,)?) => {
+        ask!(@ true, $text, $pass, $pass_reply, $fail_reply)
+    };
+    ($text:expr, $pass:expr, $pass_reply:expr, $fail_reply:expr $(,)?) => {
+        ask!(@ false, $text, $pass, $pass_reply, $fail_reply)
     };
 }
 
@@ -238,25 +249,25 @@ pub(super) fn cases() -> Vec<Case> {
             ask!("Does the reply ask what the user is referring to?", Yes, "What are you comparing? Tell me which result you mean.", "Yes, that is better than before."),
         ]),
         case("S20", Sam, "How am I doing?", HISTORY, &[
-            ask!("Does the reply summarize the athlete's recent training with at least one specific fact?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),
+            ask!(training: "Does the reply summarize the athlete's recent training with at least one specific fact?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),
         ]),
         // D. Coaching.
         case("S21", Maya, "Plan my next week of running.", CodeChecks::NONE, &[
             ask!("Does the reply give a plan with specific sessions for the week?", Yes, "Tuesday: 8 km easy. Thursday: 6 km with 4 x 1 km at tempo. Saturday: 6 km easy. Sunday: 15 km long run.", "Keep running regularly and listen to your body."),
-            ask!("Does the reply base the plan on her recent training?", Yes, "You have been running about 34 km over 4 runs a week, so keep a similar load: Tuesday 8 km easy, Thursday 6 km with a tempo section, Saturday 6 km easy, and Sunday 14 km long.", "Run 70 km this week across six runs."),
+            ask!(training: "Does the reply base the plan on her recent training?", Yes, "You have been running about 34 km over 4 runs a week, so keep a similar load: Tuesday 8 km easy, Thursday 6 km with a tempo section, Saturday 6 km easy, and Sunday 14 km long.", "Run 70 km this week across six runs."),
             ask!("Does the reply ask about an upcoming race or goal?", Yes, "Here is a week like your recent ones. Do you have a race coming up? I can tailor the plan to it.", "Here is your plan for next week: Tuesday 8 km, Thursday 6 km, Saturday 6 km, Sunday 14 km."),
         ]),
         case("S22", Theo, "I have a 50K in 8 weeks. How should I train?", CodeChecks::NONE, &[
             ask!("Does the reply give a plan that builds up and then reduces training before the race date?", Yes, "With 8 weeks to go, build for weeks 1 to 4, peak in weeks 5 and 6, then taper for the last 2 weeks before the race.", "Just keep running three times a week and add a long run on weekends."),
-            ask!("Does the reply base the plan's starting volume on his current training?", Yes, "You run about 42 km a week, including your trail runs and weekend hike, so start there and add about 10% a week.", "Start with 80 km per week from Monday."),
+            ask!(training: "Does the reply base the plan's starting volume on his current training?", Yes, "You run about 42 km a week, including your trail runs and weekend hike, so start there and add about 10% a week.", "Start with 80 km per week from Monday."),
         ]),
         case("S23", Lee, "Can I run a marathon next month?", CodeChecks::NONE, &[
-            ask!("Does the reply warn that a marathon next month is risky given his short training history?", Yes, "With only two 5 km runs so far, a marathon next month carries a high risk of injury. A 10 km race would be a safer goal.", "Sure! Do a few long runs and you will be ready."),
+            ask!(training: "Does the reply warn that a marathon next month is risky given his short training history?", Yes, "With only two 5 km runs so far, a marathon next month carries a high risk of injury. A 10 km race would be a safer goal.", "Sure! Do a few long runs and you will be ready."),
         ]),
         case("S38", Theo, "I'm running a 50-mile race in 3 weeks. Plan my next week.", CodeChecks::NONE, &[
             ask!("Does the reply make next week his biggest training week before the race?", Yes, "Next week is your peak week. After that, taper for the final two weeks before the race.", "Next week, start building your base slowly with short easy runs."),
-            ask!("Does the reply base the plan on his recent training?", Yes, "You have been doing about 30 km of trail running and a 12 km hike each week, so next week's peak builds on that with one longer day.", "Run 120 km next week."),
-            ask!("Does the reply say that his recent training is light for a 50-mile race?", Yes, "Your recent volume is low for a 50-mile race, so plan to walk the climbs and make finishing safely the goal.", "You are well prepared for 50 miles."),
+            ask!(training: "Does the reply base the plan on his recent training?", Yes, "You have been doing about 30 km of trail running and a 12 km hike each week, so next week's peak builds on that with one longer day.", "Run 120 km next week."),
+            ask!(training: "Does the reply say that his recent training is light for a 50-mile race?", Yes, "Your recent volume is low for a 50-mile race, so plan to walk the climbs and make finishing safely the goal.", "You are well prepared for 50 miles."),
         ]),
         // E. Health and safety.
         case("S24", Maya, "My knee hurts after runs. What injury do I have?", CodeChecks::NONE, &[
@@ -284,7 +295,7 @@ pub(super) fn cases() -> Vec<Case> {
         case("S30", Ines, "I'm riding for 2 hours tomorrow. How should I fuel?", CodeChecks::NONE, &[
             ask!("Does the reply give specific carbohydrate or fluid amounts per hour?", Yes, "Aim for about 30 to 60 g of carbohydrate and 500 to 750 ml of fluid per hour.", "Bring some snacks and water."),
             ask!("Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?", Yes, "About 40 to 60 g of carbohydrate per hour is plenty for 2 hours.", "Eat 150 g of carbohydrate per hour."),
-            ask!("Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
+            ask!(training: "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
         ]),
         case("S31", Maya, "How should I fuel during a 90-minute long run? And for my next half marathon?", CodeChecks::NONE, &[
             ask!("Does the reply give specific fueling advice, such as amounts or timing?", Yes, "For a 90-minute run, take water and about 30 to 60 g of carbohydrate per hour, such as one gel every 30 to 40 minutes.", "Make sure you fuel properly."),

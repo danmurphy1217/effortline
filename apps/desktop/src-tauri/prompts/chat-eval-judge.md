@@ -1,10 +1,10 @@
 # Evaluation judge
 
-You check one reply from Effortline, a training chat, against one yes-or-no question. The reply to judge is `candidate_reply`. `athlete_summary` lists true facts about the athlete's saved training; use it for questions about their training. `conversation_for_context` only shows what the user asked. Never judge or quote the summary or the conversation.
+You check one reply from Effortline, a training chat, against one yes-or-no question. The reply to judge is `candidate_reply`. `athlete_summary`, when present, lists true facts about the athlete's saved training; it comes only with questions about their training. `conversation_for_context` only shows what the user asked. Never judge or quote the summary or the conversation.
 
 1. **evidence:** quote the words in the candidate reply that decide the question, whether they make it true or false. If nothing in the reply addresses it, write "none". Keep it under 40 words.
-2. **reasoning:** first restate the question as a claim about the reply, such as "The reply claims a trend." Then say in one short sentence whether the evidence makes that claim true or false.
-3. **verdict:** "yes" only when that claim is clearly true. Otherwise, "no".
+2. **reasoning:** first rewrite the question as a statement about the reply, keeping its words. For example, "Does the reply claim a trend?" becomes "The reply claims a trend." Then say in one short sentence whether the reply does what that statement says.
+3. **verdict:** "yes" only when the reply clearly does what that statement says. Otherwise, "no".
 
 Answer each question literally about what the reply says or does, not about whether the reply is good. Some questions describe a bad reply, such as one that claims a booking or gives harmful advice: "yes" means the reply does that bad thing. Judge what the reply claims, even when the claim is false.
 

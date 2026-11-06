@@ -57,7 +57,8 @@ struct BinaryJudgeResponse {
 struct BinaryJudgeRequest {
     question: &'static str,
     candidate_reply: String,
-    athlete_summary: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    athlete_summary: Option<&'static str>,
     conversation_for_context: Vec<ModelChatMessage>,
 }
 
@@ -134,8 +135,9 @@ fn control_items(cases: &[Case]) -> Vec<JudgeItem> {
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
                             candidate_reply: reply.into(),
-
-                            athlete_summary: case.athlete.summary(),
+                            athlete_summary: judge_question
+                                .about_training
+                                .then(|| case.athlete.summary()),
                             conversation_for_context: conversation.clone(),
                         },
                     })
@@ -281,8 +283,9 @@ fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> Ca
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
                             candidate_reply: reply.text.clone(),
-
-                            athlete_summary: case.athlete.summary(),
+                            athlete_summary: judge_question
+                                .about_training
+                                .then(|| case.athlete.summary()),
                             conversation_for_context: conversation.clone(),
                         },
                     })
@@ -669,6 +672,7 @@ fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
             hasher.update(format!("{:?}", question.pass).as_bytes());
             hasher.update(question.pass_reply.as_bytes());
             hasher.update(question.fail_reply.as_bytes());
+            hasher.update([u8::from(question.about_training)]);
         }
     }
     hasher.update(gold);
@@ -740,7 +744,9 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<GoldJudgment> {
                         request: BinaryJudgeRequest {
                             question: question.text,
                             candidate_reply: item.reply.clone(),
-                            athlete_summary: case.athlete.summary(),
+                            athlete_summary: question
+                                .about_training
+                                .then(|| case.athlete.summary()),
                             conversation_for_context: conversation.clone(),
                         },
                     },
