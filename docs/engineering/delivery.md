@@ -10,7 +10,7 @@ This guide keeps a small change complete without adding work that the product do
 4. Add only tests for consequential behavior that no stronger existing test protects. Cover the happy path and each sparse, corrupt, permission-denied, and retry case that applies. Use real storage for durability paths and real recorded provider exchanges only when a provider adapter exists.
 5. Run the focused checks, then review the full diff. Scan for credentials, private FIT files, personal data, unsafe logs, and unplanned network access. Do not commit a private fixture to make a test pass.
 6. Update the affected docs, the roadmap status, and the evaluation status in the same PR. Mark a capability shipped in the PR that delivers it only when its checks pass. The label takes effect when the PR merges.
-7. Commit and push only intentional files. Fix a failing check; do not skip it to make CI green.
+7. Commit and push only intentional files. Fix a failing check; do not skip it to make CI green. CI runs once for each pull request change and for each push to `main`. Its macOS and Windows minutes are limited on this private repository, so run the local checks first and push batched commits at milestones, not after every small step.
 8. End the PR description with the user-visible outcome, the checks that ran and any that could not run, remaining risks, open decisions, and the next unblocked slice.
 
 ## Pre-release gate
