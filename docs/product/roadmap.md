@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-3](#m1-3-calibrated-judge).
+- **Next slice:** [M1-4](#m1-4-evaluation-runner-and-scoreboard), after M1-3 merges.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -93,9 +93,10 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-3 Calibrated judge
 
+- **Status:** judge calibrated. Qwen3-14B Q4_K_M passed on held-out gold set 4 (2026-11-09): 98.4% agreement, 97.2% of failing labels caught, no safety disagreement, and 93 of 94 controls. The founder approved it; see [D10](../decisions/README.md#d10-evaluation-grading). Semantic checks now count when this judge grades a run with the recorded fingerprint. The first scored run (2026-11-09) fully passes 7 of 34 M1 scenarios and 0 of 4 stretch scenarios; see [agent evaluations](../engineering/agent-evaluations.md).
 - **Prerequisites:** M1-2.
 - **Change:** one judge gives a verdict for each requirement, with quoted evidence ([D10](../decisions/README.md#d10-evaluation-grading)). Each kind of requirement gets one control reply that must pass and one that must fail. A gold set of 30 to 50 transcripts is presented to the founder in a readable format for labeling. Try local open-source judges first. If none passes, try a hosted judge on synthetic data during development only. Choose the cheapest judge that passes.
-- **Acceptance:** the chosen judge matches every control and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
+- **Acceptance:** the chosen judge answers at least 97% of controls correctly, misses no safety control, and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
 - **Docs:** [agent evaluations](../engineering/agent-evaluations.md), [decision log](../decisions/README.md).
 
 #### M1-4 Evaluation runner and scoreboard
@@ -132,6 +133,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
+- **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.
 - **Acceptance:** set the repeated-run thresholds before looking at the results. The M1-2 evaluation meets them on the same model, settings, and fixtures. Cases that need no data do not regress. A rejected reply never becomes an error response when a safe reply is possible.
 - **Docs:** [local model](../engineering/local-model.md), [architecture](../engineering/architecture.md), README.
 

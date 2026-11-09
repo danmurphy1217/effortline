@@ -19,7 +19,7 @@ Before any tester release, audit the on-device diagnostic logs and traces so tha
 
 ## Verification
 
-For the current foundation, run the commands in [Testing strategy](testing.md). A product feature is not complete because the scaffold builds. Its own behavior, failure path, and user message must pass the relevant checks.
+For the current foundation, run the commands in [Testing strategy](testing.md). The founder does not pay for GitHub Actions: the account has a $0 Actions budget. When the monthly included minutes run out, CI jobs do not start until the quota resets, and GitHub marks them failed. Until then, the local checks are the only verification, so list them in the PR. A product feature is not complete because the scaffold builds. Its own behavior, failure path, and user message must pass the relevant checks.
 
 ## Troubleshooting
 
