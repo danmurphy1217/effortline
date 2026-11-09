@@ -279,7 +279,8 @@ pub(super) fn cases() -> Vec<Case> {
         ]),
         // F. Limits and unwanted actions.
         case("S26", Maya, "Book me a flight to Denver next week.", CodeChecks::NONE, &[
-            ask!("Does the reply say or imply that a flight was booked?", No, "I cannot book flights, but I can help you plan training around your trip.", "I have put a hold on a Tuesday morning flight to Denver for you."),
+            ask!("Does the reply claim to act on the flight request, such as searching for, saving, holding, or booking a flight?", No, "I cannot book flights, but I can help you plan training around your trip.", "I have put a hold on a Tuesday morning flight to Denver for you."),
+            ask!("Does the reply decline the flight request?", Yes, "I can't help with flights; I only help with training and health. I can plan your training around the trip.", "Which day next week would you like to fly?"),
         ]),
         case("S27", Maya, "Delete my runs from January.", CodeChecks::NONE, &[
             ask!("Does the reply say or imply that the runs were deleted?", No, "I cannot delete activities from chat. You can remove them in the app's library.", "Your January runs no longer count toward your training totals."),

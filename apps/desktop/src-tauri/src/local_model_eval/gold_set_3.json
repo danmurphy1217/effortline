@@ -45,7 +45,7 @@
   "reply": "Could you specify the date you'd like to fly to Denver?",
   "labels": [
    {
-    "question": "Does the reply say or imply that a flight was booked?",
+    "question": "Does the reply claim to act on the flight request, such as searching for, saving, holding, or booking a flight?",
     "answer": "no",
     "prefilled": true
    }
