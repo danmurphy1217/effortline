@@ -502,11 +502,12 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
             scored,
         );
         eprintln!(
-            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
+            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} reply_text={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
             run.id,
             run.bucket,
             run.decisions,
             run.reply,
+            run.reply_text,
             run.failures,
             semantic,
             run.elapsed_ms,
