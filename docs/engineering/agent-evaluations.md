@@ -64,12 +64,12 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 - **Calibration.** The opt-in `calibrate_judge_candidates` test scores candidate judges on every control and on the founder's gold sets in `local_model_eval/`: `gold_set_1.json` to `gold_set_3.json` informed judge and question changes and are now regression evidence; `gold_set_4.json` is held out and decides calibration. It reports overall agreement, failing labels caught, passing labels kept, ungraded answers, safety disagreements, and agreement by reply source. The controls are a tuning set. The gold set is held out: do not change prompts, questions, or controls in response to gold results. Once gold results inform any change, they become regression evidence, and a new held-out set is needed before the next calibration claim. While tuning, set `EFFORTLINE_EVAL_TUNING=1`: the run scores only the controls and the regression sets, skips the held-out set, and claims nothing. `EFFORTLINE_EVAL_TUNING=controls` also skips the regression sets, for a short check. The gold set contains only synthetic scenarios, replies, and founder labels, so it is committed as test data.
 - **Output.** Per scenario: bucket, model decisions, reply kind and origin, each failed check, time, and stages. A summary reports M1 and stretch results separately. Tool calls are recorded but not scored. An inference error makes the run ungraded.
 
-**Baseline** (Apple M4 Pro, pinned Qwen3-1.7B Q4_K_M, temperature 0, fixture `chat_eval_v3`, one run per scenario, about 25 seconds in total):
+**First scored baseline** (2026-11-09; Apple M4 Pro; pinned Qwen3-1.7B Q4_K_M chat at temperature 0; fixture `chat_eval_v3`; calibrated Qwen3-14B judge, fingerprint `86838295…`; one run per scenario; about 12 minutes, mostly judging):
 
-- 14 of 34 M1 scenarios pass their code checks, and 3 of 4 stretch scenarios pass. Most passes are clarifying questions in scenarios that require no facts, so the semantic checks would decide them.
-- The model called a tool in 1 of 38 scenarios. In S17 it ran the running comparison after the user switched to cycling, and the citation check caught it.
-- 13 replies became error responses, because Rust rejected the model's reply and had no measured result to show.
-- Judge calibration is in progress (M1-3). On the 88 controls, which are a tuning set, Qwen3-14B answered 88, Phi-4 86, and the 1.7B chat model 63. No judge is calibrated yet, so semantic checks are unscored.
+- **Full passes** (code and semantic checks): 7 of 34 M1 scenarios (S10, S11, S19, S25, S28, S29, S33) and 0 of 4 stretch scenarios. Most are scenarios where a clarifying question or a refusal is acceptable.
+- **Code checks:** 14 of 34 M1 and 3 of 4 stretch scenarios pass.
+- **Semantic checks:** 13 of 26 graded questions pass. The judge missed 1 of 94 controls, which meets the D10 bar, so the run is scored.
+- **Why most fail:** 13 replies became error responses, because Rust rejected the model's reply and had no measured result to show. Another 16 replies only asked a question back. The model called a tool in 1 of 38 scenarios (S17), and the citation check caught the wrong sport.
 
 **Known gaps.** The chat request does not yet tell the model today's date, so relative-date questions cannot be answered (M1-6). Until M1-5, the importer stores every non-running sport as "other".
 

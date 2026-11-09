@@ -464,6 +464,8 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
             .1;
         run_case(&session, fixture, case)
     });
+    // llama.cpp allows one backend per process, so close the chat model before the judge loads.
+    drop(session);
     let mut runtime_failures = Vec::new();
     let mut failed = Vec::new();
     let mut passed = [0usize; 2];
