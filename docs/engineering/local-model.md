@@ -9,6 +9,8 @@ In M1, this single tool becomes a small, sport-agnostic [toolset](architecture.m
 - **Model:** [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache-2.0, using the third-party [bartowski Q4_K_M GGUF](https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF).
 - **Artifact:** `Qwen_Qwen3-1.7B-Q4_K_M.gguf`, pinned to repository revision `dcb19155b962dbb6389f4691a982043a8e651022`, 1,282,439,584 bytes (about 1.28 GB / 1.19 GiB), SHA-256 `72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb`.
 - **Runtime:** [`llama-cpp-4` 0.7.0](https://docs.rs/llama-cpp-4/0.7.0/llama_cpp_4/), with the `metal` feature. It embeds llama.cpp, uses the model's chat template, and exposes llama.cpp's common sampler. llama.cpp is [MIT licensed](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) and supports Apple Silicon Metal. The Rust bindings are MIT or Apache-2.0.
+- **Sampling:** greedy (temperature 0) with at most 512 output tokens, set by `SAMPLING_TEMPERATURE` and `MAX_OUTPUT_TOKENS` in `local_model.rs`. The same input gives the same reply. Evaluation reports record both values.
+- **One model per process:** `llama-cpp-4` allows one backend at a time, so close one model session before loading another, as the evaluation does between the chat model and the judge.
 - **Build tools:** Native builds need CMake and the Xcode command line tools to compile llama.cpp.
 - **Device scope:** Apple Silicon macOS. Runtime and model weights are used only on this device. Inference does not start a local server or make a network request.
 
