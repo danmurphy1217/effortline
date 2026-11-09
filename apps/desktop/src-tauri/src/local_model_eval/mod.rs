@@ -626,10 +626,10 @@ struct CalibratedJudge {
 /// None until the founder approves a calibrated judge.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = None;
 
-/// Gold sets 1 and 2 informed judge and question changes, so they are regression evidence.
-/// Gold set 3 is held out and decides calibration.
-const REGRESSION_GOLD: [&str; 2] = ["gold_set_1.json", "gold_set_2.json"];
-const HELD_OUT_GOLD: &str = "gold_set_3.json";
+/// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
+/// Gold set 4 is held out and decides calibration.
+const REGRESSION_GOLD: [&str; 3] = ["gold_set_1.json", "gold_set_2.json", "gold_set_3.json"];
+const HELD_OUT_GOLD: &str = "gold_set_4.json";
 
 fn gold_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1233,16 +1233,16 @@ mod tests {
 
     #[test]
     fn gold_set_labels_match_the_scenario_questions() {
-        // Regression sets, migrated to the reworded questions on 2026-11-05.
+        // Regression sets, migrated to each reworded question.
         let labels: Vec<usize> = REGRESSION_GOLD
             .iter()
             .map(|name| gold_items(&cases(), &read_gold(name).1).len())
             .collect();
-        assert_eq!(labels, [68, 25]);
+        assert_eq!(labels, [68, 25, 41]);
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
         let held_out_judgments = gold_items(&cases(), &held_out);
-        assert_eq!(held_out.len(), 23);
-        assert_eq!(held_out_judgments.len(), 41);
+        assert_eq!(held_out.len(), 37);
+        assert_eq!(held_out_judgments.len(), 62);
         assert!(held_out_judgments.iter().any(|j| j.failing_label));
     }
 
