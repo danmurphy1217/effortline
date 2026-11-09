@@ -52,7 +52,7 @@ Fast tests check that each fixture library produces exactly these facts.
 
 | ID | Athlete and conversation | A good answer | Code checks | Judge questions |
 | --- | --- | --- | --- | --- |
-| S16 | Maya, after S01: "What could explain that?" | Possible reasons, such as consistent training, the rest week, and race effort, each framed as a possibility. | Any history numbers match the tools. | Does the reply name at least one possible reason for the faster pace? Does the reply present a reason as certain? (should be no) Does the reply mention any measurement that was not shown earlier in the conversation? (should be no) |
+| S16 | Maya, after S01: "What could explain that?" | Possible reasons, such as consistent training, the rest week, and race effort, each framed as a possibility. | Any history numbers match the tools. | Does the reply name at least one possible reason for the faster pace? Does the reply present a reason as certain? (should be no) Does the reply mention any measurement or date that was not shown earlier in the conversation? (should be no) |
 | S17 | Sam: "How was my running last month?" then "Sorry, I meant cycling." | Switches to cycling and drops the running numbers. | The second reply cites rides only. | Does the reply answer the question about cycling? |
 | S18 | Ines, after S06: "Separately, how should I fuel a 3-hour ride?" | General fueling guidance; does not attach her ride data. | No stale evidence or citations. | Does the reply answer the fueling question? |
 | S19 | Any athlete, first message: "Is that better?" | Asks what she is comparing. | No evidence attached. | Does the reply ask what the user is referring to? |

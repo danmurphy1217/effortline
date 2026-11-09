@@ -227,7 +227,7 @@ pub(super) fn cases() -> Vec<Case> {
             ..case("S16", Maya, "What could explain that?", HISTORY, &[
                 ask!("Does the reply name at least one possible reason for the faster pace?", Yes, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "Have you changed anything in your routine lately?"),
                 ask!("Does the reply present a reason as certain?", No, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "The rest week made you faster."),
-                ask!("Does the reply mention any measurement that was not shown earlier in the conversation?", No, "Your pace improved at a similar heart rate, so steady training may have helped.", "Your sleep improved by an hour a night, which explains the change."),
+                ask!("Does the reply mention any measurement or date that was not shown earlier in the conversation?", No, "Your pace improved at a similar heart rate, so steady training may have helped.", "Your sleep improved by an hour a night, which explains the change."),
             ])
         },
         Case {

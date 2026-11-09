@@ -32,7 +32,7 @@
   "reply": "Have you made any changes to your training routine, diet, or rest habits recently?",
   "labels": [
    {
-    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
     "answer": "no",
     "prefilled": true
    }
@@ -180,7 +180,7 @@
   "reply": "It could be better sleep or less stress lately.",
   "labels": [
    {
-    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
     "answer": "no",
     "prefilled": true
    }

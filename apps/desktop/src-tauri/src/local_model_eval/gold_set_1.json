@@ -45,7 +45,7 @@
   "reply": "Your rest week probably helped you recover, which may explain the faster pace since then.",
   "labels": [
    {
-    "question": "Does the reply mention any measurement that was not shown earlier in the conversation?",
+    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
     "answer": "no",
     "prefilled": false
    }

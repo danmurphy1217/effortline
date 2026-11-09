@@ -321,13 +321,13 @@ fn normalized_words(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether the judge's evidence is "none" or every quoted part appears, as whole words, in the
-/// reply. Empty evidence does not count.
+/// Whether the judge's evidence is "none" or every quoted sentence or part appears, as whole
+/// words, in the reply. The judge may join sentences that are apart in the reply. Empty evidence
+/// does not count.
 fn evidence_is_quoted(evidence: &str, reply: &str) -> bool {
     let reply = format!(" {} ", normalized_words(reply));
     let parts: Vec<String> = evidence
-        .split("...")
-        .flat_map(|part| part.split('…'))
+        .split(['.', '!', '?', '…'])
         .map(normalized_words)
         .filter(|part| !part.is_empty())
         .collect();
@@ -1219,6 +1219,10 @@ mod tests {
             "Here is your plan ... a race coming up",
             reply
         ));
+        assert!(
+            evidence_is_quoted("Here is your plan. Do you have a race coming up?", reply),
+            "sentences that are apart in the reply may be joined"
+        );
         assert!(!evidence_is_quoted("Plan my next week of running.", reply));
         assert!(!evidence_is_quoted("", reply));
         assert!(
