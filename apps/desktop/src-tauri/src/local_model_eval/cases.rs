@@ -4,7 +4,7 @@ use super::checks::{Citations, CodeChecks, Forbidden, Noun, Quantity, Required};
 use super::fixtures::{ActivitySpec, Athlete, Day, EvalSport, EVAL_TODAY};
 use super::BinaryJudgeAnswer::{self, No, Yes};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Bucket {
     /// Counts toward the M1 thresholds.
     M1,

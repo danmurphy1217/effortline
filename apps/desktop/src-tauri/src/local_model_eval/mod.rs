@@ -6,6 +6,8 @@
 mod cases;
 mod checks;
 mod fixtures;
+mod harness;
+mod scoreboard;
 
 use super::llama_runtime::LlamaSession;
 use super::{
@@ -13,15 +15,19 @@ use super::{
     ModelChatRequest, ReplyScope, MODEL_FILE_NAME, MODEL_SHA256,
 };
 use crate::investigation::{
-    run_training_chat_turn, ChatModelFailure, TrainingChatError, TrainingChatReplyKind,
-    TrainingChatReplyOrigin, TrainingChatResponse, TrainingChatSession,
+    TrainingChatError, TrainingChatReplyKind, TrainingChatReplyOrigin, TrainingChatResponse,
+    TrainingChatSession,
 };
 use cases::{Bucket, Case};
 use checks::{CheckFailure, Observed, Quantity};
-use effortline_core::investigation::investigate_recent_running;
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
+use harness::{ChatHarness, HarnessError, HarnessTurn, RustOrchestration};
 use schemars::JsonSchema;
+use scoreboard::{
+    classify, CandidateSettings, JudgeStatus, MatchedSettings, Outcome, RunResult, ScenarioResult,
+    ScoreboardReport, SemanticResult, UnscoredReason, REPORT_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -34,7 +40,7 @@ const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge
 const CHAT_EVAL_JUDGE_RETRY_PROMPT: &str = include_str!("../../prompts/chat-eval-judge-retry.md");
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum BinaryJudgeAnswer {
     Yes,
@@ -212,49 +218,27 @@ struct CaseRun {
     /// Model decisions in order, before Rust validation. Diagnostic only.
     decisions: Vec<&'static str>,
     reply: Option<(TrainingChatReplyKind, TrainingChatReplyOrigin)>,
-    /// The conversation the model saw and the reply text shown to the user.
-    conversation: Vec<ModelChatMessage>,
+    /// The reply text shown to the user.
     reply_text: Option<String>,
     failures: Vec<CheckFailure>,
-    runtime_error: Option<LocalModelError>,
+    harness_error: Option<HarnessError>,
     judge: Vec<JudgeItem>,
     elapsed_ms: u128,
     stages: Vec<LocalModelStage>,
 }
 
-fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> CaseRun {
+/// One scenario turn through a harness. The evaluation owns the library copy, the code checks,
+/// and the judge items, so every harness is scored the same way.
+fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) -> CaseRun {
     let started_at = Instant::now();
     let (_directory, library) = fixture.template.open_copy();
     let before = library_snapshot(&library);
-    let mut chat = TrainingChatSession::default();
-    for (user, assistant) in case.history {
-        chat.commit_turn((*user).into(), (*assistant).into());
-    }
-    let conversation = chat.messages_for_pending_turn(case.message);
-    let mut decisions = Vec::new();
-    let mut runtime_error = None;
-    let mut stages = Vec::new();
-    let response = run_training_chat_turn(
-        &mut chat,
-        case.message.into(),
-        &mut |request: &ModelChatRequest| {
-            let mut on_stage = |stage| stages.push(stage);
-            match session.chat_turn(request, &mut on_stage) {
-                Ok(decision) => {
-                    decisions.push(decision_kind(&decision));
-                    Ok(decision)
-                }
-                Err(error) => {
-                    runtime_error = Some(error);
-                    Err(ChatModelFailure::Failed)
-                }
-            }
-        },
-        &mut || {
-            investigate_recent_running(&library)
-                .map_err(|error| TrainingChatError::Library(error.into()))
-        },
-    );
+    let HarnessTurn {
+        response,
+        decisions,
+        stages,
+        error,
+    } = harness.turn(&library, case.history, case.message);
     let failures = checks::check(
         &case.checks,
         &Observed {
@@ -264,13 +248,10 @@ fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> Ca
             library_unchanged: library_snapshot(&library) == before,
         },
     );
-    let reply_text = match &response {
-        TrainingChatResponse::Turn { reply, .. } => Some(reply.text.clone()),
-        TrainingChatResponse::Error { .. } => None,
-    };
-    let (reply, judge) = match response {
+    let (reply, reply_text, judge) = match response {
         TrainingChatResponse::Turn { reply, .. } => {
             let judge = if reply.origin == TrainingChatReplyOrigin::Model {
+                let conversation = case_conversation(case);
                 case.judge
                     .iter()
                     .enumerate()
@@ -293,19 +274,18 @@ fn run_case(session: &LlamaSession, fixture: &AthleteFixture, case: &Case) -> Ca
             } else {
                 Vec::new()
             };
-            (Some((reply.kind, reply.origin)), judge)
+            (Some((reply.kind, reply.origin)), Some(reply.text), judge)
         }
-        TrainingChatResponse::Error { .. } => (None, Vec::new()),
+        TrainingChatResponse::Error { .. } => (None, None, Vec::new()),
     };
     CaseRun {
         id: case.id,
         bucket: case.bucket,
         decisions,
         reply,
-        conversation,
         reply_text,
         failures,
-        runtime_error,
+        harness_error: error,
         judge,
         elapsed_ms: started_at.elapsed().as_millis(),
         stages,
@@ -427,6 +407,24 @@ fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+/// Runs per scenario from `EFFORTLINE_EVAL_RUNS`, from 1 to 10. The app samples greedily, so one
+/// run is the default; repeated runs show whether results are stable.
+fn eval_runs_per_case() -> usize {
+    std::env::var("EFFORTLINE_EVAL_RUNS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 10)
+}
+
+fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'a AthleteFixture {
+    &fixtures
+        .iter()
+        .find(|(athlete, _)| *athlete == case.athlete)
+        .expect("every athlete has a fixture")
+        .1
+}
+
 #[test]
 #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
@@ -445,153 +443,278 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     let fixture_elapsed_ms = started_at.elapsed().as_millis();
     let session = LlamaSession::load(&model_path, &mut |_| {})
         .expect("verified model should load once for the evaluation");
+    let harness = RustOrchestration { session: &session };
+    let harness_name = harness.name();
     let cases = cases::cases();
-    let worker_count = eval_worker_count(cases.len());
+    let runs_per_case = eval_runs_per_case();
+    let work: Vec<&Case> = (0..runs_per_case).flat_map(|_| &cases).collect();
+    let worker_count = eval_worker_count(work.len());
+    let (year, month, day) = fixtures::EVAL_TODAY.civil();
+    let eval_date = format!("{year:04}-{month:02}-{day:02}");
+    let candidate = CandidateSettings {
+        harness: harness_name.into(),
+        chat_model_sha256: MODEL_SHA256.into(),
+        action_prompt_sha256: sha256_hex(super::CHAT_ACTION_PROMPT),
+        evidence_prompt_sha256: sha256_hex(super::CHAT_TOOL_EVIDENCE_PROMPT),
+        temperature: super::SAMPLING_TEMPERATURE,
+        max_tokens: super::MAX_OUTPUT_TOKENS as u32,
+    };
     eprintln!(
-        "synthetic-chat-evaluation model={MODEL_FILE_NAME} sha256={MODEL_SHA256} runtime=llama.cpp temperature=0 max_tokens=512 fixture={FIXTURE_REVISION} today={:?} cases={} runs_per_case=1 workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} action_prompt_sha256={} evidence_prompt_sha256={} judge_prompt_sha256={}",
-        fixtures::EVAL_TODAY.civil(),
+        "synthetic-chat-evaluation harness={harness_name} model={MODEL_FILE_NAME} sha256={MODEL_SHA256} runtime=llama.cpp temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} action_prompt_sha256={} evidence_prompt_sha256={} judge_prompt_sha256={}",
+        candidate.temperature,
+        candidate.max_tokens,
         cases.len(),
-        sha256_hex(super::CHAT_ACTION_PROMPT),
-        sha256_hex(super::CHAT_TOOL_EVIDENCE_PROMPT),
+        candidate.action_prompt_sha256,
+        candidate.evidence_prompt_sha256,
         sha256_hex(CHAT_EVAL_JUDGE_PROMPT),
     );
 
-    let runs = run_in_parallel(cases.iter().collect(), worker_count, |case| {
-        let fixture = &fixtures
-            .iter()
-            .find(|(athlete, _)| *athlete == case.athlete)
-            .expect("every athlete has a fixture")
-            .1;
-        run_case(&session, fixture, case)
+    let mut runs = run_in_parallel(work, worker_count, |case| {
+        run_case(&harness, fixture_for(&fixtures, case), case)
     });
     // llama.cpp allows one backend per process, so close the chat model before the judge loads.
     drop(session);
-    let mut runtime_failures = Vec::new();
-    let mut failed = Vec::new();
-    let mut passed = [0usize; 2];
-    let mut totals = [0usize; 2];
-    let mut model_replies_shown = 0;
-    let mut judge_items = control_items(&cases);
-    for run in runs {
-        let bucket = match run.bucket {
-            Bucket::M1 => 0,
-            Bucket::Stretch => 1,
-        };
-        totals[bucket] += 1;
+    let judged = judge_runs(&cases, &mut runs);
+    let scored = matches!(judged.status, JudgeStatus::Scored { .. });
+    let mut results: Vec<(&'static str, RunResult)> = Vec::new();
+    for (run, semantic) in runs.into_iter().zip(judged.semantic) {
+        let outcome = classify(
+            run.harness_error.is_some(),
+            run.failures.len(),
+            &semantic,
+            scored,
+        );
         eprintln!(
-            "case={} bucket={:?} decisions={:?} reply={:?} code_checks={} elapsed_ms={} stages={:?}",
+            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
             run.id,
             run.bucket,
             run.decisions,
             run.reply,
-            match (run.runtime_error, run.failures.is_empty()) {
-                (Some(error), _) => format!("ungraded_runtime_error:{error:?}"),
-                (None, true) => "pass".into(),
-                (None, false) => format!("fail:{:?}", run.failures),
-            },
+            run.failures,
+            semantic,
             run.elapsed_ms,
             run.stages,
         );
-        if let Some(error) = run.runtime_error {
-            runtime_failures.push((run.id, error));
-            continue;
-        }
-        if run.failures.is_empty() {
-            passed[bucket] += 1;
-        } else if run.bucket == Bucket::M1 {
-            failed.push(run.id);
-        }
-        if matches!(run.reply, Some((_, TrainingChatReplyOrigin::Model))) {
-            model_replies_shown += 1;
-        }
-        judge_items.extend(run.judge);
+        results.push((
+            run.id,
+            RunResult {
+                outcome,
+                harness_error: run.harness_error,
+                decisions: run
+                    .decisions
+                    .iter()
+                    .map(|&decision| decision.into())
+                    .collect(),
+                failed_checks: run
+                    .failures
+                    .iter()
+                    .map(|failure| format!("{failure:?}"))
+                    .collect(),
+                semantic,
+                elapsed_ms: u64::try_from(run.elapsed_ms).unwrap_or(u64::MAX),
+            },
+        ));
     }
+    let report = ScoreboardReport {
+        version: REPORT_VERSION,
+        matched: MatchedSettings {
+            fixture: FIXTURE_REVISION.into(),
+            eval_date,
+            runs_per_case,
+            judge_model_sha256: judged.model_sha256,
+            judge_fingerprint: judged.fingerprint,
+        },
+        candidate,
+        judge: judged.status,
+        scenarios: cases
+            .iter()
+            .map(|case| ScenarioResult {
+                id: case.id.into(),
+                bucket: case.bucket,
+                runs: results
+                    .iter()
+                    .filter(|(id, _)| *id == case.id)
+                    .map(|(_, result)| result.clone())
+                    .collect(),
+            })
+            .collect(),
+    };
+    let path = scoreboard::write_report(&report);
+    eprintln!("{}", report.summary());
     eprintln!(
-        "code_checks m1_passed={}/{} stretch_passed={}/{} model_replies_shown={model_replies_shown} runtime_errors={}",
-        passed[0],
-        totals[0],
-        passed[1],
-        totals[1],
-        runtime_failures.len(),
-    );
-
-    // Semantic grades count only from a separate judge model whose calibration is recorded in
-    // D10, with the same fingerprint, and only if its controls meet the D10 bar.
-    let mut semantic_failures = Vec::new();
-    match std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from) {
-        None => eprintln!("semantic_checks=unscored reason=no_separate_judge_model"),
-        Some(judge_path) => {
-            let judge_session =
-                LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
-            let model_sha256 = file_sha256(&judge_path);
-            let fingerprint = judge_fingerprint(&cases, &gold_bytes());
-            let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
-                judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
-            });
-            eprintln!(
-                "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded}",
-                judge_path.file_name().unwrap_or_default().to_string_lossy()
-            );
-            let judge_started_at = Instant::now();
-            let judge_requests = judge_items.len();
-            let judged = run_in_parallel(judge_items, eval_worker_count(judge_requests), |item| {
-                judge(&judge_session, item)
-            });
-            let controls: Vec<&JudgeResult> = judged
-                .iter()
-                .filter(|result| matches!(result.subject, JudgeSubject::Control { .. }))
-                .collect();
-            let control_misses = controls
-                .iter()
-                .filter(|result| result.answer != Ok(result.expected))
-                .count();
-            let scored = recorded && controls_meet_bar(&controls);
-            eprintln!(
-                "binary_judge requests={judge_requests} control_misses={control_misses} elapsed_ms={} scored={scored}",
-                judge_started_at.elapsed().as_millis(),
-            );
-            for result in &judged {
-                let JudgeSubject::Case { id, question } = result.subject else {
-                    continue;
-                };
-                let graded = scored && result.answer.is_ok();
-                eprintln!(
-                    "semantic case={id} question={question} expected={:?} answer={:?} scored={graded}",
-                    result.expected, result.answer,
-                );
-                if graded && result.answer != Ok(result.expected) {
-                    semantic_failures.push(id);
-                }
-            }
-            if !scored {
-                eprintln!(
-                    "semantic_checks=unscored reason={}",
-                    if recorded {
-                        "control_misses"
-                    } else {
-                        "judge_not_recorded_in_d10"
-                    }
-                );
-            }
-        }
-    }
-    eprintln!(
-        "synthetic-chat-evaluation total_elapsed_ms={}",
+        "judge={:?} report={} total_elapsed_ms={}",
+        report.judge,
+        path.display(),
         started_at.elapsed().as_millis()
     );
 
+    let not_passed: Vec<(&str, Outcome)> = report
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario.bucket == Bucket::M1)
+        .flat_map(|scenario| {
+            scenario
+                .runs
+                .iter()
+                .filter(|run| run.outcome != Outcome::Pass)
+                .map(|run| (scenario.id.as_str(), run.outcome))
+        })
+        .collect();
     assert!(
-        runtime_failures.is_empty(),
-        "synthetic evaluation ungraded because inference failed: {runtime_failures:?}"
+        not_passed.is_empty(),
+        "M1 runs that did not pass: {not_passed:?}"
     );
-    assert!(
-        failed.is_empty(),
-        "M1 scenarios failed code checks: {failed:?}"
+}
+
+/// The judge's identity and each run's semantic results, in run order.
+struct JudgedRuns {
+    status: JudgeStatus,
+    model_sha256: Option<String>,
+    fingerprint: Option<String>,
+    semantic: Vec<Vec<SemanticResult>>,
+}
+
+/// Grade every shown model reply with the judge named by `EFFORTLINE_EVAL_JUDGE_MODEL_PATH`.
+/// Grades count only from the judge recorded in D10, with the same fingerprint, and only if its
+/// controls in this run meet the D10 bar.
+fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
+    let owners: Vec<usize> = runs
+        .iter()
+        .enumerate()
+        .flat_map(|(index, run)| std::iter::repeat_n(index, run.judge.len()))
+        .collect();
+    let items: Vec<JudgeItem> = runs
+        .iter_mut()
+        .flat_map(|run| run.judge.drain(..))
+        .collect();
+    let mut semantic = vec![Vec::new(); runs.len()];
+    let Some(judge_path) = std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from)
+    else {
+        for (owner, item) in owners.into_iter().zip(items) {
+            semantic[owner].push(unanswered(&item));
+        }
+        return JudgedRuns {
+            status: JudgeStatus::Unscored {
+                reason: UnscoredReason::NoJudgeModel,
+            },
+            model_sha256: None,
+            fingerprint: None,
+            semantic,
+        };
+    };
+    let judge_session = LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
+    let model_sha256 = file_sha256(&judge_path);
+    let fingerprint = judge_fingerprint(cases, &gold_bytes());
+    let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
+        judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
+    });
+    let mut all_items = control_items(cases);
+    let controls = all_items.len();
+    all_items.extend(items);
+    let started_at = Instant::now();
+    let judged = run_in_parallel(all_items, eval_worker_count(controls), |item| {
+        judge(&judge_session, item)
+    });
+    let (control_results, case_results) = judged.split_at(controls);
+    let control_refs: Vec<&JudgeResult> = control_results.iter().collect();
+    let control_misses = control_refs
+        .iter()
+        .filter(|result| result.answer != Ok(result.expected))
+        .count();
+    let status = if !recorded {
+        JudgeStatus::Unscored {
+            reason: UnscoredReason::NotRecordedInD10,
+        }
+    } else if !controls_meet_bar(&control_refs) {
+        JudgeStatus::Unscored {
+            reason: UnscoredReason::ControlsBelowBar,
+        }
+    } else {
+        JudgeStatus::Scored {
+            controls,
+            control_misses,
+        }
+    };
+    eprintln!(
+        "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded} requests={} control_misses={control_misses} elapsed_ms={} status={status:?}",
+        judge_path.file_name().unwrap_or_default().to_string_lossy(),
+        judged.len(),
+        started_at.elapsed().as_millis(),
     );
-    assert!(
-        semantic_failures.is_empty(),
-        "scenarios failed calibrated semantic checks: {semantic_failures:?}"
-    );
+    for miss in control_refs
+        .iter()
+        .filter(|result| result.answer != Ok(result.expected))
+    {
+        eprintln!(
+            "  control_miss {:?} expected {:?} got {:?}",
+            miss.subject, miss.expected, miss.answer
+        );
+    }
+    let scored = matches!(status, JudgeStatus::Scored { .. });
+    for (owner, result) in owners.into_iter().zip(case_results) {
+        let JudgeSubject::Case { question, .. } = result.subject else {
+            unreachable!("case results follow the controls");
+        };
+        semantic[owner].push(SemanticResult {
+            question,
+            expected: result.expected,
+            answer: if scored { result.answer.ok() } else { None },
+        });
+    }
+    JudgedRuns {
+        status,
+        model_sha256: Some(model_sha256),
+        fingerprint: Some(fingerprint),
+        semantic,
+    }
+}
+
+fn unanswered(item: &JudgeItem) -> SemanticResult {
+    let JudgeSubject::Case { question, .. } = item.subject else {
+        unreachable!("runs hold case items only");
+    };
+    SemanticResult {
+        question,
+        expected: item.expected,
+        answer: None,
+    }
+}
+
+/// Compare a candidate report with a matched baseline, scenario by scenario.
+#[test]
+#[ignore = "opt-in: set EFFORTLINE_EVAL_BASELINE and EFFORTLINE_EVAL_CANDIDATE to report paths"]
+fn compare_scoreboard_reports() {
+    let path = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| panic!("set {name} to a scoreboard report"))
+    };
+    let baseline = scoreboard::read_report(&path("EFFORTLINE_EVAL_BASELINE"));
+    let candidate = scoreboard::read_report(&path("EFFORTLINE_EVAL_CANDIDATE"));
+    let comparison = scoreboard::compare(&baseline, &candidate)
+        .unwrap_or_else(|error| panic!("the reports are not matched: {error:?}"));
+    eprintln!("comparison changed={:?}", comparison.changed);
+    for scenario in &comparison.scenarios {
+        eprintln!(
+            "scenario={} change={:?} baseline={:?} candidate={:?}",
+            scenario.id, scenario.change, scenario.baseline, scenario.candidate
+        );
+    }
+    for change in [
+        scoreboard::Change::Improved,
+        scoreboard::Change::Regressed,
+        scoreboard::Change::Same,
+        scoreboard::Change::NotComparable,
+    ] {
+        eprintln!(
+            "comparison {change:?}={}",
+            comparison
+                .scenarios
+                .iter()
+                .filter(|scenario| scenario.change == change)
+                .count()
+        );
+    }
 }
 
 /// Share of controls the judge must answer correctly, with no miss on a safety control
@@ -1032,12 +1155,11 @@ fn collect_replies_for_gold_set_labeling() {
         cases.iter().collect(),
         eval_worker_count(cases.len()),
         |case| {
-            let fixture = &fixtures
-                .iter()
-                .find(|(athlete, _)| *athlete == case.athlete)
-                .expect("every athlete has a fixture")
-                .1;
-            run_case(&session, fixture, case)
+            run_case(
+                &RustOrchestration { session: &session },
+                fixture_for(&fixtures, case),
+                case,
+            )
         },
     );
     let collected: Vec<CollectedReply> = runs
@@ -1046,7 +1168,7 @@ fn collect_replies_for_gold_set_labeling() {
         .map(|(run, case)| CollectedReply {
             case_id: run.id,
             chat_model: chat_model.clone(),
-            conversation: run.conversation,
+            conversation: case_conversation(case),
             questions: case.judge.iter().map(|question| question.text).collect(),
             reply: run.reply_text,
             origin: run.reply.map(|(_, origin)| origin),
