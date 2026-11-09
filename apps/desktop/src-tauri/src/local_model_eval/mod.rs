@@ -23,7 +23,7 @@ use cases::{Bucket, Case};
 use checks::{CheckFailure, Observed, Quantity};
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
-use harness::{ChatHarness, HarnessError, HarnessTurn, RustOrchestration};
+use harness::{ChatHarness, HarnessError, HarnessTurn, RustNativeTools, RustOrchestration};
 use pi_harness::PiHarness;
 use schemars::JsonSchema;
 use scoreboard::{
@@ -464,8 +464,15 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
                 .expect("verified model should load once for the evaluation");
             run_all(&RustOrchestration { session: &session })
         }
+        "rust_native_tools" => {
+            let session = LlamaSession::load(&model_path, &mut |_| {})
+                .expect("verified model should load once for the evaluation");
+            run_all(&RustNativeTools { session: &session })
+        }
         "pi" => run_all(&PiHarness::start(&model_path)),
-        other => panic!("EFFORTLINE_EVAL_HARNESS must be rust_orchestration or pi, not {other}"),
+        other => panic!(
+            "EFFORTLINE_EVAL_HARNESS must be rust_orchestration, rust_native_tools, or pi, not {other}"
+        ),
     };
     let (year, month, day) = fixtures::EVAL_TODAY.civil();
     let eval_date = format!("{year:04}-{month:02}-{day:02}");

@@ -5,10 +5,11 @@
 //! runs the agent loop and sees one tool, the running comparison. Rust runs that tool, owns all
 //! athlete data, and shows its evidence the way the Rust orchestration does.
 
-use super::harness::{ChatHarness, HarnessError, HarnessTurn};
-use super::sha256_hex;
-use crate::investigation::{free_text_chat_response, make_chat_evidence, ChatEvidence};
-use effortline_core::investigation::investigate_recent_running;
+use super::harness::{
+    native_prompt_sha256, run_tool, ChatHarness, HarnessError, HarnessTurn,
+    COMPARE_RUNNING_DESCRIPTION, COMPARE_RUNNING_TOOL, NATIVE_SYSTEM_PROMPT,
+};
+use crate::investigation::{free_text_chat_response, ChatEvidence};
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -18,9 +19,6 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const SYSTEM_PROMPT: &str = include_str!("../../prompts/pi-trial-system.md");
-const TOOL_DESCRIPTION: &str = include_str!("../../prompts/pi-trial-compare-running.md");
-const TOOL_NAME: &str = "compare_recent_running";
 /// pi keeps a fixed 4,096-token safety margin below the context window.
 const SERVER_CONTEXT_TOKENS: u32 = 8192;
 
@@ -174,10 +172,10 @@ impl PiHarness {
     ) -> Result<(Option<String>, Option<ChatEvidence>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
         runner.send(&RunnerInput::Turn {
-            system_prompt: SYSTEM_PROMPT,
+            system_prompt: NATIVE_SYSTEM_PROMPT,
             tool: ToolSpec {
-                name: TOOL_NAME,
-                description: TOOL_DESCRIPTION,
+                name: COMPARE_RUNNING_TOOL,
+                description: COMPARE_RUNNING_DESCRIPTION,
             },
             history: history
                 .iter()
@@ -203,25 +201,15 @@ impl PiHarness {
             match runner.receive()? {
                 RunnerOutput::ToolCall { call_id, name } => {
                     decisions.push("call_tool");
-                    let result = (name == TOOL_NAME)
-                        .then(|| {
-                            investigate_recent_running(library)
-                                .ok()
-                                .and_then(|investigation| make_chat_evidence(investigation).ok())
-                        })
-                        .flatten();
-                    let (ok, text) = match &result {
-                        Some(found) => (
-                            true,
-                            serde_json::to_string(&found.model_input)
-                                .map_err(|_| HarnessError::ModelFailed)?,
-                        ),
-                        None => (false, "The saved history could not be read.".to_owned()),
-                    };
-                    if result.is_some() {
-                        evidence = result;
+                    let outcome = run_tool(library, &name);
+                    if outcome.evidence.is_some() {
+                        evidence = outcome.evidence;
                     }
-                    runner.send(&RunnerInput::ToolResult { call_id, ok, text })?;
+                    runner.send(&RunnerInput::ToolResult {
+                        call_id,
+                        ok: outcome.ok,
+                        text: outcome.text,
+                    })?;
                 }
                 RunnerOutput::TurnEnd { reply, error } => {
                     if error.is_some() {
@@ -241,7 +229,7 @@ impl ChatHarness for PiHarness {
     }
 
     fn prompt_sha256(&self) -> String {
-        sha256_hex(&format!("{SYSTEM_PROMPT}\n{TOOL_DESCRIPTION}"))
+        native_prompt_sha256()
     }
 
     fn turn(
