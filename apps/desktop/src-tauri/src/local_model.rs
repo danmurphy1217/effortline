@@ -26,6 +26,9 @@ const MODEL_BYTES: u64 = 1_282_439_584;
 const MODEL_SHA256: &str = "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb";
 const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022/Qwen_Qwen3-1.7B-Q4_K_M.gguf?download=true";
 const MODEL_VERSION: u8 = 1;
+/// Greedy sampling, so a reply is repeatable for the same input.
+const SAMPLING_TEMPERATURE: f32 = 0.0;
+const MAX_OUTPUT_TOKENS: usize = 512;
 
 struct PartialFileCleanup {
     path: PathBuf,
@@ -1089,7 +1092,7 @@ mod llama_runtime {
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut sampler_params = CommonSamplerParams::new();
             let mut sampler_scalars = sampler_params.scalars();
-            sampler_scalars.temp = 0.0;
+            sampler_scalars.temp = super::SAMPLING_TEMPERATURE;
             sampler_params.set_scalars(&sampler_scalars);
             sampler_params
                 .set_grammar(&chat_params.grammar, GrammarSource::OutputFormat, false)
@@ -1100,7 +1103,7 @@ mod llama_runtime {
             let mut sampler = CommonSampler::new(&self.model, &mut sampler_params)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut output = Vec::new();
-            for position in tokens.len()..tokens.len() + 512 {
+            for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
                 let token = sampler
                     .sample(&mut context, batch.n_tokens() - 1, false)
                     .map_err(|_| LocalModelError::InferenceFailed)?;

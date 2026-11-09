@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-4](#m1-4-evaluation-runner-and-scoreboard), after M1-3 merges.
+- **Next slice:** [M1-4](#m1-4-evaluation-runner-and-scoreboard), in progress.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -101,6 +101,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-4 Evaluation runner and scoreboard
 
+- **Status:** built. The harness boundary, failure classes, repeated runs, typed local reports, and matched comparison are in place. The baseline (2026-11-09) fully passes 7 of 34 M1 scenarios with no ungraded runs, and two identical runs gave identical reports apart from timing.
 - **Prerequisites:** M1-2, M1-3.
 - **Change:** run the cases against any harness that returns the user-visible reply and its tool results: the Rust orchestration now, and pi in the trial. Repeat runs. Report per-case pass rates, failure classes (product, judge, or harness), run counts, the model, prompt versions, and settings. Compare a candidate with a matched baseline. Keep results local; they contain synthetic data only.
 - **Acceptance:** a scoreboard run on the current chat records a baseline. Two identical runs give consistent reports. A harness or provider error is reported as ungraded, not as a pass or a product failure.
