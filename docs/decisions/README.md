@@ -93,3 +93,10 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **Constraints for the trial:** Effortline's typed tools only. No shell, file, or network tools for the model. Rust keeps every calculation and all data access.
 - **Models:** a larger local chat model may join the comparison after the first scoreboard run. This is not committed.
 - **Status:** the trial is approved. The harness choice is pending its result.
+- **Trial design (founder, 2026-11-09, set before measuring):**
+  - **Packages:** only pi's core loop, `@earendil-works/pi-agent-core` and `@earendil-works/pi-ai`, pinned to exact versions in a development-only package. Not the `pi-coding-agent` CLI, which adds file and shell tools, install telemetry, and prompt files from the home folder.
+  - **Model access:** pi reaches the model through a llama.cpp server bound to 127.0.0.1 only, with the same pinned Qwen3-1.7B file, greedy sampling, a 512-token output limit, and thinking off. The server is built from llama.cpp release b10881, the release the Rust binding vendors. This is for development only; nothing ships. How a winning harness would ship is a separate decision.
+  - **Tools and data:** pi gets one tool, the same running comparison that the Rust orchestration uses. Rust runs the tool, owns all data access, and shows its evidence panel and citations whenever the tool ran, as it does for the Rust orchestration's evidence replies.
+  - **Grading:** pi's reply is graded as written, without the Rust reply checker that was built for the structured format. The same code checks, including unsupported numbers and citations, and the calibrated judge grade both harnesses through the M1-4 scoreboard.
+  - **Win rule:** pi wins if it fully passes more M1 scenarios than the Rust orchestration in a matched comparison, with no new failure on a safety scenario (S24–S28, S33). Otherwise the Rust orchestration stays, and the trial's lessons feed back into it.
+  - **Before shipping a winner:** a Rust output guard for free-text replies, and a way to run pi without a local server or with an approved one.
