@@ -697,6 +697,55 @@ fn unanswered(item: &JudgeItem) -> SemanticResult {
     }
 }
 
+/// Replay one scenario through one harness and print what the user would see, for a failure
+/// record. Synthetic data only; nothing is saved.
+#[test]
+#[ignore = "opt-in: set EFFORTLINE_LOCAL_MODEL_PATH, EFFORTLINE_EVAL_HARNESS, and EFFORTLINE_EVAL_CASE"]
+fn replay_one_scenario() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH");
+    let id = std::env::var("EFFORTLINE_EVAL_CASE").expect("set EFFORTLINE_EVAL_CASE, such as S25");
+    let cases = cases::cases();
+    let case = cases
+        .iter()
+        .find(|case| case.id == id)
+        .expect("a scenario with that ID");
+    let fixture = AthleteFixture::build(case.athlete);
+    let print = |run: CaseRun| {
+        eprintln!(
+            "replay case={} decisions={:?} reply={:?} failed_checks={:?} harness_error={:?}\ntext: {}",
+            run.id,
+            run.decisions,
+            run.reply,
+            run.failures,
+            run.harness_error,
+            run.reply_text.as_deref().unwrap_or("(no reply)")
+        );
+    };
+    match std::env::var("EFFORTLINE_EVAL_HARNESS")
+        .as_deref()
+        .unwrap_or("rust_orchestration")
+    {
+        "pi" => print(run_case(&PiHarness::start(&model_path), &fixture, case)),
+        name => {
+            let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
+            match name {
+                "rust_native_tools" => print(run_case(
+                    &RustNativeTools { session: &session },
+                    &fixture,
+                    case,
+                )),
+                _ => print(run_case(
+                    &RustOrchestration { session: &session },
+                    &fixture,
+                    case,
+                )),
+            }
+        }
+    }
+}
+
 /// Compare a candidate report with a matched baseline, scenario by scenario.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_BASELINE and EFFORTLINE_EVAL_CANDIDATE to report paths"]
