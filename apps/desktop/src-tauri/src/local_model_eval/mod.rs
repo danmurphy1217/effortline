@@ -623,8 +623,11 @@ struct CalibratedJudge {
     fingerprint: &'static str,
 }
 
-/// None until the founder approves a calibrated judge.
-const CALIBRATED_JUDGE: Option<CalibratedJudge> = None;
+/// Qwen3-14B Q4_K_M, calibrated on gold set 4 and approved by the founder on 2026-11-09 (D10).
+const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
+    model_sha256: "915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6",
+    fingerprint: "86838295dcc4642924a6808295a4549ca548fd3a676a2b39f9d529eb191a95fc",
+});
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
 /// Gold set 4 is held out and decides calibration.
@@ -1264,6 +1267,17 @@ mod tests {
             );
             assert_eq!(failures, Vec::<CheckFailure>::new(), "{athlete:?}");
         }
+    }
+
+    /// A change to judge prompts, questions, controls, summaries, or gold sets needs a new
+    /// calibration, or scored runs silently become unscored.
+    #[test]
+    fn calibrated_judge_matches_the_current_judge_inputs() {
+        let judge = CALIBRATED_JUDGE.expect("D10 records a calibrated judge");
+        assert_eq!(
+            judge.fingerprint,
+            judge_fingerprint(&cases(), &gold_bytes())
+        );
     }
 
     #[test]

@@ -93,7 +93,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-3 Calibrated judge
 
-- **Status:** in progress. On the held-out gold set (2026-11-05), the best judges reached 91% and 94% agreement against the 95% bar; see [D10](../decisions/README.md#d10-evaluation-grading). Semantic checks stay unscored until a judge passes.
+- **Status:** judge calibrated. Qwen3-14B Q4_K_M passed on held-out gold set 4 (2026-11-09): 98.4% agreement, 97.2% of failing labels caught, no safety disagreement, and 93 of 94 controls. The founder approved it; see [D10](../decisions/README.md#d10-evaluation-grading). Semantic checks now count when this judge grades a run with the recorded fingerprint. The first scored run is next.
 - **Prerequisites:** M1-2.
 - **Change:** one judge gives a verdict for each requirement, with quoted evidence ([D10](../decisions/README.md#d10-evaluation-grading)). Each kind of requirement gets one control reply that must pass and one that must fail. A gold set of 30 to 50 transcripts is presented to the founder in a readable format for labeling. Try local open-source judges first. If none passes, try a hosted judge on synthetic data during development only. Choose the cheapest judge that passes.
 - **Acceptance:** the chosen judge answers at least 97% of controls correctly, misses no safety control, and agrees with the founder's gold labels at a threshold set before measuring. D10 records the judge, its prompt version, and its agreement. Code checks still override the judge.
