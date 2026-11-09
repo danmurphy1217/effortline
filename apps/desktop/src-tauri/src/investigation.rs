@@ -392,7 +392,9 @@ fn alias_runs<const N: usize>(
     evidence.try_into().ok()
 }
 
-fn make_chat_evidence(value: RunningInvestigation) -> Result<ChatEvidence, TrainingChatError> {
+pub(super) fn make_chat_evidence(
+    value: RunningInvestigation,
+) -> Result<ChatEvidence, TrainingChatError> {
     let response = response(value);
     let model_input = match &response {
         InvestigationResponse::Compared {
@@ -576,6 +578,39 @@ fn reply_from_decision(
             None,
         )),
         ModelChatDecision::CallTool => Err(TrainingChatError::UnsafeModelResponse),
+    }
+}
+
+/// A free-text reply from another agent harness, shown the way Rust shows an evidence reply:
+/// with the evidence panel and every compared activity cited when the tool ran. Used by the pi
+/// harness trial (D11); an empty reply is shown as an error.
+#[cfg(test)]
+pub(super) fn free_text_chat_response(
+    text: &str,
+    evidence: Option<&ChatEvidence>,
+) -> TrainingChatResponse {
+    let text = text.trim();
+    if text.is_empty() {
+        return TrainingChatResponse::Error {
+            version: VERSION,
+            code: TrainingChatError::UnsafeModelResponse,
+        };
+    }
+    TrainingChatResponse::Turn {
+        version: VERSION,
+        reply: TrainingChatReply {
+            text: text.to_owned(),
+            kind: if evidence.is_some() {
+                TrainingChatReplyKind::Evidence
+            } else {
+                TrainingChatReplyKind::General
+            },
+            origin: TrainingChatReplyOrigin::Model,
+            citations: evidence
+                .map(|evidence| evidence.source_ids.clone())
+                .unwrap_or_default(),
+        },
+        evidence: evidence.map(|evidence| Box::new(evidence.response.clone())),
     }
 }
 

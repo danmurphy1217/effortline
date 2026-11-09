@@ -3,7 +3,7 @@
 //! library copy, the checks, and the judge, so every harness is scored the same way. The Rust
 //! orchestration implements it now; the pi trial (D11) adds a second implementation.
 
-use super::{decision_kind, LlamaSession, LocalModelStage, ModelChatRequest};
+use super::{decision_kind, sha256_hex, LlamaSession, LocalModelStage, ModelChatRequest};
 use crate::investigation::{
     run_training_chat_turn, ChatModelFailure, TrainingChatError, TrainingChatResponse,
     TrainingChatSession,
@@ -35,6 +35,9 @@ pub(super) trait ChatHarness: Sync {
     /// A stable name for reports.
     fn name(&self) -> &'static str;
 
+    /// A hash of every prompt text the harness gives the model, for reports.
+    fn prompt_sha256(&self) -> String;
+
     fn turn(
         &self,
         library: &ActivityLibrary,
@@ -51,6 +54,14 @@ pub(super) struct RustOrchestration<'a> {
 impl ChatHarness for RustOrchestration<'_> {
     fn name(&self) -> &'static str {
         "rust_orchestration"
+    }
+
+    fn prompt_sha256(&self) -> String {
+        sha256_hex(&format!(
+            "{}\n{}",
+            crate::local_model::CHAT_ACTION_PROMPT,
+            crate::local_model::CHAT_TOOL_EVIDENCE_PROMPT
+        ))
     }
 
     fn turn(

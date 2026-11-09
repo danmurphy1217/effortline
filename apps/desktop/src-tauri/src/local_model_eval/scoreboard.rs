@@ -8,7 +8,7 @@ use super::BinaryJudgeAnswer;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub(super) const REPORT_VERSION: u32 = 1;
+pub(super) const REPORT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,8 +37,8 @@ pub(super) struct MatchedSettings {
 pub(super) struct CandidateSettings {
     pub(super) harness: String,
     pub(super) chat_model_sha256: String,
-    pub(super) action_prompt_sha256: String,
-    pub(super) evidence_prompt_sha256: String,
+    /// A hash of every prompt text the harness gives the model.
+    pub(super) prompt_sha256: String,
     pub(super) temperature: f32,
     pub(super) max_tokens: u32,
 }
@@ -319,14 +319,7 @@ pub(super) fn compare(
             "chat_model_sha256",
             old.chat_model_sha256 != new.chat_model_sha256,
         ),
-        (
-            "action_prompt_sha256",
-            old.action_prompt_sha256 != new.action_prompt_sha256,
-        ),
-        (
-            "evidence_prompt_sha256",
-            old.evidence_prompt_sha256 != new.evidence_prompt_sha256,
-        ),
+        ("prompt_sha256", old.prompt_sha256 != new.prompt_sha256),
         ("temperature", old.temperature != new.temperature),
         ("max_tokens", old.max_tokens != new.max_tokens),
     ]
@@ -436,8 +429,7 @@ mod tests {
             candidate: CandidateSettings {
                 harness: harness.into(),
                 chat_model_sha256: "chat".into(),
-                action_prompt_sha256: "action".into(),
-                evidence_prompt_sha256: "evidence".into(),
+                prompt_sha256: "prompts".into(),
                 temperature: 0.0,
                 max_tokens: 512,
             },

@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::Manager;
 
-const CHAT_ACTION_PROMPT: &str = include_str!("../prompts/chat-action.md");
-const CHAT_TOOL_EVIDENCE_PROMPT: &str = include_str!("../prompts/chat-tool-evidence.md");
+pub(crate) const CHAT_ACTION_PROMPT: &str = include_str!("../prompts/chat-action.md");
+pub(crate) const CHAT_TOOL_EVIDENCE_PROMPT: &str = include_str!("../prompts/chat-tool-evidence.md");
 const CHAT_INSUFFICIENT_DATA_PROMPT: &str = include_str!("../prompts/chat-insufficient-data.md");
 const NO_THINK_PROMPT: &str = include_str!("../prompts/no-think.md");
 const RUNNING_COMPARISON_SPARSE_PROMPT: &str =
@@ -27,8 +27,8 @@ const MODEL_SHA256: &str = "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3b
 const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022/Qwen_Qwen3-1.7B-Q4_K_M.gguf?download=true";
 const MODEL_VERSION: u8 = 1;
 /// Greedy sampling, so a reply is repeatable for the same input.
-const SAMPLING_TEMPERATURE: f32 = 0.0;
-const MAX_OUTPUT_TOKENS: usize = 512;
+pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
+pub(crate) const MAX_OUTPUT_TOKENS: usize = 512;
 
 struct PartialFileCleanup {
     path: PathBuf,
