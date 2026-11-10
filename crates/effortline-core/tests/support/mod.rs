@@ -173,6 +173,7 @@ pub fn synthetic_recorded_run(
 ) -> Vec<u8> {
     synthetic_activity(&SyntheticActivity {
         fit_sport: 1,
+        fit_sub_sport: None,
         start_time,
         duration_seconds,
         distance_centimeters,
@@ -186,6 +187,8 @@ pub fn synthetic_recorded_run(
 /// Options for one synthetic activity. `fit_sport` is the FIT session sport value.
 pub struct SyntheticActivity {
     pub fit_sport: u8,
+    /// The FIT session sub-sport value, when the file should have one.
+    pub fit_sub_sport: Option<u8>,
     pub start_time: u32,
     pub duration_seconds: u32,
     pub distance_centimeters: u32,
@@ -209,16 +212,17 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
     data.extend(activity.product_id.to_le_bytes());
     data.extend(start_time.to_le_bytes());
 
-    data.extend(definition(
-        1,
-        18,
-        &[(2, 4, 0x86), (5, 1, 0), (9, 4, 0x86), (253, 4, 0x86)],
-    ));
+    let mut session_fields = vec![(2, 4, 0x86), (5, 1, 0), (9, 4, 0x86), (253, 4, 0x86)];
+    if activity.fit_sub_sport.is_some() {
+        session_fields.push((6, 1, 0));
+    }
+    data.extend(definition(1, 18, &session_fields));
     data.push(1);
     data.extend(start_time.to_le_bytes());
     data.push(activity.fit_sport);
     data.extend(distance_centimeters.to_le_bytes());
     data.extend((start_time + duration_seconds).to_le_bytes());
+    data.extend(activity.fit_sub_sport);
 
     let mut record_fields = vec![(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84)];
     if activity.heart_rate_bpm.is_some() {

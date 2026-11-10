@@ -15,7 +15,16 @@ export type PreviewErrorCode =
   | "fit_not_activity";
 
 export type FitPreview = {
-  sport: "running" | "other" | "unknown";
+  sport:
+    | "running"
+    | "cycling"
+    | "swimming"
+    | "walking"
+    | "hiking"
+    | "rowing"
+    | "cross_country_skiing"
+    | "other"
+    | "unknown";
   duration_seconds: number;
   distance_m: number | null;
   sample_count: number;

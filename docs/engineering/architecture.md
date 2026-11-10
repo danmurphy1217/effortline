@@ -48,7 +48,7 @@ The [roadmap](../product/roadmap.md) tracks which parts of this section exist.
 
 | Layer | Responsibility | Owner | Milestone |
 | --- | --- | --- | --- |
-| Ingestion | FIT for every sport (M1-5), later GPX or provider imports; immutable originals, canonical IDs, duplicate checks, provenance | Core | M1 |
+| Ingestion | FIT for every sport (M1-5: canonical sport from the FIT sport and sub-sport, raw codes and altitude kept), later GPX or provider imports; immutable originals, canonical IDs, duplicate checks, provenance; schema upgrades re-read the originals in one transaction | Core | M1 |
 | Training engine | The toolset; versioned measures, comparability, load, evidence, uncertainty | Core | M1–M3 |
 | Agent runtime | Local inference, harness, typed tool calls, action proposals, approvals, audit | Desktop runtime; core tool contracts | M1–M4 |
 | Athlete model | Structured goals, preferences, constraints, intentions; explicit, observed, and inferred memory | Core | M2 |

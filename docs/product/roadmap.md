@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-4](#m1-4-evaluation-runner-and-scoreboard), in progress.
+- **Next slice:** [M1-6](#m1-6-a-small-sport-agnostic-toolset). M1-5 is in review. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat already uses native tool calling in Rust.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -57,7 +57,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Preview and save one FIT file | Shipped | `fit_preview.rs`, `library_save.rs`; synthetic tests; signed debug app checks in [testing](../engineering/testing.md) | Developer builds only |
 | Batch import, up to 32 files | Shipped | `batch_import.rs` and its tests | None for M1 |
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
-| Every sport | Partial | `Sport` in `fit_import.rs` has `Running`, `Other`, and `Unknown` | Non-running activities are stored but not analyzed. Samples have time, distance, speed, and heart rate only; no altitude, cadence, or power |
+| Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | Only running is analyzed until the M1-6 toolset. No cadence or power yet |
 | Rust measures with citations | Partial | One running comparison in `crates/effortline-core/src/investigation.rs` | One fixed comparison, not a general toolset. Results carry no analysis version |
 | Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | One running tool. In 38 scenarios, the model called a tool once, for the wrong sport. 14 of 34 M1 scenarios pass code checks, with semantic checks unscored. Chat needs the local model and is not given today's date |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
@@ -109,6 +109,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-5 Import every sport
 
+- **Status:** built (2026-11-10). Schema version 2 stores the canonical sport, the raw FIT sport and sub-sport codes, and per-sample altitude. A version-1 library upgrades in one transaction by re-reading its immutable originals; a failed or interrupted upgrade rolls back and retries on the next open.
 - **Prerequisites:** M1-4. This follows the evaluation-first order; there is no technical dependency.
 - **Change:** map FIT sport and sub-sport values to canonical sports. Keep altitude samples when the file has them. Missing values stay missing. Add a schema migration for the new fields.
 - **Acceptance:** synthetic files for running, cycling, swimming, hiking, and an unknown sport import with the right sport. Altitude is stored when present and absent otherwise. A version-1 library upgrades with its data intact. An interrupted upgrade recovers.
@@ -125,6 +126,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-7 Agent harness trial
 
+- **Status:** done early, before M1-6, with the single running tool (2026-11-09). The founder chose native tool calling in Rust ([D11](../decisions/README.md#d11-agent-harness)). The pi harness remains a development-only benchmark for comparisons once the M1-6 tools exist.
 - **Prerequisites:** M1-4, M1-6, [D11](../decisions/README.md#d11-agent-harness). The founder sets the time box when the slice starts.
 - **Change:** on a branch, connect the M1-6 tools to two prototypes: the current Rust orchestration and pi. Run the M1-4 scoreboard on both with the same local model. Expose Effortline's typed tools only, with no shell, file, or network tools. After the first scoreboard run, the founder decides whether to add a larger local chat model to the comparison; this is not committed.
 - **Acceptance:** a recorded comparison of outcome pass rates, tool-use reliability, latency, app size, packaging, and boundary compliance. The founder records the harness choice in D11. No product change merges in this slice.
@@ -132,6 +134,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-8 Ship reliable tool use in chat
 
+- **Status:** partly shipped. The chat runs native tool calling with the running tool (2026-11-10); the M1-6 toolset and the repeated-run thresholds remain.
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
 - **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.

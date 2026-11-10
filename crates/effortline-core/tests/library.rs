@@ -2,7 +2,7 @@
 mod support;
 
 use effortline_core::fit_import::import_fit_activity;
-use effortline_core::fit_import::ActivitySummary;
+use effortline_core::fit_import::{ActivitySummary, Sport};
 use effortline_core::library::{
     ActivityLibrary, ImportStatus, LibraryError, LibrarySecret, LibrarySecretProvider,
     SecretUnavailable,
@@ -221,7 +221,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 2;").unwrap();
+    database.execute_batch("PRAGMA user_version = 3;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -232,7 +232,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
 }
 
@@ -394,4 +394,139 @@ fn synthetic_large_save_stage_timings() {
     drop(library);
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     assert_eq!(library.list_activity_ids().unwrap().len(), 66);
+}
+
+fn multi_sport_library(directory: &std::path::Path) -> Vec<(Vec<u8>, Sport)> {
+    let activity = |fit_sport, fit_sub_sport, day: u32, climb_m| {
+        support::synthetic_activity(&support::SyntheticActivity {
+            fit_sport,
+            fit_sub_sport,
+            start_time: support::FIT_TIME + day * 86_400,
+            duration_seconds: 1_800,
+            distance_centimeters: 500_000,
+            sample_count: 12,
+            product_id: 42,
+            heart_rate_bpm: Some(140),
+            climb_m,
+        })
+    };
+    let files = vec![
+        (activity(1, None, 0, None), Sport::Running),
+        (activity(2, None, 1, Some(120)), Sport::Cycling),
+        (activity(17, None, 2, Some(300)), Sport::Hiking),
+        (activity(5, Some(17), 3, None), Sport::Swimming),
+        (activity(4, Some(6), 4, None), Sport::Cycling),
+        (activity(200, None, 5, None), Sport::Other),
+    ];
+    let mut library = ActivityLibrary::open(directory, &TestSecret(1)).unwrap();
+    for (bytes, _) in &files {
+        library.import_fit_bytes(bytes).unwrap();
+    }
+    files
+}
+
+/// Rewrite a library into the version-1 layout: no FIT codes or altitude, and only running,
+/// other, or unknown as sports.
+fn downgrade_to_version_1(directory: &std::path::Path) {
+    open_test_database(directory)
+        .execute_batch(
+            "UPDATE activities SET sport = CASE sport WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END;
+             ALTER TABLE activities DROP COLUMN fit_sport;
+             ALTER TABLE activities DROP COLUMN fit_sub_sport;
+             ALTER TABLE samples DROP COLUMN altitude_m;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+}
+
+fn schema_version(directory: &std::path::Path) -> i64 {
+    open_test_database(directory)
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
+    let directory = tempdir().unwrap();
+    let files = multi_sport_library(directory.path());
+    downgrade_to_version_1(directory.path());
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 2);
+    for (bytes, sport) in &files {
+        let expected = import_fit_activity(bytes).unwrap();
+        let stored = library
+            .find_activity(&expected.source.identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.data.sport, *sport);
+        assert_eq!(
+            stored, expected,
+            "the upgraded record matches a fresh import"
+        );
+    }
+    let hike = import_fit_activity(&files[2].0).unwrap();
+    assert!(hike
+        .data
+        .samples
+        .iter()
+        .all(|sample| sample.altitude_m.is_some()));
+    let run = import_fit_activity(&files[0].0).unwrap();
+    assert!(run
+        .data
+        .samples
+        .iter()
+        .all(|sample| sample.altitude_m.is_none()));
+}
+
+#[test]
+fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
+    let directory = tempdir().unwrap();
+    let files = multi_sport_library(directory.path());
+    downgrade_to_version_1(directory.path());
+    // Damage one original, so the upgrade fails partway through.
+    let last = import_fit_activity(&files[5].0).unwrap().source.identity;
+    let object_name: String = open_test_database(directory.path())
+        .query_row(
+            "SELECT object_name FROM activities WHERE source_sha256 = ?1",
+            [last.sha256.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let object = directory.path().join("objects").join(object_name);
+    let original = fs::read(&object).unwrap();
+    fs::write(&object, b"not an encrypted original").unwrap();
+
+    assert!(matches!(
+        ActivityLibrary::open(directory.path(), &TestSecret(1)),
+        Err(LibraryError::CorruptOriginal)
+    ));
+    assert_eq!(schema_version(directory.path()), 1);
+    let database = open_test_database(directory.path());
+    let other_sports: i64 = database
+        .query_row(
+            "SELECT count(*) FROM activities WHERE sport = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_sports, 5, "the failed upgrade changed nothing");
+    let columns: i64 = database
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('samples') WHERE name = 'altitude_m'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 0);
+    drop(database);
+
+    fs::write(&object, original).unwrap();
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 2);
+    let ride = import_fit_activity(&files[1].0).unwrap();
+    assert_eq!(
+        library.find_activity(&ride.source.identity).unwrap(),
+        Some(ride)
+    );
 }

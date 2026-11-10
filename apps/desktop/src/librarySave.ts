@@ -28,7 +28,16 @@ export type SaveErrorCode =
 export type BatchFileErrorCode = SaveErrorCode;
 
 export type BatchActivitySummary = {
-  sport: "running" | "other" | "unknown";
+  sport:
+    | "running"
+    | "cycling"
+    | "swimming"
+    | "walking"
+    | "hiking"
+    | "rowing"
+    | "cross_country_skiing"
+    | "other"
+    | "unknown";
   duration_seconds: number;
   distance_m: number | null;
   sample_count: number;

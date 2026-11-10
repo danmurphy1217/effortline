@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const OBJECT_MAGIC: &[u8; 6] = b"ELFIT1";
 const NONCE_BYTES: usize = 24;
 const OBJECT_OVERHEAD: usize = OBJECT_MAGIC.len() + NONCE_BYTES + 16;
@@ -210,7 +210,7 @@ impl ActivityLibrary {
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .map_err(|_| LibraryError::CannotUnlock)?;
             if existing {
-                if version != SCHEMA_VERSION {
+                if version != SCHEMA_VERSION && version != 1 {
                     return Err(LibraryError::UnsupportedSchema);
                 }
             } else {
@@ -219,13 +219,16 @@ impl ActivityLibrary {
             database.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;",
         )?;
-            let library = Self {
+            let mut library = Self {
                 database,
                 objects,
                 object_key,
                 _lock: lock,
             };
             library.recover_orphans()?;
+            if existing && version == 1 {
+                library.upgrade_from_version_1()?;
+            }
             Ok(library)
         })
     }
@@ -353,7 +356,8 @@ impl ActivityLibrary {
             .database
             .query_row(
                 "SELECT object_name, manufacturer_id, product_id, created_at_unix_ms, sport, \
-                 start_unix_ms, end_unix_ms, total_distance_m FROM activities WHERE source_sha256 = ?1",
+                 start_unix_ms, end_unix_ms, total_distance_m, fit_sport, fit_sub_sport \
+                 FROM activities WHERE source_sha256 = ?1",
                 [identity.sha256.as_slice()],
                 |row| {
                     Ok((
@@ -365,23 +369,37 @@ impl ActivityLibrary {
                         row.get::<_, i64>(5)?,
                         row.get::<_, i64>(6)?,
                         row.get::<_, Option<f64>>(7)?,
+                        row.get::<_, Option<i64>>(8)?,
+                        row.get::<_, Option<i64>>(9)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((object_name, manufacturer, product, created, sport, start, end, distance)) = row
+        let Some((
+            object_name,
+            manufacturer,
+            product,
+            created,
+            sport,
+            start,
+            end,
+            distance,
+            fit_sport,
+            fit_sub_sport,
+        )) = row
         else {
             return Ok(None);
         };
         if !valid_object_name(&object_name) || !self.objects.join(&object_name).is_file() {
             return Err(LibraryError::Incomplete);
         }
-        let sport = match sport {
-            1 => Sport::Running,
-            2 => Sport::Other,
-            0 => Sport::Unknown,
-            _ => return Err(LibraryError::Incomplete),
+        let sport = sport_from_code(sport).ok_or(LibraryError::Incomplete)?;
+        let fit_code = |code: Option<i64>| {
+            code.map(u8::try_from)
+                .transpose()
+                .map_err(|_| LibraryError::Incomplete)
         };
+        let (fit_sport, fit_sub_sport) = (fit_code(fit_sport)?, fit_code(fit_sub_sport)?);
         let manufacturer_id = manufacturer
             .map(u16::try_from)
             .transpose()
@@ -391,7 +409,7 @@ impl ActivityLibrary {
             .transpose()
             .map_err(|_| LibraryError::Incomplete)?;
         let mut statement = self.database.prepare(
-            "SELECT timestamp_unix_ms, distance_m, speed_m_s, heart_rate_bpm \
+            "SELECT timestamp_unix_ms, distance_m, speed_m_s, heart_rate_bpm, altitude_m \
              FROM samples WHERE source_sha256 = ?1 ORDER BY sample_index",
         )?;
         let rows = statement.query_map([identity.sha256.as_slice()], |row| {
@@ -400,11 +418,12 @@ impl ActivityLibrary {
                 row.get::<_, Option<f64>>(1)?,
                 row.get::<_, Option<f64>>(2)?,
                 row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<f64>>(4)?,
             ))
         })?;
         let mut samples = Vec::new();
         for row in rows {
-            let (timestamp_unix_ms, distance_m, speed_m_s, heart_rate_bpm) = row?;
+            let (timestamp_unix_ms, distance_m, speed_m_s, heart_rate_bpm, altitude_m) = row?;
             samples.push(ActivitySample {
                 timestamp_unix_ms,
                 distance_m,
@@ -413,6 +432,7 @@ impl ActivityLibrary {
                     .map(u8::try_from)
                     .transpose()
                     .map_err(|_| LibraryError::Incomplete)?,
+                altitude_m,
             });
         }
         Ok(Some(ImportedActivity {
@@ -426,6 +446,8 @@ impl ActivityLibrary {
             },
             data: ActivityData {
                 sport,
+                fit_sport,
+                fit_sub_sport,
                 start_unix_ms: start,
                 end_unix_ms: end,
                 total_distance_m: distance,
@@ -450,17 +472,63 @@ impl ActivityLibrary {
         let Some(object_name) = object_name else {
             return Ok(None);
         };
-        if !valid_object_name(&object_name) {
-            return Err(LibraryError::Incomplete);
+        read_original(&self.objects, &self.object_key, identity, &object_name).map(Some)
+    }
+
+    /// Upgrade a version-1 library in one transaction. Add the new columns, then re-read each
+    /// immutable original to fill its FIT sport codes, canonical sport, and altitude. A failed
+    /// or interrupted upgrade rolls back, so the next open starts again from version 1.
+    fn upgrade_from_version_1(&mut self) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE activities ADD COLUMN fit_sport INTEGER;
+             ALTER TABLE activities ADD COLUMN fit_sub_sport INTEGER;
+             ALTER TABLE samples ADD COLUMN altitude_m REAL;",
+        )?;
+        let stored: Vec<(Vec<u8>, String)> = transaction
+            .prepare("SELECT source_sha256, object_name FROM activities")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (hash, object_name) in stored {
+            let identity = source_identity(hash)?;
+            let original = read_original(&self.objects, &self.object_key, &identity, &object_name)?;
+            let imported = import_fit_activity(&original)?;
+            let sample_count: i64 = transaction.query_row(
+                "SELECT count(*) FROM samples WHERE source_sha256 = ?1",
+                [identity.sha256.as_slice()],
+                |row| row.get(0),
+            )?;
+            if imported.source.identity != identity
+                || usize::try_from(sample_count).ok() != Some(imported.data.samples.len())
+            {
+                return Err(LibraryError::Incomplete);
+            }
+            transaction.execute(
+                "UPDATE activities SET sport = ?2, fit_sport = ?3, fit_sub_sport = ?4 \
+                 WHERE source_sha256 = ?1",
+                params![
+                    identity.sha256.as_slice(),
+                    sport_code(imported.data.sport),
+                    imported.data.fit_sport,
+                    imported.data.fit_sub_sport,
+                ],
+            )?;
+            let mut update = transaction.prepare(
+                "UPDATE samples SET altitude_m = ?3 WHERE source_sha256 = ?1 AND sample_index = ?2",
+            )?;
+            for (index, sample) in imported.data.samples.iter().enumerate() {
+                if let Some(altitude_m) = sample.altitude_m {
+                    update.execute(params![
+                        identity.sha256.as_slice(),
+                        index as i64,
+                        altitude_m
+                    ])?;
+                }
+            }
         }
-        let mut encrypted = Vec::new();
-        File::open(self.objects.join(object_name))?
-            .take((MAX_FIT_BYTES + OBJECT_OVERHEAD + 1) as u64)
-            .read_to_end(&mut encrypted)?;
-        if encrypted.len() > MAX_FIT_BYTES + OBJECT_OVERHEAD {
-            return Err(LibraryError::CorruptOriginal);
-        }
-        decrypt_original(&self.object_key, identity, &encrypted).map(Some)
+        transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        transaction.commit()?;
+        Ok(())
     }
 
     fn recover_orphans(&self) -> Result<(), LibraryError> {
@@ -521,7 +589,9 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
             sport INTEGER NOT NULL,
             start_unix_ms INTEGER NOT NULL,
             end_unix_ms INTEGER NOT NULL,
-            total_distance_m REAL
+            total_distance_m REAL,
+            fit_sport INTEGER,
+            fit_sub_sport INTEGER
         );
         CREATE TABLE samples (
             source_sha256 BLOB NOT NULL REFERENCES activities(source_sha256),
@@ -530,9 +600,10 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
             distance_m REAL,
             speed_m_s REAL,
             heart_rate_bpm INTEGER,
+            altitude_m REAL,
             PRIMARY KEY(source_sha256, sample_index)
         );
-        PRAGMA user_version = 1;",
+        PRAGMA user_version = 2;",
     )?;
     transaction.commit()?;
     Ok(())
@@ -544,26 +615,28 @@ fn save_activity(
     object_name: &str,
     report: &mut dyn FnMut(LibraryProgress),
 ) -> Result<(), LibraryError> {
-    let sport = match activity.data.sport {
-        Sport::Unknown => 0,
-        Sport::Running => 1,
-        Sport::Other => 2,
-    };
     transaction.execute(
-        "INSERT INTO activities VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO activities (source_sha256, object_name, manufacturer_id, product_id, \
+         created_at_unix_ms, sport, start_unix_ms, end_unix_ms, total_distance_m, fit_sport, \
+         fit_sub_sport) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             activity.source.identity.sha256.as_slice(),
             object_name,
             activity.source.provenance.manufacturer_id,
             activity.source.provenance.product_id,
             activity.source.provenance.created_at_unix_ms,
-            sport,
+            sport_code(activity.data.sport),
             activity.data.start_unix_ms,
             activity.data.end_unix_ms,
             activity.data.total_distance_m,
+            activity.data.fit_sport,
+            activity.data.fit_sub_sport,
         ],
     )?;
-    let mut insert = transaction.prepare("INSERT INTO samples VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+    let mut insert = transaction.prepare(
+        "INSERT INTO samples (source_sha256, sample_index, timestamp_unix_ms, distance_m, \
+         speed_m_s, heart_rate_bpm, altitude_m) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
     let started = Instant::now();
     let total = activity.data.samples.len();
     // Bound event volume even at the importer limit. Never emit one IPC event per row.
@@ -576,6 +649,7 @@ fn save_activity(
             sample.distance_m,
             sample.speed_m_s,
             sample.heart_rate_bpm,
+            sample.altitude_m,
         ])?;
         let completed = index + 1;
         if completed % stride == 0 || completed == total {
@@ -587,6 +661,56 @@ fn save_activity(
         }
     }
     Ok(())
+}
+
+/// Stored sport codes. Version 1 used 0, 1, and 2 with the same meanings.
+fn sport_code(sport: Sport) -> i64 {
+    match sport {
+        Sport::Unknown => 0,
+        Sport::Running => 1,
+        Sport::Other => 2,
+        Sport::Cycling => 3,
+        Sport::Swimming => 4,
+        Sport::Walking => 5,
+        Sport::Hiking => 6,
+        Sport::Rowing => 7,
+        Sport::CrossCountrySkiing => 8,
+    }
+}
+
+fn sport_from_code(code: i64) -> Option<Sport> {
+    Some(match code {
+        0 => Sport::Unknown,
+        1 => Sport::Running,
+        2 => Sport::Other,
+        3 => Sport::Cycling,
+        4 => Sport::Swimming,
+        5 => Sport::Walking,
+        6 => Sport::Hiking,
+        7 => Sport::Rowing,
+        8 => Sport::CrossCountrySkiing,
+        _ => return None,
+    })
+}
+
+/// Read and decrypt one immutable original, bounded in size and checked against its identity.
+fn read_original(
+    objects: &Path,
+    key: &[u8; 32],
+    identity: &SourceIdentity,
+    object_name: &str,
+) -> Result<Vec<u8>, LibraryError> {
+    if !valid_object_name(object_name) {
+        return Err(LibraryError::Incomplete);
+    }
+    let mut encrypted = Vec::new();
+    File::open(objects.join(object_name))?
+        .take((MAX_FIT_BYTES + OBJECT_OVERHEAD + 1) as u64)
+        .read_to_end(&mut encrypted)?;
+    if encrypted.len() > MAX_FIT_BYTES + OBJECT_OVERHEAD {
+        return Err(LibraryError::CorruptOriginal);
+    }
+    decrypt_original(key, identity, &encrypted)
 }
 
 fn random_object_name() -> Result<String, LibraryError> {

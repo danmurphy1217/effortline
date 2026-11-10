@@ -102,6 +102,18 @@ function activitySportLabel(sport: BatchActivitySummary["sport"]): string {
   switch (sport) {
     case "running":
       return "Running";
+    case "cycling":
+      return "Cycling";
+    case "swimming":
+      return "Swimming";
+    case "walking":
+      return "Walking";
+    case "hiking":
+      return "Hiking";
+    case "rowing":
+      return "Rowing";
+    case "cross_country_skiing":
+      return "Cross-country skiing";
     case "other":
       return "Other activity";
     case "unknown":
@@ -1048,13 +1060,7 @@ function App() {
             <dl className="summary">
               <div>
                 <dt>Sport</dt>
-                <dd>
-                  {response.preview.sport === "running"
-                    ? "Running"
-                    : response.preview.sport === "other"
-                      ? "Other"
-                      : "Unknown"}
-                </dd>
+                <dd>{activitySportLabel(response.preview.sport)}</dd>
               </div>
               <div>
                 <dt>Elapsed time</dt>

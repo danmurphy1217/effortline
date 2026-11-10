@@ -277,6 +277,7 @@ mod tests {
                 distance_m: None,
                 speed_m_s: None,
                 heart_rate_bpm: (with_heart_rate && sample < 12).then_some(140 + index),
+                altitude_m: None,
             })
             .collect();
         ImportedActivity {
@@ -288,6 +289,8 @@ mod tests {
             },
             data: ActivityData {
                 sport: Sport::Running,
+                fit_sport: Some(1),
+                fit_sub_sport: None,
                 start_unix_ms: start,
                 end_unix_ms: start + duration_ms,
                 total_distance_m: Some(distance_m),

@@ -288,3 +288,73 @@ fn rejects_synthetic_malformed_developer_size_without_panicking() {
         Err(ImportError::Corrupt)
     );
 }
+
+#[test]
+fn fit_sports_map_to_canonical_sports() {
+    use effortline_core::fit_import::canonical_sport;
+    let cases = [
+        ((None, None), Sport::Unknown),
+        ((Some(1), Some(3)), Sport::Running),
+        ((Some(2), None), Sport::Cycling),
+        ((Some(5), Some(18)), Sport::Swimming),
+        ((Some(11), None), Sport::Walking),
+        ((Some(17), None), Sport::Hiking),
+        ((Some(15), None), Sport::Rowing),
+        ((Some(12), None), Sport::CrossCountrySkiing),
+        ((Some(4), Some(1)), Sport::Running),
+        ((Some(4), Some(6)), Sport::Cycling),
+        ((Some(4), Some(14)), Sport::Rowing),
+        ((Some(4), Some(27)), Sport::Walking),
+        ((Some(4), None), Sport::Other),
+        ((Some(0), None), Sport::Other),
+        ((Some(21), None), Sport::Other),
+    ];
+    for ((fit_sport, fit_sub_sport), sport) in cases {
+        assert_eq!(
+            canonical_sport(fit_sport, fit_sub_sport),
+            sport,
+            "{fit_sport:?} {fit_sub_sport:?}"
+        );
+    }
+}
+
+#[test]
+fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
+    let activity = |fit_sport, fit_sub_sport, climb_m| {
+        import_fit_activity(&support::synthetic_activity(&support::SyntheticActivity {
+            fit_sport,
+            fit_sub_sport,
+            start_time: support::FIT_TIME,
+            duration_seconds: 600,
+            distance_centimeters: 300_000,
+            sample_count: 5,
+            product_id: 42,
+            heart_rate_bpm: None,
+            climb_m,
+        }))
+        .unwrap()
+    };
+    let ride = activity(4, Some(6), Some(40));
+    assert_eq!(ride.data.sport, Sport::Cycling);
+    assert_eq!(
+        (ride.data.fit_sport, ride.data.fit_sub_sport),
+        (Some(4), Some(6))
+    );
+    let altitudes: Vec<f64> = ride
+        .data
+        .samples
+        .iter()
+        .map(|sample| sample.altitude_m.unwrap())
+        .collect();
+    assert_eq!(altitudes.first(), Some(&100.0));
+    assert_eq!(altitudes.iter().cloned().fold(f64::MIN, f64::max), 140.0);
+
+    let unknown = activity(200, None, None);
+    assert_eq!(unknown.data.sport, Sport::Other);
+    assert_eq!(unknown.data.fit_sub_sport, None);
+    assert!(unknown
+        .data
+        .samples
+        .iter()
+        .all(|sample| sample.altitude_m.is_none()));
+}
