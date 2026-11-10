@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const FIND_ACTIVITIES: &str = "find_activities";
 pub(super) const READ_ACTIVITY: &str = "read_activity";
-pub(super) const COMPUTE: &str = "compute";
+pub(super) const COMPUTE_MEASURE: &str = "compute_measure";
 const FIND_DESCRIPTION: &str = include_str!("../prompts/chat-tool-find-activities.md");
 const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-activity.md");
-const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute.md");
+const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute-measure.md");
 const DEFAULT_FIND_LIMIT: usize = 20;
 const DEFAULT_READ_SAMPLES: usize = 50;
 const DAY_MS: i64 = 86_400_000;
@@ -79,7 +79,7 @@ fn sport_name(sport: Sport) -> &'static str {
     }
 }
 
-/// The filter fields shared by `find_activities` and `compute`. Dates are inclusive. Each
+/// The filter fields shared by `find_activities` and `compute_measure`. Dates are inclusive. Each
 /// argument type lists them itself, because serde does not reject unknown fields through
 /// `flatten`.
 struct FilterArgs<'a> {
@@ -110,7 +110,7 @@ struct FindArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
-    activity: String,
+    activity_id: String,
     max_samples: Option<usize>,
 }
 
@@ -165,9 +165,6 @@ struct ComputeArgs {
     max_km: Option<f64>,
     min_minutes: Option<f64>,
     max_minutes: Option<f64>,
-    /// An optional second period with the same other filters, to compare against.
-    compare_from: Option<String>,
-    compare_to: Option<String>,
     /// Compare with the period of the same length just before the selection.
     compare_with_previous: Option<bool>,
 }
@@ -188,6 +185,9 @@ struct ActivityResult {
 struct FindResult {
     matching: usize,
     activities: Vec<ActivityResult>,
+    /// Set when more activities match than are listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -222,8 +222,8 @@ struct PeriodResult {
     /// For a longest measure, the activity that set it.
     #[serde(skip_serializing_if = "Option::is_none")]
     longest: Option<LongestResult>,
-    activities: usize,
-    missing: usize,
+    activities_used: usize,
+    activities_without_data: usize,
 }
 
 #[derive(Serialize)]
@@ -250,7 +250,7 @@ pub(super) struct ToolCallOutcome {
     pub(super) ok: bool,
     pub(super) text: String,
     pub(super) citations: Vec<String>,
-    /// True for `compute` and `read_activity`, whose citations back a measured claim.
+    /// True for `compute_measure` and `read_activity`, whose citations back a measured claim.
     pub(super) measured: bool,
 }
 
@@ -320,7 +320,7 @@ impl<'a> LibraryTools<'a> {
         let result = match name {
             FIND_ACTIVITIES => parse(arguments).and_then(|args| self.find(args)),
             READ_ACTIVITY => parse(arguments).and_then(|args| self.read(args)),
-            COMPUTE => parse(arguments).and_then(|args| self.compute(args)),
+            COMPUTE_MEASURE => parse(arguments).and_then(|args| self.compute(args)),
             _ => Err(format!("There is no tool named {name}.")),
         };
         result.unwrap_or_else(ToolCallOutcome::error)
@@ -363,11 +363,21 @@ impl<'a> LibraryTools<'a> {
             .iter()
             .map(|row| row.source_id.clone())
             .collect();
-        let activities = found.activities.iter().map(|row| self.row(row)).collect();
+        let activities: Vec<ActivityResult> =
+            found.activities.iter().map(|row| self.row(row)).collect();
+        let note = (found.matching > activities.len()).then(|| {
+            format!(
+                "Showing the newest {} of {}. Narrow the filters, or raise limit up to 50. \
+                 compute_measure covers every match.",
+                activities.len(),
+                found.matching
+            )
+        });
         outcome(
             &FindResult {
                 matching: found.matching,
                 activities,
+                note,
             },
             citations,
             false,
@@ -376,11 +386,11 @@ impl<'a> LibraryTools<'a> {
 
     fn read(&mut self, args: ReadArgs) -> Result<ToolCallOutcome, String> {
         let source_id = self
-            .source_id(&args.activity)
+            .source_id(&args.activity_id)
             .ok_or_else(|| {
                 format!(
-                    "Unknown activity {}. Use an id from find_activities.",
-                    args.activity
+                    "Unknown activity_id {}. Use an id such as A1 from find_activities.",
+                    args.activity_id
                 )
             })?
             .to_owned();
@@ -414,35 +424,21 @@ impl<'a> LibraryTools<'a> {
     }
 
     fn compute(&mut self, args: ComputeArgs) -> Result<ToolCallOutcome, String> {
-        let period_filter = |last_days: Option<u32>, from: Option<&str>, to: Option<&str>| {
-            filter(
-                self.today_start_ms,
-                &FilterArgs {
-                    sport: args.sport,
-                    last_days,
-                    min_km: args.min_km,
-                    max_km: args.max_km,
-                    min_minutes: args.min_minutes,
-                    max_minutes: args.max_minutes,
-                    from,
-                    to,
-                },
-            )
-        };
-        let selection = period_filter(args.last_days, args.from.as_deref(), args.to.as_deref())?;
+        let selection = filter(
+            self.today_start_ms,
+            &FilterArgs {
+                sport: args.sport,
+                last_days: args.last_days,
+                min_km: args.min_km,
+                max_km: args.max_km,
+                min_minutes: args.min_minutes,
+                max_minutes: args.max_minutes,
+                from: args.from.as_deref(),
+                to: args.to.as_deref(),
+            },
+        )?;
         let comparison = if args.compare_with_previous == Some(true) {
-            if args.compare_from.is_some() || args.compare_to.is_some() {
-                return Err(
-                    "Use compare_with_previous or compare_from and compare_to, not both.".into(),
-                );
-            }
             Some(previous_period(&selection)?)
-        } else if args.compare_from.is_some() || args.compare_to.is_some() {
-            Some(period_filter(
-                None,
-                args.compare_from.as_deref(),
-                args.compare_to.as_deref(),
-            )?)
         } else {
             None
         };
@@ -525,17 +521,20 @@ fn filter(today_start_ms: Option<i64>, args: &FilterArgs<'_>) -> Result<Activity
             .transpose()
     };
     let (from_unix_ms, to_unix_ms) = match args.last_days {
-        Some(_) if args.from.is_some() || args.to.is_some() => {
-            return Err("Use last_days or from and to, not both. For an earlier period, give its from and to dates, or set compare_with_previous to also get the period just before.".into())
+        Some(_) if args.from.is_some() => {
+            return Err("Use from or last_days, not both. last_days counts back from to, or from today. For an earlier period, give its from and to dates, or last_days with to as its last day.".into())
         }
         Some(days) if !(1..=3650).contains(&days) => {
             return Err("last_days must be from 1 to 3650.".into())
         }
         Some(days) => {
-            let today = today_start_ms.ok_or("Today's date is unavailable; use from and to.")?;
+            let end = match args.to {
+                Some(text) => day(text)?,
+                None => today_start_ms.ok_or("Today's date is unavailable; use from and to.")?,
+            };
             (
-                Some(today - (i64::from(days) - 1) * DAY_MS),
-                Some(today + DAY_MS),
+                Some(end - (i64::from(days) - 1) * DAY_MS),
+                Some(end + DAY_MS),
             )
         }
         None => (
@@ -602,8 +601,8 @@ impl LibraryTools<'_> {
                 minutes: round(row.duration_seconds as f64 / 60.0, 1),
                 km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             }),
-            activities: value.used,
-            missing: value.missing,
+            activities_used: value.used,
+            activities_without_data: value.missing,
         }
     }
 }
@@ -612,14 +611,14 @@ impl LibraryTools<'_> {
 /// Parameters stay flat: small models handle nested objects poorly.
 pub(super) fn tools_json() -> String {
     let filter = serde_json::json!({
-        "sport": {"type": "string", "enum": SportArg::NAMES},
-        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today. Use instead of from and to."},
-        "from": {"type": "string", "description": "First day, YYYY-MM-DD."},
-        "to": {"type": "string", "description": "Last day, YYYY-MM-DD."},
-        "min_km": {"type": "number"},
-        "max_km": {"type": "number"},
-        "min_minutes": {"type": "number"},
-        "max_minutes": {"type": "number"},
+        "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Only this sport. Omit it for every sport."},
+        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today, such as 28 for the last four weeks. With to, the N days that end on to instead. Do not combine it with from."},
+        "from": {"type": "string", "description": "The first day to include, YYYY-MM-DD."},
+        "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD."},
+        "min_km": {"type": "number", "minimum": 0, "description": "Only activities of at least this distance, in km."},
+        "max_km": {"type": "number", "minimum": 0, "description": "Only activities of at most this distance, in km."},
+        "min_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at least this many minutes."},
+        "max_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at most this many minutes."},
     });
     let with = |extra: serde_json::Value| {
         let mut properties = filter.clone();
@@ -647,26 +646,26 @@ pub(super) fn tools_json() -> String {
         tool(
             FIND_ACTIVITIES,
             FIND_DESCRIPTION,
-            with(serde_json::json!({"limit": {"type": "integer", "minimum": 1, "maximum": 50}})),
+            with(serde_json::json!({
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 20."},
+            })),
             &[],
         ),
         tool(
             READ_ACTIVITY,
             READ_DESCRIPTION,
             serde_json::json!({
-                "activity": {"type": "string", "description": "An id such as A1 from find_activities."},
-                "max_samples": {"type": "integer", "minimum": 2, "maximum": 200},
+                "activity_id": {"type": "string", "description": "An activity id such as A1, from find_activities or compute_measure."},
+                "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 50."},
             }),
-            &["activity"],
+            &["activity_id"],
         ),
         tool(
-            COMPUTE,
+            COMPUTE_MEASURE,
             COMPUTE_DESCRIPTION,
             with(serde_json::json!({
-                "measure": {"type": "string", "enum": MeasureArg::NAMES},
-                "compare_from": {"type": "string", "description": "First day of a second period to compare, YYYY-MM-DD."},
-                "compare_to": {"type": "string", "description": "Last day of the second period, YYYY-MM-DD."},
-                "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, to see a change."},
+                "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
+                "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
             })),
             &["measure"],
         ),
@@ -781,6 +780,16 @@ mod tests {
         assert_eq!(previous.to_unix_ms, window.from_unix_ms);
         assert!(previous_period(&ActivityFilter::default()).is_err());
         assert!(filter(None, &args).is_err(), "no silent date fallback");
+        let before = FilterArgs {
+            to: Some("2026-02-01"),
+            ..args
+        };
+        let earlier = filter(today, &before).unwrap();
+        assert_eq!(
+            (earlier.from_unix_ms, earlier.to_unix_ms),
+            (previous.from_unix_ms, previous.to_unix_ms),
+            "last_days counts back from to"
+        );
         let both = FilterArgs {
             from: Some("2026-01-01"),
             ..args
@@ -795,19 +804,35 @@ mod tests {
         assert!(parse::<FindArgs>(r#"{"surprise":true}"#).is_err());
         assert!(
             parse::<ReadArgs>(r#"{"max_samples":5}"#).is_err(),
-            "activity is required"
+            "activity_id is required"
         );
+        assert!(parse::<ReadArgs>(r#"{"activity_id":"A1"}"#).is_ok());
         assert!(
             parse::<ComputeArgs>(r#"{"measure":"total_distance","from":"2026-02-01"}"#).is_ok()
         );
         assert!(parse::<ComputeArgs>(r#"{"measure":"vo2max"}"#).is_err());
+        assert!(
+            parse::<ComputeArgs>(r#"{"measure":"count","compare_from":"2026-01-01"}"#).is_err(),
+            "one way to compare periods"
+        );
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
+        let tools = tools.as_array().unwrap();
         let names: Vec<&str> = tools
-            .as_array()
-            .unwrap()
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, [FIND_ACTIVITIES, READ_ACTIVITY, COMPUTE]);
+        assert_eq!(names, [FIND_ACTIVITIES, READ_ACTIVITY, COMPUTE_MEASURE]);
+        for tool in tools {
+            let parameters = &tool["function"]["parameters"]["properties"];
+            for (name, schema) in parameters.as_object().unwrap() {
+                assert!(
+                    schema["description"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty()),
+                    "{} parameter {name} needs a description",
+                    tool["function"]["name"]
+                );
+            }
+        }
     }
 }

@@ -16,7 +16,7 @@ Effortline has no tester release yet. On `main`, the desktop app can:
 Known limits:
 
 - Measured answers are reachable only through chat, and chat needs the local model.
-- In the latest synthetic chat-only check, the model passed code checks in 27 of 38 scenarios and often picks the wrong window for phrases such as "last month". The judge has not graded it. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
+- In the latest synthetic chat-only check, the model passed code checks in 29 of 38 scenarios and often picks the wrong window for phrases such as "last month". The judge has not graded it. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
 - FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
 - The current chat does not coach: its prompts and checks block training prescriptions. Coaching arrives in M1.

@@ -59,7 +59,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | Only running is analyzed until the M1-6 toolset. No cadence or power yet |
 | Rust measures with citations | Built (M1-6) | `crates/effortline-core/src/toolset.rs` and its tests: find, read, and compute for every sport, with `ANALYSIS_VERSION` | No device, cadence, or power measures. The old running comparison command is still registered but unused by the UI |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` and `chat_tools.rs` in `apps/desktop/src-tauri/src/`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | Three read tools (M1-8). Chat-only code checks pass in 27 of 38 scenarios, with semantic checks unscored. Wrong windows for phrases such as "last month". Chat needs the local model |
+| Free-form chat grounded in the athlete's data | Partial | `training_chat` and `chat_tools.rs` in `apps/desktop/src-tauri/src/`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | Three read tools (M1-8). Chat-only code checks pass in 29 of 38 scenarios, with semantic checks unscored. Wrong windows for phrases such as "last month". Chat needs the local model |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
 | Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
 | Library browsing | Planned | None | Not built |
@@ -135,7 +135,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-8 Ship reliable tool use in chat
 
-- **Status:** partly built. The chat runs native tool calling with the M1-6 read toolset (2026-11-10, in review). Chat-only code checks: 27 of 38 with Qwen3-1.7B, 31 of 38 with Qwen3-4B ([D11](../decisions/README.md#d11-agent-harness)). The repeated-run thresholds and a scored run remain.
+- **Status:** partly built. The chat runs native tool calling with the M1-6 read toolset (2026-11-10, in review). Chat-only code checks: 29 of 38 with Qwen3-1.7B, 31 of 38 with Qwen3-4B ([D11](../decisions/README.md#d11-agent-harness)). The repeated-run thresholds and a scored run remain.
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
 - **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.

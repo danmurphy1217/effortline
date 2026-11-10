@@ -1191,10 +1191,13 @@ mod tests {
             &library,
             "How was my last run?",
             vec![
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call_with(
+                    crate::chat_tools::FIND_ACTIVITIES,
+                    r#"{"limit":2}"#,
+                )),
                 Ok(tool_call_with(
                     crate::chat_tools::READ_ACTIVITY,
-                    r#"{"activity":"A1"}"#,
+                    r#"{"activity_id":"A1"}"#,
                 )),
                 Ok(text_reply("It was a steady 1 km.")),
             ],
@@ -1226,6 +1229,10 @@ mod tests {
             panic!("the model should see the list");
         };
         assert!(listed.contains("\"id\":\"A1\""));
+        assert!(
+            listed.contains("Showing the newest 2 of 6."),
+            "a cut list says how to see more"
+        );
         assert!(
             !source_ids.iter().any(|id| listed.contains(id.as_str())),
             "the model sees aliases, not source hashes"
