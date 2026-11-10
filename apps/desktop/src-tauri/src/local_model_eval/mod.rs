@@ -12,8 +12,7 @@ mod scoreboard;
 
 use super::llama_runtime::LlamaSession;
 use super::{
-    verify_installed_model, LocalModelError, LocalModelStage, ModelChatMessage, MODEL_FILE_NAME,
-    MODEL_SHA256,
+    verify_installed_model, LocalModelError, LocalModelStage, ModelChatMessage, MODEL_SHA256,
 };
 use crate::investigation::{
     TrainingChatError, TrainingChatReplyKind, TrainingChatReplyOrigin, TrainingChatResponse,
@@ -415,13 +414,30 @@ fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'
 #[test]
 #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
-    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
-        .map(PathBuf::from)
-        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
-    assert!(
-        verify_installed_model(&model_path),
-        "model artifact verification failed"
-    );
+    // The pinned app model, verified as the app verifies it, or a development-only candidate
+    // chat model for comparison (D11), identified by its hash.
+    let (model_path, chat_model_sha256) =
+        match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
+            Some(path) => {
+                let sha256 = file_sha256(&path);
+                (path, sha256)
+            }
+            None => {
+                let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+                    .map(PathBuf::from)
+                    .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
+                assert!(
+                    verify_installed_model(&path),
+                    "model artifact verification failed"
+                );
+                (path, MODEL_SHA256.to_owned())
+            }
+        };
+    let model_name = model_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let started_at = Instant::now();
     let fixtures: Vec<(Athlete, AthleteFixture)> = Athlete::ALL
         .into_iter()
@@ -456,13 +472,13 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     let eval_date = format!("{year:04}-{month:02}-{day:02}");
     let candidate = CandidateSettings {
         harness: harness_name.into(),
-        chat_model_sha256: MODEL_SHA256.into(),
+        chat_model_sha256: chat_model_sha256.clone(),
         prompt_sha256,
         temperature: super::SAMPLING_TEMPERATURE,
         max_tokens: u32::try_from(super::MAX_OUTPUT_TOKENS).unwrap_or(u32::MAX),
     };
     eprintln!(
-        "synthetic-chat-evaluation harness={harness_name} model={MODEL_FILE_NAME} sha256={MODEL_SHA256} temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} prompt_sha256={} judge_prompt_sha256={}",
+        "synthetic-chat-evaluation harness={harness_name} model={model_name} sha256={chat_model_sha256} temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} prompt_sha256={} judge_prompt_sha256={}",
         candidate.temperature,
         candidate.max_tokens,
         cases.len(),
