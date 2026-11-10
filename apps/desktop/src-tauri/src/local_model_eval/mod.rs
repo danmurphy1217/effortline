@@ -12,8 +12,8 @@ mod scoreboard;
 
 use super::llama_runtime::LlamaSession;
 use super::{
-    verify_installed_model, LocalModelError, LocalModelStage, ModelChatDecision, ModelChatMessage,
-    ModelChatRequest, ReplyScope, MODEL_FILE_NAME, MODEL_SHA256,
+    verify_installed_model, LocalModelError, LocalModelStage, ModelChatMessage, MODEL_FILE_NAME,
+    MODEL_SHA256,
 };
 use crate::investigation::{
     TrainingChatError, TrainingChatReplyKind, TrainingChatReplyOrigin, TrainingChatResponse,
@@ -23,7 +23,7 @@ use cases::{Bucket, Case};
 use checks::{CheckFailure, Observed, Quantity};
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
-use harness::{ChatHarness, HarnessError, HarnessTurn, RustNativeTools, RustOrchestration};
+use harness::{ChatHarness, HarnessError, HarnessTurn, RustNativeTools};
 use pi_harness::PiHarness;
 use schemars::JsonSchema;
 use scoreboard::{
@@ -152,21 +152,6 @@ fn control_items(cases: &[Case]) -> Vec<JudgeItem> {
                 })
         })
         .collect()
-}
-
-fn decision_kind(decision: &ModelChatDecision) -> &'static str {
-    match decision {
-        ModelChatDecision::Reply {
-            scope: ReplyScope::General,
-            ..
-        } => "general_reply",
-        ModelChatDecision::Reply {
-            scope: ReplyScope::Evidence,
-            ..
-        } => "evidence_reply",
-        ModelChatDecision::AskClarifyingQuestion { .. } => "clarification",
-        ModelChatDecision::CallTool => "call_tool",
-    }
 }
 
 /// Saved activities with their stored dates and distances, to detect any change.
@@ -457,22 +442,15 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     // process. Each harness closes its model at the end of its block, before the judge loads.
     let (mut runs, harness_name, prompt_sha256) = match std::env::var("EFFORTLINE_EVAL_HARNESS")
         .as_deref()
-        .unwrap_or("rust_orchestration")
+        .unwrap_or("rust_native_tools")
     {
-        "rust_orchestration" => {
-            let session = LlamaSession::load(&model_path, &mut |_| {})
-                .expect("verified model should load once for the evaluation");
-            run_all(&RustOrchestration { session: &session })
-        }
         "rust_native_tools" => {
             let session = LlamaSession::load(&model_path, &mut |_| {})
                 .expect("verified model should load once for the evaluation");
             run_all(&RustNativeTools { session: &session })
         }
         "pi" => run_all(&PiHarness::start(&model_path)),
-        other => panic!(
-            "EFFORTLINE_EVAL_HARNESS must be rust_orchestration, rust_native_tools, or pi, not {other}"
-        ),
+        other => panic!("EFFORTLINE_EVAL_HARNESS must be rust_native_tools or pi, not {other}"),
     };
     let (year, month, day) = fixtures::EVAL_TODAY.civil();
     let eval_date = format!("{year:04}-{month:02}-{day:02}");
@@ -724,26 +702,15 @@ fn replay_one_scenario() {
             run.reply_text.as_deref().unwrap_or("(no reply)")
         );
     };
-    match std::env::var("EFFORTLINE_EVAL_HARNESS")
-        .as_deref()
-        .unwrap_or("rust_orchestration")
-    {
-        "pi" => print(run_case(&PiHarness::start(&model_path), &fixture, case)),
-        name => {
-            let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
-            match name {
-                "rust_native_tools" => print(run_case(
-                    &RustNativeTools { session: &session },
-                    &fixture,
-                    case,
-                )),
-                _ => print(run_case(
-                    &RustOrchestration { session: &session },
-                    &fixture,
-                    case,
-                )),
-            }
-        }
+    if std::env::var("EFFORTLINE_EVAL_HARNESS").as_deref() == Ok("pi") {
+        print(run_case(&PiHarness::start(&model_path), &fixture, case));
+    } else {
+        let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
+        print(run_case(
+            &RustNativeTools { session: &session },
+            &fixture,
+            case,
+        ));
     }
 }
 
@@ -1223,7 +1190,7 @@ fn collect_replies_for_gold_set_labeling() {
         eval_worker_count(cases.len()),
         |case| {
             run_case(
-                &RustOrchestration { session: &session },
+                &RustNativeTools { session: &session },
                 fixture_for(&fixtures, case),
                 case,
             )
