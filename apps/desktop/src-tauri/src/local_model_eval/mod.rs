@@ -808,7 +808,7 @@ struct CalibratedJudge {
 /// Qwen3-14B Q4_K_M, calibrated on gold set 4 and approved by the founder on 2026-11-09 (D10).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6",
-    fingerprint: "86838295dcc4642924a6808295a4549ca548fd3a676a2b39f9d529eb191a95fc",
+    fingerprint: "cd788b53e7f8a07da741d31d3bef789afd698028702e6679fcd498b818a715d6",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
