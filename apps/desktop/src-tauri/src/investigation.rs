@@ -1,3 +1,4 @@
+use crate::chat_tools::ToolCallOutcome;
 use crate::diagnostics::{Diagnostics, Event};
 use crate::library_save::{LibraryState, SaveError};
 use crate::library_secret::KeychainSecret;
@@ -123,7 +124,6 @@ pub(super) enum TrainingChatError {
     ModelNotInstalled,
     ModelUnavailable,
     UnsafeModelResponse,
-    Library(SaveError),
 }
 
 #[derive(Default)]
@@ -137,9 +137,9 @@ pub(super) struct TrainingChatSession {
 impl TrainingChatSession {
     /// The model's view of the next turn: the system prompt, the saved history, and the new
     /// message.
-    pub(super) fn native_messages(&self, user_text: &str) -> Vec<NativeChatMessage> {
+    pub(super) fn native_messages(&self, user_text: &str, today: &str) -> Vec<NativeChatMessage> {
         std::iter::once(NativeChatMessage::System {
-            content: CHAT_SYSTEM_PROMPT.into(),
+            content: chat_system_prompt(today),
         })
         .chain(
             self.messages_for_pending_turn(user_text)
@@ -179,13 +179,6 @@ impl TrainingChatSession {
             text: assistant_text,
         });
     }
-}
-
-#[derive(Clone)]
-pub(super) struct ChatEvidence {
-    pub(super) response: InvestigationResponse,
-    pub(super) model_input: ModelInput,
-    pub(super) source_ids: Vec<String>,
 }
 
 impl TrainingChatState {
@@ -410,81 +403,9 @@ fn alias_runs<const N: usize>(
     evidence.try_into().ok()
 }
 
-pub(super) fn make_chat_evidence(
-    value: RunningInvestigation,
-) -> Result<ChatEvidence, TrainingChatError> {
-    let response = response(value);
-    let model_input = match &response {
-        InvestigationResponse::Compared {
-            previous_runs,
-            recent_runs,
-            pace,
-            heart_rate,
-            device_history,
-            ..
-        } => {
-            let previous_model_runs =
-                alias_runs::<{ effortline_core::investigation::RUNS_PER_PERIOD }>(previous_runs, 0)
-                    .ok_or(TrainingChatError::UnsafeModelResponse)?;
-            let recent_model_runs =
-                alias_runs::<{ effortline_core::investigation::RUNS_PER_PERIOD }>(
-                    recent_runs,
-                    effortline_core::investigation::RUNS_PER_PERIOD,
-                )
-                .ok_or(TrainingChatError::UnsafeModelResponse)?;
-            ModelInput::Compared(Box::new(ModelComparedInput {
-                previous_runs: previous_model_runs,
-                recent_runs: recent_model_runs,
-                pace: pace.clone(),
-                heart_rate: heart_rate.clone(),
-                device_history: *device_history,
-            }))
-        }
-        InvestigationResponse::InsufficientData {
-            eligible_runs,
-            required_runs,
-            reason,
-            ..
-        } => ModelInput::InsufficientData {
-            eligible_runs: *eligible_runs,
-            required_runs: *required_runs,
-            reason: match reason {
-                InsufficientDataReason::TooFewRuns => InsufficientDataReason::TooFewRuns,
-                InsufficientDataReason::AmbiguousPeriodBoundary => {
-                    InsufficientDataReason::AmbiguousPeriodBoundary
-                }
-            },
-        },
-        InvestigationResponse::Error { code, .. } => {
-            return Err(TrainingChatError::Library(*code));
-        }
-    };
-    let source_ids = match &response {
-        InvestigationResponse::Compared {
-            previous_runs,
-            recent_runs,
-            ..
-        } => previous_runs
-            .iter()
-            .chain(recent_runs.iter())
-            .map(|run| run.source_id.clone())
-            .collect(),
-        InvestigationResponse::InsufficientData { .. } => Vec::new(),
-        InvestigationResponse::Error { .. } => Vec::new(),
-    };
-    Ok(ChatEvidence {
-        response,
-        model_input,
-        source_ids,
-    })
-}
-
-/// A free-text model reply as the user sees it: with the evidence panel and every compared
-/// activity cited when the tool ran (D11). An empty reply is shown as an error.
-pub(super) fn free_text_chat_response(
-    text: &str,
-    evidence: Option<&ChatEvidence>,
-) -> TrainingChatResponse {
+/// A free-text model reply as the user sees it, citing the activities its tools used (D11).
+/// An empty reply is shown as an error.
+pub(super) fn free_text_chat_response(text: &str, citations: Vec<String>) -> TrainingChatResponse {
     let text = text.trim();
     if text.is_empty() {
         return TrainingChatResponse::Error {
@@ -496,17 +417,15 @@ pub(super) fn free_text_chat_response(
         version: VERSION,
         reply: TrainingChatReply {
             text: text.to_owned(),
-            kind: if evidence.is_some() {
-                TrainingChatReplyKind::Evidence
-            } else {
+            kind: if citations.is_empty() {
                 TrainingChatReplyKind::General
+            } else {
+                TrainingChatReplyKind::Evidence
             },
             origin: TrainingChatReplyOrigin::Model,
-            citations: evidence
-                .map(|evidence| evidence.source_ids.clone())
-                .unwrap_or_default(),
+            citations,
         },
-        evidence: evidence.map(|evidence| Box::new(evidence.response.clone())),
+        evidence: None,
     }
 }
 
@@ -521,64 +440,25 @@ pub(super) enum ChatModelFailure {
     Failed,
 }
 
-/// The chat's system prompt and its one tool (D7, D11). Keep both short and free of conflicting
-/// rules; see the prompt-writing guide.
+/// The chat's system prompt (D7, D11). Keep it short and free of conflicting rules; see the
+/// prompt-writing guide. The tools and their descriptions live in `chat_tools`.
 pub(super) const CHAT_SYSTEM_PROMPT: &str = include_str!("../prompts/chat-native-system.md");
-pub(super) const COMPARE_RUNNING_TOOL: &str = "compare_recent_running";
-pub(super) const COMPARE_RUNNING_DESCRIPTION: &str =
-    include_str!("../prompts/chat-native-compare-running.md");
 /// A turn may call tools at most this many times before the model must reply.
 pub(super) const MAX_TOOL_CALLS: usize = 3;
 
-/// The tools in the OpenAI-style shape that llama.cpp renders into the model's chat format.
-pub(super) fn chat_tools_json() -> String {
-    serde_json::json!([{
-        "type": "function",
-        "function": {
-            "name": COMPARE_RUNNING_TOOL,
-            "description": COMPARE_RUNNING_DESCRIPTION,
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": false},
-        },
-    }])
-    .to_string()
+/// The system prompt with this turn's date, so that "last week" has a meaning.
+pub(super) fn chat_system_prompt(today: &str) -> String {
+    format!("{}\n\nToday is {today}.", CHAT_SYSTEM_PROMPT.trim_end())
 }
 
-/// What the model gets back from a tool call, and the evidence Rust shows when it succeeded.
-pub(super) struct ChatToolOutcome {
-    pub(super) evidence: Option<ChatEvidence>,
-    pub(super) ok: bool,
-    pub(super) text: String,
+/// Runs the chat's tools for one turn. The app and the evaluation each supply the library.
+pub(super) trait ChatToolbox {
+    fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome;
 }
 
-/// Run a tool the model asked for. Rust owns the data and the calculation.
-pub(super) fn run_chat_tool(
-    name: &str,
-    compare_running: &mut dyn FnMut() -> Result<RunningInvestigation, TrainingChatError>,
-) -> ChatToolOutcome {
-    if name != COMPARE_RUNNING_TOOL {
-        return ChatToolOutcome {
-            evidence: None,
-            ok: false,
-            text: format!("There is no tool named {name}."),
-        };
-    }
-    let evidence = compare_running()
-        .ok()
-        .and_then(|investigation| make_chat_evidence(investigation).ok());
-    match evidence
-        .as_ref()
-        .and_then(|found| serde_json::to_string(&found.model_input).ok())
-    {
-        Some(text) => ChatToolOutcome {
-            evidence,
-            ok: true,
-            text,
-        },
-        None => ChatToolOutcome {
-            evidence: None,
-            ok: false,
-            text: "The saved history could not be read.".into(),
-        },
+impl ChatToolbox for crate::chat_tools::LibraryTools<'_> {
+    fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
+        crate::chat_tools::LibraryTools::call(self, name, arguments)
     }
 }
 
@@ -588,15 +468,18 @@ pub(super) fn run_chat_tool(
 pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
+    today: &str,
     model: &mut dyn FnMut(&[NativeChatMessage]) -> Result<NativeAssistantOutput, ChatModelFailure>,
-    compare_running: &mut dyn FnMut() -> Result<RunningInvestigation, TrainingChatError>,
+    tools: &mut dyn ChatToolbox,
 ) -> TrainingChatResponse {
     let error = |code| TrainingChatResponse::Error {
         version: VERSION,
         code,
     };
-    let mut messages = session.native_messages(&message);
-    let mut evidence = None;
+    let mut messages = session.native_messages(&message, today);
+    // A reply cites what its measures used, or the listed activities when it only listed.
+    let mut measured_citations = Vec::new();
+    let mut listed_citations = Vec::new();
     let mut tool_calls = 0;
     loop {
         let output = match model(&messages) {
@@ -608,7 +491,14 @@ pub(super) fn run_training_chat_turn(
         };
         let content = output.content.unwrap_or_default();
         if output.tool_calls.is_empty() || tool_calls >= MAX_TOOL_CALLS {
-            let response = free_text_chat_response(&content, evidence.as_ref());
+            let mut citations = if measured_citations.is_empty() {
+                listed_citations
+            } else {
+                measured_citations
+            };
+            let mut seen = std::collections::HashSet::new();
+            citations.retain(|id: &String| seen.insert(id.clone()));
+            let response = free_text_chat_response(&content, citations);
             if let TrainingChatResponse::Turn { reply, .. } = &response {
                 session.commit_turn(message, reply.text.clone());
             }
@@ -633,9 +523,11 @@ pub(super) fn run_training_chat_turn(
         });
         for call in calls {
             tool_calls += 1;
-            let outcome = run_chat_tool(&call.function.name, compare_running);
-            if outcome.evidence.is_some() {
-                evidence = outcome.evidence;
+            let outcome = tools.call(&call.function.name, &call.function.arguments);
+            if outcome.measured {
+                measured_citations.extend(outcome.citations);
+            } else {
+                listed_citations.extend(outcome.citations);
             }
             messages.push(NativeChatMessage::Tool {
                 tool_call_id: call.id,
@@ -646,6 +538,58 @@ pub(super) fn run_training_chat_turn(
                 },
             });
         }
+    }
+}
+
+/// The chat's tools in the app: they open the encrypted library on first use, then run the
+/// core toolset on it.
+struct AppToolbox<'a> {
+    app: &'a tauri::AppHandle,
+    directory: &'a Path,
+    operation: u64,
+    started: Instant,
+    progress: &'a Channel<InvestigationProgress>,
+    aliases: crate::chat_tools::Aliases,
+}
+
+impl ChatToolbox for AppToolbox<'_> {
+    fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
+        let report =
+            |stage| report_stage(self.app, self.operation, self.started, self.progress, stage);
+        let library_state = self.app.state::<LibraryState>();
+        let Ok(mut library_session) = library_state.0.try_lock() else {
+            return ToolCallOutcome::error("The library is busy. Try again in a moment.");
+        };
+        let library_directory = self.directory.join("library");
+        if library_session.is_none() {
+            report(InvestigationStage::OpeningLibrary);
+            match library_exists(&library_directory) {
+                Ok(true) => {
+                    let provider = KeychainSecret {
+                        directory: &library_directory,
+                        service: "com.danmurphy.effortline.library.v1",
+                        account: "primary",
+                    };
+                    match ActivityLibrary::open(&library_directory, &provider) {
+                        Ok(library) => *library_session = Some(library),
+                        Err(_) => {
+                            return ToolCallOutcome::error("The saved history could not be opened.")
+                        }
+                    }
+                }
+                Ok(false) => return ToolCallOutcome::error("No activities are saved yet."),
+                Err(_) => return ToolCallOutcome::error("The saved history could not be opened."),
+            }
+        }
+        report(InvestigationStage::AnalyzingActivities);
+        let Some(library) = library_session.as_ref() else {
+            return ToolCallOutcome::error("No activities are saved yet.");
+        };
+        let mut tools =
+            crate::chat_tools::LibraryTools::new(library, std::mem::take(&mut self.aliases));
+        let outcome = tools.call(name, arguments);
+        self.aliases = tools.into_aliases();
+        outcome
     }
 }
 
@@ -708,7 +652,7 @@ pub(super) async fn training_chat(
             };
             report_stage(&app, operation, started, &progress, stage);
         };
-        let tools_json = chat_tools_json();
+        let tools_json = crate::chat_tools::tools_json();
         // Loaded on the first model call and reused for this turn's tool rounds.
         let mut chat_model: Option<crate::local_model::ChatModel> = None;
         let mut model_turn = |messages: &[NativeChatMessage]| {
@@ -731,49 +675,21 @@ pub(super) async fn training_chat(
                 .respond(messages, &tools_json, &mut on_stage)
                 .map_err(|_| ChatModelFailure::Failed)
         };
-        let mut compare_running = || {
-            let library_state = app.state::<LibraryState>();
-            let Ok(mut library_session) = library_state.0.try_lock() else {
-                return Err(TrainingChatError::Busy);
-            };
-            let library_directory = directory.join("library");
-            if library_session.is_none() {
-                report_stage(
-                    &app,
-                    operation,
-                    started,
-                    &progress,
-                    InvestigationStage::OpeningLibrary,
-                );
-                if library_exists(&library_directory).map_err(TrainingChatError::Library)? {
-                    let provider = KeychainSecret {
-                        directory: &library_directory,
-                        service: "com.danmurphy.effortline.library.v1",
-                        account: "primary",
-                    };
-                    let library = ActivityLibrary::open(&library_directory, &provider)
-                        .map_err(|error| TrainingChatError::Library(error.into()))?;
-                    *library_session = Some(library);
-                }
-            }
-            report_stage(
-                &app,
-                operation,
-                started,
-                &progress,
-                InvestigationStage::AnalyzingActivities,
-            );
-            match library_session.as_ref() {
-                Some(library) => analyze_recent_running(library)
-                    .map_err(|error| TrainingChatError::Library(error.into())),
-                None => Ok(RunningInvestigation::InsufficientData {
-                    eligible_runs: 0,
-                    required_runs: 6,
-                    reason: CoreInsufficientDataReason::TooFewRuns,
-                }),
-            }
+        let mut tools = AppToolbox {
+            app: &app,
+            directory: &directory,
+            operation,
+            started,
+            progress: &progress,
+            aliases: crate::chat_tools::Aliases::default(),
         };
-        run_training_chat_turn(&mut session, message, &mut model_turn, &mut compare_running)
+        let today = crate::chat_tools::date_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as i64)
+                .unwrap_or_default(),
+        );
+        run_training_chat_turn(&mut session, message, &today, &mut model_turn, &mut tools)
     })
     .await
     {
@@ -1193,22 +1109,6 @@ mod tests {
         (library, source_ids)
     }
 
-    fn cited_source_ids(response: &InvestigationResponse) -> Vec<&str> {
-        let InvestigationResponse::Compared {
-            previous_runs,
-            recent_runs,
-            ..
-        } = response
-        else {
-            panic!("expected a measured comparison");
-        };
-        previous_runs
-            .iter()
-            .chain(recent_runs)
-            .map(|run| run.source_id.as_str())
-            .collect()
-    }
-
     fn text_reply(text: &str) -> NativeAssistantOutput {
         NativeAssistantOutput {
             content: Some(text.into()),
@@ -1239,23 +1139,28 @@ mod tests {
     ) -> (TrainingChatResponse, Vec<Vec<NativeChatMessage>>) {
         let mut outputs = std::collections::VecDeque::from(outputs);
         let mut seen = Vec::new();
+        let mut tools = crate::chat_tools::LibraryTools::new(library, Default::default());
         let response = run_training_chat_turn(
             session,
             message.into(),
+            "2026-03-01",
             &mut |messages| {
                 seen.push(messages.to_vec());
                 outputs.pop_front().unwrap_or(Err(ChatModelFailure::Failed))
             },
-            &mut || {
-                analyze_recent_running(library)
-                    .map_err(|error| TrainingChatError::Library(error.into()))
-            },
+            &mut tools,
         );
         (response, seen)
     }
 
+    fn tool_call_with(name: &str, arguments: &str) -> NativeAssistantOutput {
+        let mut output = tool_call(name);
+        output.tool_calls[0].function.arguments = arguments.into();
+        output
+    }
+
     #[test]
-    fn tool_turn_shows_the_evidence_and_cites_every_compared_run() {
+    fn measured_replies_cite_what_the_tools_used_and_the_model_sees_aliases() {
         let directory = tempfile::tempdir().unwrap();
         let (library, source_ids) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
@@ -1263,36 +1168,65 @@ mod tests {
         let (response, seen) = scripted_turn(
             &mut session,
             &library,
-            "Have my recent runs got quicker?",
+            "How was my last run?",
             vec![
-                Ok(tool_call(COMPARE_RUNNING_TOOL)),
-                Ok(text_reply("Your pace held steady.")),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call_with(
+                    crate::chat_tools::READ_ACTIVITY,
+                    r#"{"activity":"A1"}"#,
+                )),
+                Ok(text_reply("It was a steady 1 km.")),
             ],
         );
-
         let TrainingChatResponse::Turn {
-            reply,
-            evidence: Some(evidence),
-            ..
+            reply, evidence, ..
         } = response
         else {
-            panic!("a tool turn should show measured evidence");
+            panic!("a tool turn should show a reply");
         };
         assert_eq!(reply.origin, TrainingChatReplyOrigin::Model);
         assert_eq!(reply.kind, TrainingChatReplyKind::Evidence);
-        assert_eq!(reply.text, "Your pace held steady.");
-        assert_eq!(reply.citations, source_ids);
-        assert_eq!(cited_source_ids(&evidence), source_ids);
-        assert_eq!(seen.len(), 2);
-        assert!(matches!(seen[0][0], NativeChatMessage::System { .. }));
-        let Some(NativeChatMessage::Tool { content, .. }) = seen[1].last() else {
-            panic!("the model should see the tool result");
+        assert!(evidence.is_none());
+        let newest = source_ids.last().unwrap().clone();
+        assert_eq!(
+            reply.citations,
+            [newest],
+            "only the activity the answer read"
+        );
+        assert_eq!(seen.len(), 3);
+        let NativeChatMessage::System { content: system } = &seen[0][0] else {
+            panic!("the first message is the system prompt");
         };
-        assert!(content.contains("\"status\""));
+        assert!(system.ends_with("Today is 2026-03-01."));
+        let Some(NativeChatMessage::Tool {
+            content: listed, ..
+        }) = seen[1].last()
+        else {
+            panic!("the model should see the list");
+        };
+        assert!(listed.contains("\"id\":\"A1\""));
         assert!(
-            !source_ids.iter().any(|id| content.contains(id.as_str())),
+            !source_ids.iter().any(|id| listed.contains(id.as_str())),
             "the model sees aliases, not source hashes"
         );
+
+        let (response, _) = scripted_turn(
+            &mut session,
+            &library,
+            "What did I do recently?",
+            vec![
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(text_reply("Six short runs.")),
+            ],
+        );
+        let TrainingChatResponse::Turn { reply, .. } = response else {
+            panic!("a listing turn should show a reply");
+        };
+        let mut listed_ids = reply.citations.clone();
+        listed_ids.sort();
+        let mut all = source_ids.clone();
+        all.sort();
+        assert_eq!(listed_ids, all, "a listing answer cites what it listed");
 
         let (_, seen) = scripted_turn(
             &mut session,
@@ -1302,8 +1236,8 @@ mod tests {
         );
         assert_eq!(
             seen[0].len(),
-            4,
-            "system, earlier user, earlier reply, new user"
+            6,
+            "system, two earlier turns, and the new message"
         );
     }
 
@@ -1356,16 +1290,16 @@ mod tests {
             TrainingChatResponse::Turn { evidence: None, .. }
         ));
 
-        let mut looping = tool_call(COMPARE_RUNNING_TOOL);
+        let mut looping = tool_call(crate::chat_tools::FIND_ACTIVITIES);
         looping.content = Some("Here is what I found.".into());
         let (response, seen) = scripted_turn(
             &mut session,
             &library,
             "Compare my runs.",
             vec![
-                Ok(tool_call(COMPARE_RUNNING_TOOL)),
-                Ok(tool_call(COMPARE_RUNNING_TOOL)),
-                Ok(tool_call(COMPARE_RUNNING_TOOL)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
                 Ok(looping),
             ],
         );

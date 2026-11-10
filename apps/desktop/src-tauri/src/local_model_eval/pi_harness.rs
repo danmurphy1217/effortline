@@ -5,12 +5,9 @@
 //! runs the agent loop and sees one tool, the running comparison. Rust runs that tool, owns all
 //! athlete data, and shows its evidence the way the Rust orchestration does.
 
-use super::harness::{native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
-use crate::investigation::{
-    free_text_chat_response, run_chat_tool, ChatEvidence, TrainingChatError, CHAT_SYSTEM_PROMPT,
-    COMPARE_RUNNING_DESCRIPTION, COMPARE_RUNNING_TOOL,
-};
-use effortline_core::investigation::investigate_recent_running;
+use super::harness::{eval_today, native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
+use crate::chat_tools::{tools_json, LibraryTools};
+use crate::investigation::{chat_system_prompt, free_text_chat_response, MAX_TOOL_CALLS};
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -27,8 +24,10 @@ const SERVER_CONTEXT_TOKENS: u32 = 8192;
 #[serde(tag = "type", rename_all = "snake_case")]
 enum RunnerInput<'a> {
     Turn {
-        system_prompt: &'static str,
-        tool: ToolSpec,
+        system_prompt: String,
+        /// The tools as the OpenAI-style JSON array that the native harness also uses.
+        tools_json: String,
+        max_tool_calls: usize,
         history: Vec<HistoryMessage<'a>>,
         message: &'a str,
         temperature: f32,
@@ -39,12 +38,6 @@ enum RunnerInput<'a> {
         ok: bool,
         text: String,
     },
-}
-
-#[derive(Serialize)]
-struct ToolSpec {
-    name: &'static str,
-    description: &'static str,
 }
 
 #[derive(Serialize)]
@@ -66,6 +59,8 @@ enum RunnerOutput {
     ToolCall {
         call_id: String,
         name: String,
+        /// The model's arguments as a JSON object string.
+        arguments: String,
     },
     TurnEnd {
         reply: Option<String>,
@@ -170,14 +165,12 @@ impl PiHarness {
         history: &[(&'static str, &'static str)],
         message: &str,
         decisions: &mut Vec<&'static str>,
-    ) -> Result<(Option<String>, Option<ChatEvidence>), HarnessError> {
+    ) -> Result<(Option<String>, Vec<String>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
         runner.send(&RunnerInput::Turn {
-            system_prompt: CHAT_SYSTEM_PROMPT,
-            tool: ToolSpec {
-                name: COMPARE_RUNNING_TOOL,
-                description: COMPARE_RUNNING_DESCRIPTION,
-            },
+            system_prompt: chat_system_prompt(&eval_today()),
+            tools_json: tools_json(),
+            max_tool_calls: MAX_TOOL_CALLS,
             history: history
                 .iter()
                 .flat_map(|(user, assistant)| {
@@ -197,17 +190,22 @@ impl PiHarness {
             temperature: crate::local_model::SAMPLING_TEMPERATURE,
             max_tokens: crate::local_model::MAX_OUTPUT_TOKENS,
         })?;
-        let mut evidence = None;
+        // The same citation rule as the app's chat turn: measures first, else the listing.
+        let mut tools = LibraryTools::new(library, Default::default());
+        let (mut measured, mut listed) = (Vec::new(), Vec::new());
         loop {
             match runner.receive()? {
-                RunnerOutput::ToolCall { call_id, name } => {
+                RunnerOutput::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                } => {
                     decisions.push("call_tool");
-                    let outcome = run_chat_tool(&name, &mut || {
-                        investigate_recent_running(library)
-                            .map_err(|failure| TrainingChatError::Library(failure.into()))
-                    });
-                    if outcome.evidence.is_some() {
-                        evidence = outcome.evidence;
+                    let outcome = tools.call(&name, &arguments);
+                    if outcome.measured {
+                        measured.extend(outcome.citations);
+                    } else {
+                        listed.extend(outcome.citations);
                     }
                     runner.send(&RunnerInput::ToolResult {
                         call_id,
@@ -220,7 +218,14 @@ impl PiHarness {
                         return Err(HarnessError::ModelFailed);
                     }
                     decisions.push("reply");
-                    return Ok((reply, evidence));
+                    let mut citations = if measured.is_empty() {
+                        listed
+                    } else {
+                        measured
+                    };
+                    let mut seen = std::collections::HashSet::new();
+                    citations.retain(|id: &String| seen.insert(id.clone()));
+                    return Ok((reply, citations));
                 }
             }
         }
@@ -244,17 +249,14 @@ impl ChatHarness for PiHarness {
     ) -> HarnessTurn {
         let mut decisions = Vec::new();
         match self.run_turn(library, history, message, &mut decisions) {
-            Ok((reply, evidence)) => HarnessTurn {
-                response: free_text_chat_response(
-                    reply.as_deref().unwrap_or_default(),
-                    evidence.as_ref(),
-                ),
+            Ok((reply, citations)) => HarnessTurn {
+                response: free_text_chat_response(reply.as_deref().unwrap_or_default(), citations),
                 decisions,
                 stages: Vec::new(),
                 error: None,
             },
             Err(error) => HarnessTurn {
-                response: free_text_chat_response("", None),
+                response: free_text_chat_response("", Vec::new()),
                 decisions,
                 stages: Vec::new(),
                 error: Some(error),

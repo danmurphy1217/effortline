@@ -1,0 +1,1 @@
+Reads one activity by its id from find_activities: its summary, elevation gain, median heart rate, and evenly spaced samples of time, distance, heart rate, and altitude. Use it for questions about a single session.

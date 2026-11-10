@@ -1,6 +1,7 @@
 mod diagnostics;
 use tauri::Manager;
 mod batch_import;
+mod chat_tools;
 mod fit_preview;
 mod investigation;
 mod library_save;

@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { saveErrorMessage, type SaveErrorCode } from "./librarySave.ts";
+import { type SaveErrorCode } from "./librarySave.ts";
 
 export const MAX_CHAT_MESSAGE_CHARS = 800;
 
@@ -38,16 +38,14 @@ export type TrainingChatReply = {
   citations: string[];
 };
 
-export type TrainingChatError =
-  | {
-      code:
-        | "invalid_request"
-        | "busy"
-        | "model_not_installed"
-        | "model_unavailable"
-        | "unsafe_model_response";
-    }
-  | { code: "library"; detail: SaveErrorCode };
+export type TrainingChatError = {
+  code:
+    | "invalid_request"
+    | "busy"
+    | "model_not_installed"
+    | "model_unavailable"
+    | "unsafe_model_response";
+};
 
 export type TrainingChatResponse =
   | {
@@ -176,7 +174,5 @@ export function trainingChatErrorMessage(error: TrainingChatError): string {
       return "The local model could not answer. Try again or reinstall it.";
     case "unsafe_model_response":
       return "Effortline could not verify that reply. Try asking in another way.";
-    case "library":
-      return saveErrorMessage(error.detail);
   }
 }

@@ -4,11 +4,11 @@
 // prompt, the tool definition, the tool itself, and all athlete data; this process only runs
 // pi's agent loop. Its only network peer is the model server on 127.0.0.1.
 //
-// In:  {"type":"turn","system_prompt":...,"tool":{"name":...,"description":...},
+// In:  {"type":"turn","system_prompt":...,"tools_json":"[...]","max_tool_calls":n,
 //       "history":[{"role":"user"|"assistant","text":...}],"message":...,
 //       "temperature":...,"max_tokens":...}
 //      {"type":"tool_result","call_id":...,"ok":true|false,"text":...}
-// Out: {"type":"tool_call","call_id":...,"name":...}
+// Out: {"type":"tool_call","call_id":...,"name":...,"arguments":"{...}"}
 //      {"type":"turn_end","reply":string|null,"error":string|null}
 // `error` reports a model or server failure; an empty reply is "" with no error.
 
@@ -17,8 +17,6 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { createModels, createProvider } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
-// A turn may call the tool at most this many times; later calls are blocked.
-const MAX_TOOL_CALLS = 3;
 
 const baseUrl = process.argv[2];
 if (!/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(baseUrl ?? "")) {
@@ -102,14 +100,15 @@ function historyMessage({ role, text }, timestamp) {
 
 async function runTurn(turn) {
   let toolCalls = 0;
-  const tool = {
-    name: turn.tool.name,
-    label: turn.tool.name,
-    description: turn.tool.description,
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+  // Rust owns the tool definitions; each call goes back to Rust to run.
+  const tools = JSON.parse(turn.tools_json).map(({ function: spec }) => ({
+    name: spec.name,
+    label: spec.name,
+    description: spec.description,
+    parameters: spec.parameters,
     executionMode: "sequential",
-    execute: async (callId) => {
-      send({ type: "tool_call", call_id: callId, name: turn.tool.name });
+    execute: async (callId, params) => {
+      send({ type: "tool_call", call_id: callId, name: spec.name, arguments: JSON.stringify(params ?? {}) });
       const result = await nextMessage();
       if (result.type !== "tool_result" || result.call_id !== callId) {
         throw new Error("unexpected message from Rust");
@@ -117,13 +116,13 @@ async function runTurn(turn) {
       if (!result.ok) throw new Error(result.text);
       return { content: [{ type: "text", text: result.text }], details: {} };
     },
-  };
+  }));
   const agent = new Agent({
     initialState: {
       systemPrompt: turn.system_prompt,
       model: resolvedModel,
       thinkingLevel: "off",
-      tools: [tool],
+      tools,
       messages: turn.history.map((message, index) => historyMessage(message, index)),
     },
     streamFn: (streamModel, context, options) =>
@@ -136,7 +135,7 @@ async function runTurn(turn) {
     toolExecution: "sequential",
     beforeToolCall: async () => {
       toolCalls += 1;
-      if (toolCalls > MAX_TOOL_CALLS) {
+      if (toolCalls > turn.max_tool_calls) {
         return { block: true, reason: "tool call limit reached", terminate: true };
       }
     },
