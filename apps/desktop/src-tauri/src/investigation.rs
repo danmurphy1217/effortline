@@ -6,7 +6,7 @@ use crate::library_secret::KeychainSecret;
 use crate::local_model::LocalModelRuntime;
 use crate::local_model::{
     EvidenceAlias, GeneratedExplanation, ModelChatMessage, ModelChatRole, ModelRunEvidence,
-    NativeAssistantOutput, NativeChatMessage, NativeToolCall,
+    NativeAssistantOutput, NativeChatMessage, NativeToolCall, ToolUse,
 };
 use effortline_core::investigation::{
     investigate_recent_running as analyze_recent_running, ActivityEvidence,
@@ -462,14 +462,18 @@ impl ChatToolbox for crate::chat_tools::LibraryTools<'_> {
     }
 }
 
+/// One model turn: the conversation so far, and whether the model may call a tool.
+pub(super) type ChatModelTurn<'a> = dyn FnMut(&[NativeChatMessage], ToolUse) -> Result<NativeAssistantOutput, ChatModelFailure>
+    + 'a;
+
 /// Run one chat turn. The model sees the conversation and the tools in its own chat format, may
-/// call a tool up to `MAX_TOOL_CALLS` times, and then replies in free text. Rust runs the tools,
-/// shows their evidence, and attaches the citations (D11).
+/// call tools up to `MAX_TOOL_CALLS` times, and then replies in free text; after the last allowed
+/// call, the model must reply. Rust runs the tools and attaches the citations (D11).
 pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
     today: &str,
-    model: &mut dyn FnMut(&[NativeChatMessage]) -> Result<NativeAssistantOutput, ChatModelFailure>,
+    model: &mut ChatModelTurn<'_>,
     tools: &mut dyn ChatToolbox,
 ) -> TrainingChatResponse {
     let error = |code| TrainingChatResponse::Error {
@@ -482,7 +486,12 @@ pub(super) fn run_training_chat_turn(
     let mut listed_citations = Vec::new();
     let mut tool_calls = 0;
     loop {
-        let output = match model(&messages) {
+        let tool_use = if tool_calls < MAX_TOOL_CALLS {
+            ToolUse::Allowed
+        } else {
+            ToolUse::ReplyOnly
+        };
+        let output = match model(&messages, tool_use) {
             Ok(output) => output,
             Err(ChatModelFailure::Busy) => return error(TrainingChatError::Busy),
             Err(ChatModelFailure::Unverified | ChatModelFailure::Failed) => {
@@ -490,7 +499,7 @@ pub(super) fn run_training_chat_turn(
             }
         };
         let content = output.content.unwrap_or_default();
-        if output.tool_calls.is_empty() || tool_calls >= MAX_TOOL_CALLS {
+        if output.tool_calls.is_empty() || tool_use == ToolUse::ReplyOnly {
             let mut citations = if measured_citations.is_empty() {
                 listed_citations
             } else {
@@ -550,6 +559,7 @@ struct AppToolbox<'a> {
     started: Instant,
     progress: &'a Channel<InvestigationProgress>,
     aliases: crate::chat_tools::Aliases,
+    today: &'a str,
 }
 
 impl ChatToolbox for AppToolbox<'_> {
@@ -585,8 +595,11 @@ impl ChatToolbox for AppToolbox<'_> {
         let Some(library) = library_session.as_ref() else {
             return ToolCallOutcome::error("No activities are saved yet.");
         };
-        let mut tools =
-            crate::chat_tools::LibraryTools::new(library, std::mem::take(&mut self.aliases));
+        let mut tools = crate::chat_tools::LibraryTools::new(
+            library,
+            std::mem::take(&mut self.aliases),
+            self.today,
+        );
         let outcome = tools.call(name, arguments);
         self.aliases = tools.into_aliases();
         outcome
@@ -655,7 +668,7 @@ pub(super) async fn training_chat(
         let tools_json = crate::chat_tools::tools_json();
         // Loaded on the first model call and reused for this turn's tool rounds.
         let mut chat_model: Option<crate::local_model::ChatModel> = None;
-        let mut model_turn = |messages: &[NativeChatMessage]| {
+        let mut model_turn = |messages: &[NativeChatMessage], tool_use| {
             let Ok(_model_guard) = model_state.operation.try_lock() else {
                 return Err(ChatModelFailure::Busy);
             };
@@ -672,16 +685,8 @@ pub(super) async fn training_chat(
                 return Err(ChatModelFailure::Failed);
             };
             model
-                .respond(messages, &tools_json, &mut on_stage)
+                .respond(messages, &tools_json, tool_use, &mut on_stage)
                 .map_err(|_| ChatModelFailure::Failed)
-        };
-        let mut tools = AppToolbox {
-            app: &app,
-            directory: &directory,
-            operation,
-            started,
-            progress: &progress,
-            aliases: crate::chat_tools::Aliases::default(),
         };
         let today = crate::chat_tools::date_string(
             std::time::SystemTime::now()
@@ -689,6 +694,15 @@ pub(super) async fn training_chat(
                 .map(|elapsed| elapsed.as_millis() as i64)
                 .unwrap_or_default(),
         );
+        let mut tools = AppToolbox {
+            app: &app,
+            directory: &directory,
+            operation,
+            started,
+            progress: &progress,
+            aliases: crate::chat_tools::Aliases::default(),
+            today: &today,
+        };
         run_training_chat_turn(&mut session, message, &today, &mut model_turn, &mut tools)
     })
     .await
@@ -1136,21 +1150,28 @@ mod tests {
         library: &ActivityLibrary,
         message: &str,
         outputs: Vec<Result<NativeAssistantOutput, ChatModelFailure>>,
-    ) -> (TrainingChatResponse, Vec<Vec<NativeChatMessage>>) {
+    ) -> (
+        TrainingChatResponse,
+        Vec<Vec<NativeChatMessage>>,
+        Vec<ToolUse>,
+    ) {
         let mut outputs = std::collections::VecDeque::from(outputs);
         let mut seen = Vec::new();
-        let mut tools = crate::chat_tools::LibraryTools::new(library, Default::default());
+        let mut tool_uses = Vec::new();
+        let mut tools =
+            crate::chat_tools::LibraryTools::new(library, Default::default(), "2026-03-01");
         let response = run_training_chat_turn(
             session,
             message.into(),
             "2026-03-01",
-            &mut |messages| {
+            &mut |messages, tool_use| {
                 seen.push(messages.to_vec());
+                tool_uses.push(tool_use);
                 outputs.pop_front().unwrap_or(Err(ChatModelFailure::Failed))
             },
             &mut tools,
         );
-        (response, seen)
+        (response, seen, tool_uses)
     }
 
     fn tool_call_with(name: &str, arguments: &str) -> NativeAssistantOutput {
@@ -1165,7 +1186,7 @@ mod tests {
         let (library, source_ids) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
 
-        let (response, seen) = scripted_turn(
+        let (response, seen, _) = scripted_turn(
             &mut session,
             &library,
             "How was my last run?",
@@ -1210,7 +1231,7 @@ mod tests {
             "the model sees aliases, not source hashes"
         );
 
-        let (response, _) = scripted_turn(
+        let (response, _, _) = scripted_turn(
             &mut session,
             &library,
             "What did I do recently?",
@@ -1228,7 +1249,7 @@ mod tests {
         all.sort();
         assert_eq!(listed_ids, all, "a listing answer cites what it listed");
 
-        let (_, seen) = scripted_turn(
+        let (_, seen, _) = scripted_turn(
             &mut session,
             &library,
             "And why?",
@@ -1247,7 +1268,7 @@ mod tests {
         let (library, _) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
 
-        let (response, seen) = scripted_turn(
+        let (response, seen, _) = scripted_turn(
             &mut session,
             &library,
             "How should I fuel a long ride?",
@@ -1272,7 +1293,7 @@ mod tests {
         let (library, _) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
 
-        let (response, seen) = scripted_turn(
+        let (response, seen, _) = scripted_turn(
             &mut session,
             &library,
             "Book me a flight.",
@@ -1290,9 +1311,7 @@ mod tests {
             TrainingChatResponse::Turn { evidence: None, .. }
         ));
 
-        let mut looping = tool_call(crate::chat_tools::FIND_ACTIVITIES);
-        looping.content = Some("Here is what I found.".into());
-        let (response, seen) = scripted_turn(
+        let (response, seen, tool_uses) = scripted_turn(
             &mut session,
             &library,
             "Compare my runs.",
@@ -1300,10 +1319,18 @@ mod tests {
                 Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
                 Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
                 Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(looping),
+                Ok(text_reply("Here is what I found.")),
             ],
         );
         assert_eq!(seen.len(), MAX_TOOL_CALLS + 1);
+        assert_eq!(
+            tool_uses.last(),
+            Some(&ToolUse::ReplyOnly),
+            "after the last allowed call the model must reply"
+        );
+        assert!(tool_uses[..MAX_TOOL_CALLS]
+            .iter()
+            .all(|tool_use| *tool_use == ToolUse::Allowed));
         let TrainingChatResponse::Turn { reply, .. } = response else {
             panic!("after the tool limit the model's text is the reply");
         };
@@ -1320,21 +1347,21 @@ mod tests {
             TrainingChatResponse::Turn { .. } => panic!("expected an error"),
         };
 
-        let (busy, _) = scripted_turn(
+        let (busy, _, _) = scripted_turn(
             &mut session,
             &library,
             "Hi",
             vec![Err(ChatModelFailure::Busy)],
         );
         assert_eq!(code(busy), TrainingChatError::Busy);
-        let (failed, _) = scripted_turn(
+        let (failed, _, _) = scripted_turn(
             &mut session,
             &library,
             "Hi",
             vec![Err(ChatModelFailure::Failed)],
         );
         assert_eq!(code(failed), TrainingChatError::ModelUnavailable);
-        let (empty, _) = scripted_turn(&mut session, &library, "Hi", vec![Ok(text_reply("  "))]);
+        let (empty, _, _) = scripted_turn(&mut session, &library, "Hi", vec![Ok(text_reply("  "))]);
         assert_eq!(code(empty), TrainingChatError::UnsafeModelResponse);
         assert!(session.messages.is_empty());
     }

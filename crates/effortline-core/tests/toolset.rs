@@ -288,6 +288,17 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     };
     let none = compute(&library, Measure::LongestDistance, &nothing, None).unwrap();
     assert_eq!((none.selection.value, none.selection.missing), (None, 0));
+    let longest = compute(&library, Measure::LongestDistance, &rides, None).unwrap();
+    assert_eq!(
+        longest.selection.citations,
+        [ids[5].clone()],
+        "only the longest ride"
+    );
+    assert_eq!(longest.selection.used, 2, "both rides were compared");
+    assert_eq!(
+        longest.selection.longest.map(|row| row.source_id),
+        Some(ids[5].clone())
+    );
     let count = compute(&library, Measure::Count, &nothing, None).unwrap();
     assert_eq!(count.selection.value, Some(0.0));
 

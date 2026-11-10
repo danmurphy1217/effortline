@@ -36,6 +36,8 @@ pub(super) struct HarnessTurn {
     pub(super) response: TrainingChatResponse,
     /// Model decisions in order. Diagnostic only.
     pub(super) decisions: Vec<&'static str>,
+    /// Each tool call as its name and the arguments the model wrote. Diagnostic only.
+    pub(super) tool_calls: Vec<String>,
     pub(super) stages: Vec<LocalModelStage>,
     /// Set when the harness itself failed. The run is ungraded, never a pass or a product
     /// failure.
@@ -89,21 +91,25 @@ impl ChatHarness for RustNativeTools<'_> {
             chat.commit_turn((*user).into(), (*assistant).into());
         }
         let tools_json = tools_json();
-        let mut tools = LibraryTools::new(library, Default::default());
+        let mut tools = LibraryTools::new(library, Default::default(), &eval_today());
         let mut decisions = Vec::new();
+        let mut tool_calls = Vec::new();
         let mut error = None;
         let mut stages = Vec::new();
         let response = run_training_chat_turn(
             &mut chat,
             message.into(),
             &eval_today(),
-            &mut |messages| {
+            &mut |messages, tool_use| {
                 let mut on_stage = |stage| stages.push(stage);
                 match self
                     .session
-                    .native_chat(messages, &tools_json, &mut on_stage)
+                    .native_chat(messages, &tools_json, tool_use, &mut on_stage)
                 {
                     Ok(output) => {
+                        tool_calls.extend(output.tool_calls.iter().map(|call| {
+                            format!("{} {}", call.function.name, call.function.arguments)
+                        }));
                         decisions.push(if output.tool_calls.is_empty() {
                             "reply"
                         } else {
@@ -122,6 +128,7 @@ impl ChatHarness for RustNativeTools<'_> {
         HarnessTurn {
             response,
             decisions,
+            tool_calls,
             stages,
             error,
         }

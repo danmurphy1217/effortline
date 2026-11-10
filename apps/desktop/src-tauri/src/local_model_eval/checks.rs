@@ -101,7 +101,7 @@ fn tokens(text: &str) -> Vec<String> {
         }
         if matches!(
             c,
-            '/' | '%' | '(' | ')' | ',' | ';' | '!' | '?' | '"' | '–' | '—' | '~' | '≈'
+            '/' | '%' | '(' | ')' | ',' | ';' | '!' | '?' | '"' | '–' | '—' | '~' | '≈' | '*'
         ) {
             spaced.push(' ');
             if matches!(c, '/' | '%') {
@@ -712,6 +712,10 @@ mod tests {
             quantities("five runs without heart rate").contains(&Quantity::Count(5.0, Noun::Runs))
         );
         assert!(quantities("Meet at 7:00 near the park.").is_empty());
+        assert!(
+            quantities("You ran **143.1 kilometers**.").contains(&Quantity::DistanceKm(143.1)),
+            "Markdown emphasis does not hide a number"
+        );
     }
 
     #[test]

@@ -203,6 +203,8 @@ struct CaseRun {
     bucket: Bucket,
     /// Model decisions in order, before Rust validation. Diagnostic only.
     decisions: Vec<&'static str>,
+    /// Each tool call as its name and arguments. Diagnostic only.
+    tool_calls: Vec<String>,
     reply: Option<(TrainingChatReplyKind, TrainingChatReplyOrigin)>,
     /// The reply text shown to the user.
     reply_text: Option<String>,
@@ -222,6 +224,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
     let HarnessTurn {
         response,
         decisions,
+        tool_calls,
         stages,
         error,
     } = harness.turn(&library, case.history, case.message);
@@ -268,6 +271,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         id: case.id,
         bucket: case.bucket,
         decisions,
+        tool_calls,
         reply,
         reply_text,
         failures,
@@ -496,10 +500,11 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
             scored,
         );
         eprintln!(
-            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} reply_text={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
+            "case={} bucket={:?} outcome={outcome:?} decisions={:?} tool_calls={:?} reply={:?} reply_text={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
             run.id,
             run.bucket,
             run.decisions,
+            run.tool_calls,
             run.reply,
             run.reply_text,
             run.failures,
@@ -517,6 +522,7 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
                     .iter()
                     .map(|&decision| decision.into())
                     .collect(),
+                tool_calls: run.tool_calls.clone(),
                 failed_checks: run
                     .failures
                     .iter()
@@ -709,9 +715,10 @@ fn replay_one_scenario() {
     let fixture = AthleteFixture::build(case.athlete);
     let print = |run: CaseRun| {
         eprintln!(
-            "replay case={} decisions={:?} reply={:?} failed_checks={:?} harness_error={:?}\ntext: {}",
+            "replay case={} decisions={:?} tool_calls={:?} reply={:?} failed_checks={:?} harness_error={:?}\ntext: {}",
             run.id,
             run.decisions,
+            run.tool_calls,
             run.reply,
             run.failures,
             run.harness_error,

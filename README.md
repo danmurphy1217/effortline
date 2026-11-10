@@ -11,13 +11,13 @@ Effortline has no tester release yet. On `main`, the desktop app can:
 - Preview one FIT file and save it, or import up to 32 FIT files at once.
 - Store activities in an encrypted local library. The library key stays in the macOS Keychain.
 - Download an optional local model after the user asks, verify it, and remove it.
-- Chat about health and training. The model can reply or call one Rust tool. The tool compares the median pace of the three newest eligible runs with the three before them. It reports heart-rate coverage and device limits, and cites each source activity. Missing data stays missing.
+- Chat about health and training. The model can reply or call three Rust tools over the saved activities of any sport: find activities, read one activity, and compute a measure such as a total, a longest effort, a median pace, or a two-period comparison. Rust calculates every number and cites the source activities. Missing data stays missing.
 
 Known limits:
 
-- The comparison is reachable only through chat, and chat needs the local model.
-- In the latest synthetic evaluation, the model did not choose the comparison tool for paraphrased questions about saved runs. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
-- FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. Only running is analyzed.
+- Measured answers are reachable only through chat, and chat needs the local model.
+- In the latest synthetic chat-only check, the model passed code checks in 27 of 38 scenarios and often picks the wrong window for phrases such as "last month". The judge has not graded it. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
+- FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
 - The current chat does not coach: its prompts and checks block training prescriptions. Coaching arrives in M1.
 

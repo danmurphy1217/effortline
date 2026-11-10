@@ -19,6 +19,7 @@ const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute.md"
 const DEFAULT_FIND_LIMIT: usize = 20;
 const DEFAULT_READ_SAMPLES: usize = 50;
 const DAY_MS: i64 = 86_400_000;
+const METERS_PER_MILE: f64 = 1_609.344;
 
 /// Every tool description, for a hash in evaluation reports.
 #[cfg(test)]
@@ -83,6 +84,7 @@ fn sport_name(sport: Sport) -> &'static str {
 /// `flatten`.
 struct FilterArgs<'a> {
     sport: Option<SportArg>,
+    last_days: Option<u32>,
     min_km: Option<f64>,
     max_km: Option<f64>,
     min_minutes: Option<f64>,
@@ -95,6 +97,7 @@ struct FilterArgs<'a> {
 #[serde(deny_unknown_fields)]
 struct FindArgs {
     sport: Option<SportArg>,
+    last_days: Option<u32>,
     from: Option<String>,
     to: Option<String>,
     min_km: Option<f64>,
@@ -155,6 +158,7 @@ impl MeasureArg {
 struct ComputeArgs {
     measure: MeasureArg,
     sport: Option<SportArg>,
+    last_days: Option<u32>,
     from: Option<String>,
     to: Option<String>,
     min_km: Option<f64>,
@@ -164,6 +168,8 @@ struct ComputeArgs {
     /// An optional second period with the same other filters, to compare against.
     compare_from: Option<String>,
     compare_to: Option<String>,
+    /// Compare with the period of the same length just before the selection.
+    compare_with_previous: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -210,11 +216,23 @@ struct PeriodResult {
     /// The measure in `unit`, or absent when no activity had the data.
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
-    /// Median pace as minutes and seconds per kilometer, for reading aloud.
+    /// Median pace as minutes and seconds per kilometer and per mile, or per 100 m for swims.
     #[serde(skip_serializing_if = "Option::is_none")]
     pace: Option<String>,
+    /// For a longest measure, the activity that set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longest: Option<LongestResult>,
     activities: usize,
     missing: usize,
+}
+
+#[derive(Serialize)]
+struct LongestResult {
+    id: String,
+    date: String,
+    minutes: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -251,15 +269,21 @@ impl ToolCallOutcome {
 #[derive(Default)]
 pub(super) struct Aliases(Vec<String>);
 
-/// The tools over one library, with the turn's aliases.
+/// The tools over one library, with the turn's aliases and date.
 pub(super) struct LibraryTools<'a> {
     library: &'a ActivityLibrary,
     aliases: Aliases,
+    /// The start of today (UTC) in Unix milliseconds, for `last_days`.
+    today_start_ms: Option<i64>,
 }
 
 impl<'a> LibraryTools<'a> {
-    pub(super) fn new(library: &'a ActivityLibrary, aliases: Aliases) -> Self {
-        Self { library, aliases }
+    pub(super) fn new(library: &'a ActivityLibrary, aliases: Aliases, today: &str) -> Self {
+        Self {
+            library,
+            aliases,
+            today_start_ms: parse_date(today),
+        }
     }
 
     pub(super) fn into_aliases(self) -> Aliases {
@@ -315,15 +339,19 @@ impl<'a> LibraryTools<'a> {
     }
 
     fn find(&mut self, args: FindArgs) -> Result<ToolCallOutcome, String> {
-        let filter = filter(&FilterArgs {
-            sport: args.sport,
-            min_km: args.min_km,
-            max_km: args.max_km,
-            min_minutes: args.min_minutes,
-            max_minutes: args.max_minutes,
-            from: args.from.as_deref(),
-            to: args.to.as_deref(),
-        })?;
+        let filter = filter(
+            self.today_start_ms,
+            &FilterArgs {
+                sport: args.sport,
+                last_days: args.last_days,
+                min_km: args.min_km,
+                max_km: args.max_km,
+                min_minutes: args.min_minutes,
+                max_minutes: args.max_minutes,
+                from: args.from.as_deref(),
+                to: args.to.as_deref(),
+            },
+        )?;
         let found = find_activities(
             self.library,
             &filter,
@@ -386,20 +414,32 @@ impl<'a> LibraryTools<'a> {
     }
 
     fn compute(&mut self, args: ComputeArgs) -> Result<ToolCallOutcome, String> {
-        let period_filter = |from: Option<&str>, to: Option<&str>| {
-            filter(&FilterArgs {
-                sport: args.sport,
-                min_km: args.min_km,
-                max_km: args.max_km,
-                min_minutes: args.min_minutes,
-                max_minutes: args.max_minutes,
-                from,
-                to,
-            })
+        let period_filter = |last_days: Option<u32>, from: Option<&str>, to: Option<&str>| {
+            filter(
+                self.today_start_ms,
+                &FilterArgs {
+                    sport: args.sport,
+                    last_days,
+                    min_km: args.min_km,
+                    max_km: args.max_km,
+                    min_minutes: args.min_minutes,
+                    max_minutes: args.max_minutes,
+                    from,
+                    to,
+                },
+            )
         };
-        let selection = period_filter(args.from.as_deref(), args.to.as_deref())?;
-        let comparison = if args.compare_from.is_some() || args.compare_to.is_some() {
+        let selection = period_filter(args.last_days, args.from.as_deref(), args.to.as_deref())?;
+        let comparison = if args.compare_with_previous == Some(true) {
+            if args.compare_from.is_some() || args.compare_to.is_some() {
+                return Err(
+                    "Use compare_with_previous or compare_from and compare_to, not both.".into(),
+                );
+            }
+            Some(previous_period(&selection)?)
+        } else if args.compare_from.is_some() || args.compare_to.is_some() {
             Some(period_filter(
+                None,
                 args.compare_from.as_deref(),
                 args.compare_to.as_deref(),
             )?)
@@ -414,15 +454,18 @@ impl<'a> LibraryTools<'a> {
             citations.extend(comparison.citations.iter().cloned());
         }
         let (name, unit) = measure_name(measure);
+        let swims = args.sport == Some(SportArg::Swimming);
+        let selection_result = self.period(measure, swims, &computed.selection);
+        let comparison_result = computed
+            .comparison
+            .as_ref()
+            .map(|value| self.period(measure, swims, value));
         outcome(
             &ComputeResult {
                 measure: name,
                 unit,
-                selection: period(measure, &computed.selection),
-                comparison: computed
-                    .comparison
-                    .as_ref()
-                    .map(|value| period(measure, value)),
+                selection: selection_result,
+                comparison: comparison_result,
                 analysis_version: computed.analysis_version,
             },
             citations,
@@ -456,7 +499,19 @@ fn tool_error(error: ToolError) -> String {
     }
 }
 
-fn filter(args: &FilterArgs<'_>) -> Result<ActivityFilter, String> {
+/// The period of the same length just before a selection, with the same other filters.
+fn previous_period(selection: &ActivityFilter) -> Result<ActivityFilter, String> {
+    let (Some(from), Some(to)) = (selection.from_unix_ms, selection.to_unix_ms) else {
+        return Err("compare_with_previous needs last_days, or from and to.".into());
+    };
+    Ok(ActivityFilter {
+        from_unix_ms: Some(from - (to - from)),
+        to_unix_ms: Some(from),
+        ..selection.clone()
+    })
+}
+
+fn filter(today_start_ms: Option<i64>, args: &FilterArgs<'_>) -> Result<ActivityFilter, String> {
     let day = |text: &str| {
         parse_date(text).ok_or_else(|| format!("Invalid date {text}; use YYYY-MM-DD."))
     };
@@ -469,13 +524,31 @@ fn filter(args: &FilterArgs<'_>) -> Result<ActivityFilter, String> {
             })
             .transpose()
     };
+    let (from_unix_ms, to_unix_ms) = match args.last_days {
+        Some(_) if args.from.is_some() || args.to.is_some() => {
+            return Err("Use last_days or from and to, not both. For an earlier period, give its from and to dates, or set compare_with_previous to also get the period just before.".into())
+        }
+        Some(days) if !(1..=3650).contains(&days) => {
+            return Err("last_days must be from 1 to 3650.".into())
+        }
+        Some(days) => {
+            let today = today_start_ms.ok_or("Today's date is unavailable; use from and to.")?;
+            (
+                Some(today - (i64::from(days) - 1) * DAY_MS),
+                Some(today + DAY_MS),
+            )
+        }
+        None => (
+            args.from.map(day).transpose()?,
+            args.to
+                .map(|text| day(text).map(|start| start + DAY_MS))
+                .transpose()?,
+        ),
+    };
     Ok(ActivityFilter {
         sport: args.sport.map(SportArg::sport),
-        from_unix_ms: args.from.map(day).transpose()?,
-        to_unix_ms: args
-            .to
-            .map(|text| day(text).map(|start| start + DAY_MS))
-            .transpose()?,
+        from_unix_ms,
+        to_unix_ms,
         min_distance_m: args.min_km.map(|km| km * 1000.0),
         max_distance_m: args.max_km.map(|km| km * 1000.0),
         min_duration_seconds: minutes(args.min_minutes)?,
@@ -496,22 +569,42 @@ fn measure_name(measure: Measure) -> (&'static str, &'static str) {
     }
 }
 
-fn period(measure: Measure, value: &MeasureValue) -> PeriodResult {
-    let shown = value.value.map(|raw| match measure {
-        Measure::TotalDistance | Measure::LongestDistance => round(raw / 1000.0, 2),
-        Measure::TotalDuration | Measure::LongestDuration => round(raw / 60.0, 1),
-        Measure::MedianPace | Measure::MedianHeartRate | Measure::TotalElevationGain => {
-            round(raw, 0)
+impl LibraryTools<'_> {
+    fn period(&mut self, measure: Measure, swims: bool, value: &MeasureValue) -> PeriodResult {
+        let shown = value.value.map(|raw| match measure {
+            Measure::TotalDistance | Measure::LongestDistance => round(raw / 1000.0, 2),
+            Measure::TotalDuration | Measure::LongestDuration => round(raw / 60.0, 1),
+            Measure::MedianPace | Measure::MedianHeartRate | Measure::TotalElevationGain => {
+                round(raw, 0)
+            }
+            Measure::Count => raw,
+        });
+        PeriodResult {
+            value: shown,
+            pace: (measure == Measure::MedianPace)
+                .then(|| {
+                    value.value.map(|seconds_per_km| {
+                        if swims {
+                            pace_string(seconds_per_km / 10.0, "per 100 m")
+                        } else {
+                            format!(
+                                "{} ({})",
+                                pace_string(seconds_per_km, "per km"),
+                                pace_string(seconds_per_km * METERS_PER_MILE / 1000.0, "per mile")
+                            )
+                        }
+                    })
+                })
+                .flatten(),
+            longest: value.longest.as_ref().map(|row| LongestResult {
+                id: self.alias(&row.source_id),
+                date: date_string(row.start_unix_ms),
+                minutes: round(row.duration_seconds as f64 / 60.0, 1),
+                km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
+            }),
+            activities: value.used,
+            missing: value.missing,
         }
-        Measure::Count => raw,
-    });
-    PeriodResult {
-        value: shown,
-        pace: (measure == Measure::MedianPace)
-            .then(|| value.value.map(pace_string))
-            .flatten(),
-        activities: value.citations.len(),
-        missing: value.missing,
     }
 }
 
@@ -520,6 +613,7 @@ fn period(measure: Measure, value: &MeasureValue) -> PeriodResult {
 pub(super) fn tools_json() -> String {
     let filter = serde_json::json!({
         "sport": {"type": "string", "enum": SportArg::NAMES},
+        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today. Use instead of from and to."},
         "from": {"type": "string", "description": "First day, YYYY-MM-DD."},
         "to": {"type": "string", "description": "Last day, YYYY-MM-DD."},
         "min_km": {"type": "number"},
@@ -572,6 +666,7 @@ pub(super) fn tools_json() -> String {
                 "measure": {"type": "string", "enum": MeasureArg::NAMES},
                 "compare_from": {"type": "string", "description": "First day of a second period to compare, YYYY-MM-DD."},
                 "compare_to": {"type": "string", "description": "Last day of the second period, YYYY-MM-DD."},
+                "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, to see a change."},
             })),
             &["measure"],
         ),
@@ -584,9 +679,9 @@ fn round(value: f64, places: i32) -> f64 {
     (value * scale).round() / scale
 }
 
-fn pace_string(seconds_per_km: f64) -> String {
-    let total = seconds_per_km.round() as i64;
-    format!("{}:{:02} per km", total / 60, total % 60)
+fn pace_string(seconds: f64, per: &str) -> String {
+    let total = seconds.round() as i64;
+    format!("{}:{:02} {per}", total / 60, total % 60)
 }
 
 /// Days since 1970-01-01 for a civil date (proleptic Gregorian).
@@ -652,7 +747,45 @@ mod tests {
         );
         assert_eq!(parse_date("26-3-1"), None);
         assert_eq!(parse_date("2026-13-01"), None);
-        assert_eq!(pace_string(325.4), "5:25 per km");
+        assert_eq!(pace_string(325.4, "per km"), "5:25 per km");
+    }
+
+    #[test]
+    fn last_days_count_back_from_today_and_the_previous_period_matches_its_length() {
+        let today = parse_date("2026-03-01");
+        let args = FilterArgs {
+            sport: None,
+            last_days: Some(28),
+            min_km: None,
+            max_km: None,
+            min_minutes: None,
+            max_minutes: None,
+            from: None,
+            to: None,
+        };
+        let window = filter(today, &args).unwrap();
+        assert_eq!(
+            window.from_unix_ms.map(date_string).as_deref(),
+            Some("2026-02-02")
+        );
+        assert_eq!(
+            window.to_unix_ms.map(date_string).as_deref(),
+            Some("2026-03-02"),
+            "today is included"
+        );
+        let previous = previous_period(&window).unwrap();
+        assert_eq!(
+            previous.from_unix_ms.map(date_string).as_deref(),
+            Some("2026-01-05")
+        );
+        assert_eq!(previous.to_unix_ms, window.from_unix_ms);
+        assert!(previous_period(&ActivityFilter::default()).is_err());
+        assert!(filter(None, &args).is_err(), "no silent date fallback");
+        let both = FilterArgs {
+            from: Some("2026-01-01"),
+            ..args
+        };
+        assert!(filter(today, &both).is_err());
     }
 
     #[test]

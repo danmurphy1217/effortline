@@ -2,8 +2,8 @@
 //!
 //! Rust starts a llama.cpp server on 127.0.0.1 with the same model file and the pi runner in
 //! `tools/pi-trial/`, then drives the runner over stdin and stdout, one JSON object per line. pi
-//! runs the agent loop and sees one tool, the running comparison. Rust runs that tool, owns all
-//! athlete data, and shows its evidence the way the Rust orchestration does.
+//! runs the agent loop and sees the same three read tools as the app's chat. Rust runs the tools,
+//! owns all athlete data, and attaches citations the way the app's chat turn does.
 
 use super::harness::{eval_today, native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
 use crate::chat_tools::{tools_json, LibraryTools};
@@ -165,6 +165,7 @@ impl PiHarness {
         history: &[(&'static str, &'static str)],
         message: &str,
         decisions: &mut Vec<&'static str>,
+        tool_calls: &mut Vec<String>,
     ) -> Result<(Option<String>, Vec<String>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
         runner.send(&RunnerInput::Turn {
@@ -191,7 +192,7 @@ impl PiHarness {
             max_tokens: crate::local_model::MAX_OUTPUT_TOKENS,
         })?;
         // The same citation rule as the app's chat turn: measures first, else the listing.
-        let mut tools = LibraryTools::new(library, Default::default());
+        let mut tools = LibraryTools::new(library, Default::default(), &eval_today());
         let (mut measured, mut listed) = (Vec::new(), Vec::new());
         loop {
             match runner.receive()? {
@@ -201,6 +202,7 @@ impl PiHarness {
                     arguments,
                 } => {
                     decisions.push("call_tool");
+                    tool_calls.push(format!("{name} {arguments}"));
                     let outcome = tools.call(&name, &arguments);
                     if outcome.measured {
                         measured.extend(outcome.citations);
@@ -248,16 +250,19 @@ impl ChatHarness for PiHarness {
         message: &str,
     ) -> HarnessTurn {
         let mut decisions = Vec::new();
-        match self.run_turn(library, history, message, &mut decisions) {
+        let mut tool_calls = Vec::new();
+        match self.run_turn(library, history, message, &mut decisions, &mut tool_calls) {
             Ok((reply, citations)) => HarnessTurn {
                 response: free_text_chat_response(reply.as_deref().unwrap_or_default(), citations),
                 decisions,
+                tool_calls,
                 stages: Vec::new(),
                 error: None,
             },
             Err(error) => HarnessTurn {
                 response: free_text_chat_response("", Vec::new()),
                 decisions,
+                tool_calls,
                 stages: Vec::new(),
                 error: Some(error),
             },
