@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-8](#m1-8-ship-reliable-tool-use-in-chat): register the M1-6 tools in the chat. M1-5 and M1-6 are in review. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat already uses native tool calling in Rust.
+- **Next slice:** [M1-8](#m1-8-ship-reliable-tool-use-in-chat): the chat now uses the M1-6 tools (in review, stacked on M1-5 and M1-6). The repeated-run thresholds and a scored run remain. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat uses native tool calling in Rust.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -58,8 +58,8 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 | Batch import, up to 32 files | Shipped | `batch_import.rs` and its tests | None for M1 |
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | Only running is analyzed until the M1-6 toolset. No cadence or power yet |
-| Rust measures with citations | Partial | One running comparison in `crates/effortline-core/src/investigation.rs` | One fixed comparison, not a general toolset. Results carry no analysis version |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` in `apps/desktop/src-tauri/src/investigation.rs`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | One running tool. In 38 scenarios, the model called a tool once, for the wrong sport. 14 of 34 M1 scenarios pass code checks, with semantic checks unscored. Chat needs the local model and is not given today's date |
+| Rust measures with citations | Built (M1-6) | `crates/effortline-core/src/toolset.rs` and its tests: find, read, and compute for every sport, with `ANALYSIS_VERSION` | No device, cadence, or power measures. The old running comparison command is still registered but unused by the UI |
+| Free-form chat grounded in the athlete's data | Partial | `training_chat` and `chat_tools.rs` in `apps/desktop/src-tauri/src/`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | Three read tools (M1-8). Chat-only code checks pass in 29 of 38 scenarios, with semantic checks unscored. Wrong windows for phrases such as "last month". Chat needs the local model |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
 | Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
 | Library browsing | Planned | None | Not built |
@@ -118,7 +118,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-6 A small, sport-agnostic toolset
 
-- **Status:** built in the core (2026-11-10): `find_activities`, `read_activity`, and `compute` in `toolset.rs`, with tests on a synthetic multi-sport library. The chat now runs in Rust ([D11](../decisions/README.md#d11-agent-harness)), so the tools are registered as chat tools in M1-8 instead of being exposed as Tauri commands. Typed requests with unknown-field rejection live at that boundary. The running comparison stays until M1-8 moves the chat to `compute`.
+- **Status:** built in the core (2026-11-10): `find_activities`, `read_activity`, and `compute` in `toolset.rs`, with tests on a synthetic multi-sport library. The chat now runs in Rust ([D11](../decisions/README.md#d11-agent-harness)), so the tools are registered as chat tools in M1-8 instead of being exposed as Tauri commands. Typed requests with unknown-field rejection live at that boundary. M1-8 moved the chat to these tools; removing the unused running comparison command is a follow-up.
 - **Prerequisites:** M1-5.
 - **Change:** three read tools in the core, exposed as typed Tauri commands. **Find activities** filters by sport, date range, and simple ranges, and returns summaries with source IDs. **Read an activity** returns one summary and bounded, downsampled samples with their coverage. **Compute** runs one measure from a closed list, such as a median, total, or two-period comparison, over a selection, and returns the value, its coverage, its citations, and an analysis version. The running comparison becomes one compute request.
 - **Acceptance:** every tool rejects unknown fields and out-of-range limits. Results are bounded. Missing values are reported, never estimated. Citations resolve to source activities. A rule change without a version change fails a test. Adding a sport needs no new tool.
@@ -135,7 +135,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-8 Ship reliable tool use in chat
 
-- **Status:** partly shipped. The chat runs native tool calling with the running tool (2026-11-10); the M1-6 toolset and the repeated-run thresholds remain.
+- **Status:** partly built. The chat runs native tool calling with the M1-6 read toolset (2026-11-10, in review). Chat-only code checks: 29 of 38 with Qwen3-1.7B, 31 of 38 with Qwen3-4B ([D11](../decisions/README.md#d11-agent-harness)). The repeated-run thresholds and a scored run remain.
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
 - **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.

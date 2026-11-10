@@ -76,8 +76,10 @@ pub(super) struct ScenarioResult {
 pub(super) struct RunResult {
     pub(super) outcome: Outcome,
     pub(super) harness_error: Option<HarnessError>,
-    /// Diagnostics for a reader: model decisions and failed code checks.
+    /// Diagnostics for a reader: model decisions, tool calls, and failed code checks.
     pub(super) decisions: Vec<String>,
+    #[serde(default)]
+    pub(super) tool_calls: Vec<String>,
     pub(super) failed_checks: Vec<String>,
     pub(super) semantic: Vec<SemanticResult>,
     pub(super) elapsed_ms: u64,
@@ -410,6 +412,7 @@ mod tests {
             outcome,
             harness_error: None,
             decisions: Vec::new(),
+            tool_calls: Vec::new(),
             failed_checks: Vec::new(),
             semantic: Vec::new(),
             elapsed_ms: 0,

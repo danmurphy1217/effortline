@@ -236,8 +236,13 @@ pub enum Measure {
 pub struct MeasureValue {
     /// `None` when no selected activity had the data the measure needs.
     pub value: Option<f64>,
-    /// Activities that contributed, cited by source ID, oldest first.
+    /// Activities that contributed, cited by source ID, oldest first. A longest measure cites
+    /// only the longest activity.
     pub citations: Vec<String>,
+    /// For a longest measure, the activity that set it.
+    pub longest: Option<ActivityRow>,
+    /// Selected activities that had the needed data.
+    pub used: usize,
     /// Selected activities that lacked the needed data.
     pub missing: usize,
 }
@@ -311,7 +316,24 @@ fn measure_value(
             citations.push(source_id(&overview.identity));
         }
     }
-    let missing = selected.len() - values.len();
+    let used = values.len();
+    let missing = selected.len() - used;
+    let mut longest = None;
+    if matches!(measure, Measure::LongestDistance | Measure::LongestDuration) {
+        let best = values
+            .iter()
+            .enumerate()
+            .max_by(|left, right| left.1.total_cmp(right.1))
+            .map(|(index, _)| index);
+        if let Some(index) = best {
+            let id = citations.swap_remove(index);
+            longest = selected
+                .iter()
+                .find(|overview| source_id(&overview.identity) == id)
+                .map(|overview| ActivityRow::from(*overview));
+            citations = vec![id];
+        }
+    }
     let value = match measure {
         _ if values.is_empty() => None,
         Measure::Count
@@ -331,6 +353,8 @@ fn measure_value(
         },
         citations,
         missing,
+        used,
+        longest,
     })
 }
 

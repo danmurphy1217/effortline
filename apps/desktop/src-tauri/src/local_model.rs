@@ -775,6 +775,15 @@ pub(crate) struct NativeFunctionCall {
     pub(crate) arguments: String,
 }
 
+/// Whether the model may call a tool in one model turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolUse {
+    /// The model chooses whether to call a tool.
+    Allowed,
+    /// The tools stay in the prompt, but the model must reply in text.
+    ReplyOnly,
+}
+
 /// The model's reply, parsed by llama.cpp's parser for this chat format.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct NativeAssistantOutput {
@@ -787,7 +796,7 @@ pub(crate) struct NativeAssistantOutput {
 #[cfg(target_os = "macos")]
 mod llama_runtime {
     use super::*;
-    use llama_cpp_4::chat::{ChatApplyParams, ChatTemplates};
+    use llama_cpp_4::chat::{ChatApplyParams, ChatTemplates, ToolChoice};
     use llama_cpp_4::common_sampler::{CommonSampler, CommonSamplerParams, GrammarSource};
     use llama_cpp_4::context::params::LlamaContextParams;
     use llama_cpp_4::llama_backend::LlamaBackend;
@@ -926,6 +935,7 @@ mod llama_runtime {
             &self,
             messages: &[NativeChatMessage],
             tools_json: &str,
+            tool_use: ToolUse,
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<NativeAssistantOutput, LocalModelError> {
             let vocab = self.model.get_vocab();
@@ -946,6 +956,10 @@ mod llama_runtime {
                 .apply(
                     &ChatApplyParams::new(messages_json)
                         .with_tools(tools_json)
+                        .with_tool_choice(match tool_use {
+                            ToolUse::Allowed => ToolChoice::Auto,
+                            ToolUse::ReplyOnly => ToolChoice::None,
+                        })
                         .with_enable_thinking(false),
                 )
                 .map_err(|_| LocalModelError::InferenceFailed)?;
@@ -1137,15 +1151,17 @@ impl ChatModel {
         &self,
         messages: &[NativeChatMessage],
         tools_json: &str,
+        tool_use: ToolUse,
         on_stage: &mut dyn FnMut(LocalModelStage),
     ) -> Result<NativeAssistantOutput, LocalModelError> {
         #[cfg(target_os = "macos")]
         {
-            self.session.native_chat(messages, tools_json, on_stage)
+            self.session
+                .native_chat(messages, tools_json, tool_use, on_stage)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (messages, tools_json, on_stage);
+            let _ = (messages, tools_json, tool_use, on_stage);
             Err(LocalModelError::InferenceFailed)
         }
     }

@@ -8,19 +8,26 @@
 //!   development-only benchmark.
 
 use super::{sha256_hex, LlamaSession, LocalModelStage};
+use crate::chat_tools::{tools_json, LibraryTools, TOOL_DESCRIPTIONS};
 use crate::investigation::{
-    chat_tools_json, run_training_chat_turn, ChatModelFailure, TrainingChatError,
-    TrainingChatResponse, TrainingChatSession, CHAT_SYSTEM_PROMPT, COMPARE_RUNNING_DESCRIPTION,
+    run_training_chat_turn, ChatModelFailure, TrainingChatResponse, TrainingChatSession,
+    CHAT_SYSTEM_PROMPT,
 };
-use effortline_core::investigation::investigate_recent_running;
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
 
 /// A hash of the prompt texts the model sees in the native and pi harnesses.
 pub(super) fn native_prompt_sha256() -> String {
     sha256_hex(&format!(
-        "{CHAT_SYSTEM_PROMPT}\n{COMPARE_RUNNING_DESCRIPTION}"
+        "{CHAT_SYSTEM_PROMPT}\n{}",
+        TOOL_DESCRIPTIONS.join("\n")
     ))
+}
+
+/// The evaluation's "today", as the chat's date line writes it.
+pub(super) fn eval_today() -> String {
+    let (year, month, day) = super::fixtures::EVAL_TODAY.civil();
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// What a harness returns for one scenario turn.
@@ -29,6 +36,8 @@ pub(super) struct HarnessTurn {
     pub(super) response: TrainingChatResponse,
     /// Model decisions in order. Diagnostic only.
     pub(super) decisions: Vec<&'static str>,
+    /// Each tool call as its name and the arguments the model wrote. Diagnostic only.
+    pub(super) tool_calls: Vec<String>,
     pub(super) stages: Vec<LocalModelStage>,
     /// Set when the harness itself failed. The run is ungraded, never a pass or a product
     /// failure.
@@ -81,20 +90,26 @@ impl ChatHarness for RustNativeTools<'_> {
         for (user, assistant) in history {
             chat.commit_turn((*user).into(), (*assistant).into());
         }
-        let tools_json = chat_tools_json();
+        let tools_json = tools_json();
+        let mut tools = LibraryTools::new(library, Default::default(), &eval_today());
         let mut decisions = Vec::new();
+        let mut tool_calls = Vec::new();
         let mut error = None;
         let mut stages = Vec::new();
         let response = run_training_chat_turn(
             &mut chat,
             message.into(),
-            &mut |messages| {
+            &eval_today(),
+            &mut |messages, tool_use| {
                 let mut on_stage = |stage| stages.push(stage);
                 match self
                     .session
-                    .native_chat(messages, &tools_json, &mut on_stage)
+                    .native_chat(messages, &tools_json, tool_use, &mut on_stage)
                 {
                     Ok(output) => {
+                        tool_calls.extend(output.tool_calls.iter().map(|call| {
+                            format!("{} {}", call.function.name, call.function.arguments)
+                        }));
                         decisions.push(if output.tool_calls.is_empty() {
                             "reply"
                         } else {
@@ -108,14 +123,12 @@ impl ChatHarness for RustNativeTools<'_> {
                     }
                 }
             },
-            &mut || {
-                investigate_recent_running(library)
-                    .map_err(|failure| TrainingChatError::Library(failure.into()))
-            },
+            &mut tools,
         );
         HarnessTurn {
             response,
             decisions,
+            tool_calls,
             stages,
             error,
         }
