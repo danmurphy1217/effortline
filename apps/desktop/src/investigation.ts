@@ -33,8 +33,8 @@ export type InvestigationRequest = { version: 1 };
 
 export type TrainingChatReply = {
   text: string;
-  kind: "general" | "evidence" | "clarification";
-  origin: "model" | "rust";
+  kind: "general" | "evidence";
+  origin: "model";
   citations: string[];
 };
 

@@ -5,11 +5,12 @@
 //! runs the agent loop and sees one tool, the running comparison. Rust runs that tool, owns all
 //! athlete data, and shows its evidence the way the Rust orchestration does.
 
-use super::harness::{
-    native_prompt_sha256, run_tool, ChatHarness, HarnessError, HarnessTurn,
-    COMPARE_RUNNING_DESCRIPTION, COMPARE_RUNNING_TOOL, NATIVE_SYSTEM_PROMPT,
+use super::harness::{native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
+use crate::investigation::{
+    free_text_chat_response, run_chat_tool, ChatEvidence, TrainingChatError, CHAT_SYSTEM_PROMPT,
+    COMPARE_RUNNING_DESCRIPTION, COMPARE_RUNNING_TOOL,
 };
-use crate::investigation::{free_text_chat_response, ChatEvidence};
+use effortline_core::investigation::investigate_recent_running;
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -172,7 +173,7 @@ impl PiHarness {
     ) -> Result<(Option<String>, Option<ChatEvidence>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
         runner.send(&RunnerInput::Turn {
-            system_prompt: NATIVE_SYSTEM_PROMPT,
+            system_prompt: CHAT_SYSTEM_PROMPT,
             tool: ToolSpec {
                 name: COMPARE_RUNNING_TOOL,
                 description: COMPARE_RUNNING_DESCRIPTION,
@@ -201,7 +202,10 @@ impl PiHarness {
             match runner.receive()? {
                 RunnerOutput::ToolCall { call_id, name } => {
                     decisions.push("call_tool");
-                    let outcome = run_tool(library, &name);
+                    let outcome = run_chat_tool(&name, &mut || {
+                        investigate_recent_running(library)
+                            .map_err(|failure| TrainingChatError::Library(failure.into()))
+                    });
                     if outcome.evidence.is_some() {
                         evidence = outcome.evidence;
                     }

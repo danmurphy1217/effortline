@@ -113,8 +113,8 @@ type ChatTranscriptItem = {
   id: number;
   role: "user" | "assistant";
   text: string;
-  kind?: "general" | "evidence" | "clarification" | "error";
-  origin?: "model" | "rust";
+  kind?: "general" | "evidence" | "error";
+  origin?: "model";
   citations?: string[];
   evidence?: RunningInvestigationResponse | null;
 };
@@ -953,9 +953,7 @@ function App() {
               <div className="assistant-answer" key={item.id}>
                 {item.kind === "evidence" && (
                   <small className="chat-reply-origin">
-                    {item.origin === "model"
-                      ? "Possible interpretation · local model"
-                      : "Measured summary · Effortline"}
+                    Possible interpretation · local model
                   </small>
                 )}
                 <p>{item.text}</p>
