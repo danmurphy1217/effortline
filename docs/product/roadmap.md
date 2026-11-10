@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-6](#m1-6-a-small-sport-agnostic-toolset). M1-5 is in review. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat already uses native tool calling in Rust.
+- **Next slice:** [M1-8](#m1-8-ship-reliable-tool-use-in-chat): register the M1-6 tools in the chat. M1-5 and M1-6 are in review. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat already uses native tool calling in Rust.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -118,6 +118,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-6 A small, sport-agnostic toolset
 
+- **Status:** built in the core (2026-11-10): `find_activities`, `read_activity`, and `compute` in `toolset.rs`, with tests on a synthetic multi-sport library. The chat now runs in Rust ([D11](../decisions/README.md#d11-agent-harness)), so the tools are registered as chat tools in M1-8 instead of being exposed as Tauri commands. Typed requests with unknown-field rejection live at that boundary. The running comparison stays until M1-8 moves the chat to `compute`.
 - **Prerequisites:** M1-5.
 - **Change:** three read tools in the core, exposed as typed Tauri commands. **Find activities** filters by sport, date range, and simple ranges, and returns summaries with source IDs. **Read an activity** returns one summary and bounded, downsampled samples with their coverage. **Compute** runs one measure from a closed list, such as a median, total, or two-period comparison, over a selection, and returns the value, its coverage, its citations, and an analysis version. The running comparison becomes one compute request.
 - **Acceptance:** every tool rejects unknown fields and out-of-range limits. Results are bounded. Missing values are reported, never estimated. Citations resolve to source activities. A rule change without a version change fails a test. Adding a sport needs no new tool.

@@ -323,6 +323,44 @@ impl ActivityLibrary {
             .collect()
     }
 
+    /// One row per saved activity, newest first, with sample coverage counted in SQL so that
+    /// filtering never loads sample rows.
+    pub fn activity_overviews(&self) -> Result<Vec<ActivityOverview>, LibraryError> {
+        let mut statement = self.database.prepare(
+            "SELECT a.source_sha256, a.sport, a.start_unix_ms, a.end_unix_ms, a.total_distance_m, \
+             count(s.sample_index), count(s.heart_rate_bpm), count(s.altitude_m) \
+             FROM activities a LEFT JOIN samples s ON s.source_sha256 = a.source_sha256 \
+             GROUP BY a.source_sha256 ORDER BY a.start_unix_ms DESC, a.source_sha256 DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<f64>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (hash, sport, start, end, distance, samples, heart_rate, altitude) = row?;
+            let count = |value: i64| usize::try_from(value).map_err(|_| LibraryError::Incomplete);
+            Ok(ActivityOverview {
+                identity: source_identity(hash)?,
+                sport: sport_from_code(sport).ok_or(LibraryError::Incomplete)?,
+                start_unix_ms: start,
+                end_unix_ms: end,
+                total_distance_m: distance,
+                sample_count: count(samples)?,
+                heart_rate_samples: count(heart_rate)?,
+                altitude_samples: count(altitude)?,
+            })
+        })
+        .collect()
+    }
+
     /// Load the six newest running activities that have a usable distance and duration.
     /// Original bytes are authenticated before an activity can be used as evidence.
     pub fn recent_running_activities(&self) -> Result<Vec<ImportedActivity>, LibraryError> {
@@ -661,6 +699,19 @@ fn save_activity(
         }
     }
     Ok(())
+}
+
+/// A saved activity's stored facts and sample coverage, without its samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityOverview {
+    pub identity: SourceIdentity,
+    pub sport: Sport,
+    pub start_unix_ms: i64,
+    pub end_unix_ms: i64,
+    pub total_distance_m: Option<f64>,
+    pub sample_count: usize,
+    pub heart_rate_samples: usize,
+    pub altitude_samples: usize,
 }
 
 /// Stored sport codes. Version 1 used 0, 1, and 2 with the same meanings.
