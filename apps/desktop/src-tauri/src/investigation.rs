@@ -1234,6 +1234,10 @@ mod tests {
             "a cut list says how to see more"
         );
         assert!(
+            listed.contains("\"device\":\"manufacturer 1, product "),
+            "the model sees the recording device"
+        );
+        assert!(
             !source_ids.iter().any(|id| listed.contains(id.as_str())),
             "the model sees aliases, not source hashes"
         );
@@ -1259,13 +1263,34 @@ mod tests {
         let (_, seen, _) = scripted_turn(
             &mut session,
             &library,
+            "How is my time split across sports?",
+            vec![
+                Ok(tool_call_with(
+                    crate::chat_tools::COMPUTE_MEASURE,
+                    r#"{"measure":"total_duration","by_sport":true}"#,
+                )),
+                Ok(text_reply("All running.")),
+            ],
+        );
+        let Some(NativeChatMessage::Tool { content: split, .. }) = seen[1].last() else {
+            panic!("the model should see the split");
+        };
+        assert!(
+            split.contains("\"by_sport\":[{\"sport\":\"running\"")
+                && split.contains("\"share_percent\":100.0"),
+            "one sport holds the whole share: {split}"
+        );
+
+        let (_, seen, _) = scripted_turn(
+            &mut session,
+            &library,
             "And why?",
             vec![Ok(text_reply("Rest."))],
         );
         assert_eq!(
             seen[0].len(),
-            6,
-            "system, two earlier turns, and the new message"
+            8,
+            "system, three earlier turns, and the new message"
         );
     }
 

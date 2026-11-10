@@ -4,7 +4,7 @@
 //! sport needs no new tool.
 
 use crate::fit_import::{ImportedActivity, SourceIdentity, Sport};
-use crate::library::{ActivityLibrary, ActivityOverview, LibraryError};
+use crate::library::{ActivityLibrary, ActivityOverview, DeviceId, LibraryError};
 
 /// Bump this when any measure's rule changes. A test pins the measures to this version.
 pub const ANALYSIS_VERSION: u32 = 1;
@@ -101,6 +101,7 @@ pub struct ActivityRow {
     pub sample_count: usize,
     pub heart_rate_coverage: f64,
     pub altitude_coverage: f64,
+    pub device: Option<DeviceId>,
 }
 
 impl From<&ActivityOverview> for ActivityRow {
@@ -121,6 +122,7 @@ impl From<&ActivityOverview> for ActivityRow {
             sample_count: activity.sample_count,
             heart_rate_coverage: coverage(activity.heart_rate_samples),
             altitude_coverage: coverage(activity.altitude_samples),
+            device: activity.device,
         }
     }
 }
@@ -281,6 +283,69 @@ pub fn compute(
         comparison: comparison.map(value).transpose()?,
         analysis_version: ANALYSIS_VERSION,
     })
+}
+
+/// One sport's part of a selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SportValue {
+    pub sport: Sport,
+    pub value: MeasureValue,
+    /// This sport's percent of the selection's total, for measures that add up (count, totals).
+    pub share_percent: Option<f64>,
+}
+
+/// The canonical sports in the order a split lists them.
+const SPORTS: [Sport; 9] = [
+    Sport::Running,
+    Sport::Cycling,
+    Sport::Swimming,
+    Sport::Walking,
+    Sport::Hiking,
+    Sport::Rowing,
+    Sport::CrossCountrySkiing,
+    Sport::Other,
+    Sport::Unknown,
+];
+
+/// Compute one measure for each sport in a selection that has activities. The selection's own
+/// sport, if set, limits the split to that sport.
+pub fn compute_by_sport(
+    library: &ActivityLibrary,
+    measure: Measure,
+    selection: &ActivityFilter,
+) -> Result<Vec<SportValue>, ToolError> {
+    selection.validate()?;
+    let overviews = library.activity_overviews()?;
+    let mut values = Vec::new();
+    for sport in SPORTS {
+        let mut selected: Vec<&ActivityOverview> = overviews
+            .iter()
+            .filter(|activity| activity.sport == sport && selection.matches(activity))
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        selected.reverse();
+        values.push(SportValue {
+            sport,
+            value: measure_value(library, measure, &selected)?,
+            share_percent: None,
+        });
+    }
+    let adds_up = matches!(
+        measure,
+        Measure::Count
+            | Measure::TotalDistance
+            | Measure::TotalDuration
+            | Measure::TotalElevationGain
+    );
+    let total: f64 = values.iter().filter_map(|part| part.value.value).sum();
+    if adds_up && total > 0.0 {
+        for part in &mut values {
+            part.share_percent = part.value.value.map(|value| value / total * 100.0);
+        }
+    }
+    Ok(values)
 }
 
 fn measure_value(
