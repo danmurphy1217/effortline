@@ -2,6 +2,7 @@
 //! catalog facts in `docs/engineering/chat-eval-scenarios.md` are computed from them.
 
 use crate::library_save::synthetic_support::{synthetic_activity, SyntheticActivity};
+use effortline_core::fit_import::Sport;
 use effortline_core::library::{
     ActivityLibrary, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
@@ -77,6 +78,16 @@ impl EvalSport {
             Self::Ride => 2,
             Self::Swim => 5,
             Self::Hike => 17,
+        }
+    }
+
+    /// The canonical sport that the importer derives from this activity's FIT sport.
+    pub(super) const fn canonical_sport(self) -> Sport {
+        match self {
+            Self::Run | Self::TrailRun => Sport::Running,
+            Self::Ride => Sport::Cycling,
+            Self::Swim => Sport::Swimming,
+            Self::Hike => Sport::Hiking,
         }
     }
 
@@ -387,6 +398,7 @@ impl AthleteTemplate {
                 let start_time = (spec.day.start_unix_ms() / 1000 - FIT_EPOCH_UNIX_SECONDS) as u32;
                 let bytes = synthetic_activity(&SyntheticActivity {
                     fit_sport: spec.sport.fit_sport(),
+                    fit_sub_sport: None,
                     start_time,
                     duration_seconds: spec.duration_s,
                     distance_centimeters: (spec.distance_m * 100.0).round() as u32,
@@ -472,7 +484,6 @@ pub(super) fn total_s(activities: &[ActivitySpec]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use effortline_core::fit_import::Sport;
 
     #[test]
     fn calendar_days_round_trip() {
@@ -509,13 +520,11 @@ mod tests {
                     .expect("saved activity is listed");
                 let record = library.find_activity(&identity).unwrap().unwrap();
                 let spec = saved.spec;
-                // Until M1-5, the importer keeps only running distinct from other sports.
-                let expected_sport = if spec.sport.is_running() {
-                    Sport::Running
-                } else {
-                    Sport::Other
-                };
-                assert_eq!(record.data.sport, expected_sport, "{athlete:?} {spec:?}");
+                assert_eq!(
+                    record.data.sport,
+                    spec.sport.canonical_sport(),
+                    "{athlete:?} {spec:?}"
+                );
                 assert_eq!(record.data.start_unix_ms, spec.day.start_unix_ms());
                 assert_eq!(
                     record.data.end_unix_ms - record.data.start_unix_ms,

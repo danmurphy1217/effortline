@@ -59,12 +59,61 @@ pub struct ActivitySource {
     pub provenance: FitProvenance,
 }
 
-/// Sport from the session message. Only `Running` is suitable for the first comparison.
+/// Canonical sport, derived from the session's FIT sport and sub-sport by `canonical_sport`.
+/// The raw FIT codes are kept in `ActivityData`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sport {
     Running,
+    Cycling,
+    Swimming,
+    Walking,
+    Hiking,
+    Rowing,
+    CrossCountrySkiing,
+    /// A FIT sport outside the canonical list.
     Other,
+    /// The file has no session sport.
     Unknown,
+}
+
+// FIT profile values (fitparser 0.11, `Sport` and `SubSport`).
+const FIT_RUNNING: u8 = 1;
+const FIT_CYCLING: u8 = 2;
+const FIT_FITNESS_EQUIPMENT: u8 = 4;
+const FIT_SWIMMING: u8 = 5;
+const FIT_WALKING: u8 = 11;
+const FIT_CROSS_COUNTRY_SKIING: u8 = 12;
+const FIT_ROWING: u8 = 15;
+const FIT_HIKING: u8 = 17;
+const FIT_SUB_TREADMILL: u8 = 1;
+const FIT_SUB_SPIN: u8 = 5;
+const FIT_SUB_INDOOR_CYCLING: u8 = 6;
+const FIT_SUB_INDOOR_ROWING: u8 = 14;
+const FIT_SUB_INDOOR_WALKING: u8 = 27;
+const FIT_SUB_INDOOR_RUNNING: u8 = 45;
+
+/// Map a FIT session sport and sub-sport to a canonical sport. Gym equipment that a device
+/// records as `fitness_equipment` uses its sub-sport, such as a treadmill or an indoor bike.
+pub fn canonical_sport(fit_sport: Option<u8>, fit_sub_sport: Option<u8>) -> Sport {
+    match (fit_sport, fit_sub_sport) {
+        (None, _) => Sport::Unknown,
+        (Some(FIT_RUNNING), _) => Sport::Running,
+        (Some(FIT_CYCLING), _) => Sport::Cycling,
+        (Some(FIT_SWIMMING), _) => Sport::Swimming,
+        (Some(FIT_WALKING), _) => Sport::Walking,
+        (Some(FIT_HIKING), _) => Sport::Hiking,
+        (Some(FIT_ROWING), _) => Sport::Rowing,
+        (Some(FIT_CROSS_COUNTRY_SKIING), _) => Sport::CrossCountrySkiing,
+        (Some(FIT_FITNESS_EQUIPMENT), Some(FIT_SUB_TREADMILL | FIT_SUB_INDOOR_RUNNING)) => {
+            Sport::Running
+        }
+        (Some(FIT_FITNESS_EQUIPMENT), Some(FIT_SUB_SPIN | FIT_SUB_INDOOR_CYCLING)) => {
+            Sport::Cycling
+        }
+        (Some(FIT_FITNESS_EQUIPMENT), Some(FIT_SUB_INDOOR_ROWING)) => Sport::Rowing,
+        (Some(FIT_FITNESS_EQUIPMENT), Some(FIT_SUB_INDOOR_WALKING)) => Sport::Walking,
+        (Some(_), _) => Sport::Other,
+    }
 }
 
 /// An observed FIT sample. Optional values are absent, never imputed.
@@ -74,6 +123,8 @@ pub struct ActivitySample {
     pub distance_m: Option<f64>,
     pub speed_m_s: Option<f64>,
     pub heart_rate_bpm: Option<u8>,
+    /// Enhanced altitude when the file has it, otherwise altitude.
+    pub altitude_m: Option<f64>,
 }
 
 /// Imported source facts. The time range encloses all samples and any wider session bounds.
@@ -81,6 +132,9 @@ pub struct ActivitySample {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivityData {
     pub sport: Sport,
+    /// The session's raw FIT sport and sub-sport codes, when present.
+    pub fit_sport: Option<u8>,
+    pub fit_sub_sport: Option<u8>,
     pub start_unix_ms: i64,
     pub end_unix_ms: i64,
     pub total_distance_m: Option<f64>,
@@ -134,7 +188,8 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
     let mut saw_crc = false;
     let mut file_type = None;
     let mut provenance = FitProvenance::default();
-    let mut sport = Sport::Unknown;
+    let mut fit_sport = None;
+    let mut fit_sub_sport = None;
     let mut session_start = None;
     let mut session_end = None;
     let mut session_count = 0;
@@ -208,6 +263,14 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                 let raw_manufacturer = raw.get(&1).and_then(uint16_value);
                 let raw_product = raw.get(&2).and_then(uint16_value);
                 let raw_sport = raw.get(&5).and_then(enum_value);
+                let raw_sub_sport = raw.get(&6).and_then(enum_value);
+                // FIT altitude uses a scale of 5 and an offset of 500 m.
+                let raw_altitude = raw
+                    .get(&78)
+                    .and_then(uint32_value)
+                    .map(f64::from)
+                    .or_else(|| raw.get(&2).and_then(uint16_value).map(f64::from))
+                    .map(|value| value / 5.0 - 500.0);
                 let raw_distance = raw.get(&5).and_then(uint32_value);
                 let raw_speed = raw
                     .get(&73)
@@ -278,11 +341,8 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                         if session_count > 1 {
                             return Err(ImportError::Unsupported);
                         }
-                        sport = match raw_sport {
-                            Some(1) => Sport::Running,
-                            Some(_) => Sport::Other,
-                            None => Sport::Unknown,
-                        };
+                        fit_sport = raw_sport;
+                        fit_sub_sport = raw_sub_sport;
                         session_start = (has_start_time && !invalid_session_start)
                             .then(|| standard_field(standard, 2, "").and_then(timestamp_ms))
                             .flatten();
@@ -322,6 +382,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                             distance_m,
                             speed_m_s,
                             heart_rate_bpm: raw_heart_rate,
+                            altitude_m: raw_altitude,
                         });
                     }
                     _ => {}
@@ -364,7 +425,9 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
             provenance,
         },
         data: ActivityData {
-            sport,
+            sport: canonical_sport(fit_sport, fit_sub_sport),
+            fit_sport,
+            fit_sub_sport,
             start_unix_ms,
             end_unix_ms,
             total_distance_m,

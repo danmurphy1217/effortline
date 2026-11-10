@@ -72,6 +72,12 @@ impl From<ImportError> for PreviewError {
 #[serde(rename_all = "snake_case")]
 enum PreviewSport {
     Running,
+    Cycling,
+    Swimming,
+    Walking,
+    Hiking,
+    Rowing,
+    CrossCountrySkiing,
     Other,
     Unknown,
 }
@@ -80,6 +86,12 @@ impl From<Sport> for PreviewSport {
     fn from(sport: Sport) -> Self {
         match sport {
             Sport::Running => Self::Running,
+            Sport::Cycling => Self::Cycling,
+            Sport::Swimming => Self::Swimming,
+            Sport::Walking => Self::Walking,
+            Sport::Hiking => Self::Hiking,
+            Sport::Rowing => Self::Rowing,
+            Sport::CrossCountrySkiing => Self::CrossCountrySkiing,
             Sport::Other => Self::Other,
             Sport::Unknown => Self::Unknown,
         }

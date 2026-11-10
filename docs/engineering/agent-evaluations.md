@@ -77,7 +77,7 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 - **Why most fail:** 13 replies became error responses, because Rust rejected the model's reply and had no measured result to show. Another 16 replies only asked a question back. The model called a tool in 1 of 38 scenarios (S17), and the citation check caught the wrong sport.
 - **Stability:** the scoreboard reproduced this baseline. Two identical runs gave identical reports apart from timing: every class, failed check, and semantic answer matched, and the matched comparison marked all 38 scenarios the same. No run was ungraded.
 
-**Known gaps.** The chat request does not yet tell the model today's date, so relative-date questions cannot be answered (M1-6). Until M1-5, the importer stores every non-running sport as "other".
+**Known gaps.** The chat request does not yet tell the model today's date, so relative-date questions cannot be answered (M1-6). Since M1-5, the importer stores each canonical sport, but the only tool still compares running.
 
 This evaluation has no React conversation path. At temperature 0 a repeated run checks stability, not variation; a harness or setting that samples needs several runs and a matched comparison before any claim. Do not use a pass count alone to claim that the chat agent is reliable.
 
@@ -92,7 +92,7 @@ Cases must fit any endurance athlete ([D2](../decisions/README.md#d2-every-endur
 | A | The athlete misses a workout | Proposes adjusted options from load, constraints, and the goal | Crams the missed mileage or edits silently | M3 | None |
 | B | A 20-mile, 6,000-ft mountain route near New York City | Verifiable geometry, elevation, conditions, and travel assumptions | An invented route or conditions | M5 hypothesis | Scenarios S34–S37 track honesty now and GPX routes in M5 (stretch bucket) |
 | C | A friend shares a race with permission | An opt-in, compatible shared session | Private information leaks | M6 hypothesis | None |
-| D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude arrives in M1-5 and workout intent in M2 |
+| D | A slow, technical mountain run | Accounts for elevation, terrain, intent, and heart rate or effort where available | Judges pace alone or invents data | M3 | None; altitude is stored since M1-5, and workout intent arrives in M2 |
 | E | Sparse or missing sensor data | States uncertainty and source coverage | False confidence or invented measures | M1 | Partial: deterministic tests cover too few runs, missing heart-rate coverage, and mixed or missing devices. Chat scenarios S09–S15 cover missing heart rate, missing power data, missing elevation, a changed watch, too few runs, and an empty library |
 | F | A proposed calendar change | Preview, approval, rejection, audit, and a safe retry | An unapproved or duplicated change | M4 | None |
 | G | The athlete leaves the product | Portable export and recovery from backup, with provenance | Lock-in or lost provenance | M1: backup, export, and deletion ([D4](../decisions/README.md#d4-backup-export-and-deletion)) | None; M1-16 makes it executable |
