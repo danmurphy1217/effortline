@@ -6,6 +6,8 @@ Read the product architecture and the manual for the model feature before you ed
 
 Do not change prompt text just because a reply or evaluation failed. Check the model request, tool schema and description, tool result, parser, and evaluation first. Fix code or missing data in its owning layer. Put required behavior such as allowed tools, valid IDs, limits, and permissions in typed code and schemas. Use prompt text for judgment and wording that code cannot enforce.
 
+Do not restrict what the agent says with code rules ([D11](../decisions/README.md#d11-agent-harness)). Its abilities come from the tools Rust provides; its behavior comes from a short system prompt and clear tool descriptions, checked with evaluations. Describe each tool as you would to a new teammate: what it does, when to use it, what it returns, and what it cannot do. Keep the prompt free of rules that conflict.
+
 Add prompt text only when a repeatable failure shows that the model needs guidance. First remove or revise a rule that already covers the behavior. Keep each rule in one place. Do not add text to work around a bug, an evaluation problem, a provider setting, or an open product decision.
 
 ## Write for people
