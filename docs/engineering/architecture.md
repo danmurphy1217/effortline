@@ -130,7 +130,7 @@ While checking, the preview has no Save action. A confirmed match shows **Alread
 
 This section describes the current chat. M1 replaces its single tool with the [toolset](#toolset).
 
-The chat accepts free-form messages. It does not route exact questions or use canned question flows. A version-1 Tauri command keeps a bounded, in-memory conversation and gives a local model a fixed set of typed actions: reply, ask one clarifying question, or call a registered Rust training tool. The model cannot create tools or read storage. New tools require a code change and a typed contract.
+The chat accepts free-form messages. It does not route exact questions or use canned question flows. A version-1 Tauri command keeps a bounded, in-memory conversation. The local model sees the registered Rust tools in its own chat format, may call them, and replies in free text ([D11](../decisions/README.md#d11-agent-harness)). The model cannot create tools or read storage. New tools require a code change and a typed contract.
 
 The first registered tool compares recent running. A version-1 Tauri command calls the Rust core; React does not read library files or calculate measures. The core selects at most the six newest records with running sport, positive recorded distance, and positive elapsed duration. Ordering is by activity start time, then source hash for stable ties. It compares the median per-run pace from the newest three with the median from the three before them. Pace uses recorded session distance and elapsed duration. A negative percentage means the recent median pace is faster.
 

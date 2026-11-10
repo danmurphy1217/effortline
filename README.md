@@ -11,7 +11,7 @@ Effortline has no tester release yet. On `main`, the desktop app can:
 - Preview one FIT file and save it, or import up to 32 FIT files at once.
 - Store activities in an encrypted local library. The library key stays in the macOS Keychain.
 - Download an optional local model after the user asks, verify it, and remove it.
-- Chat about training. The model can reply, ask a clarifying question, or call one Rust tool. The tool compares the median pace of the three newest eligible runs with the three before them. It reports heart-rate coverage and device limits, and cites each source activity. Missing data stays missing.
+- Chat about health and training. The model can reply or call one Rust tool. The tool compares the median pace of the three newest eligible runs with the three before them. It reports heart-rate coverage and device limits, and cites each source activity. Missing data stays missing.
 
 Known limits:
 
