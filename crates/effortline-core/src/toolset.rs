@@ -1,0 +1,418 @@
+//! The sport-agnostic read toolset (M1-6): find activities, read one activity, and compute one
+//! measure over a selection. Every result is bounded, reports missing values instead of
+//! estimating them, and cites the source activities it used. Sport is a parameter, so a new
+//! sport needs no new tool.
+
+use crate::fit_import::{ImportedActivity, SourceIdentity, Sport};
+use crate::library::{ActivityLibrary, ActivityOverview, LibraryError};
+
+/// Bump this when any measure's rule changes. A test pins the measures to this version.
+pub const ANALYSIS_VERSION: u32 = 1;
+pub const MAX_FIND_RESULTS: usize = 50;
+pub const MAX_READ_SAMPLES: usize = 200;
+/// An activity needs this many heart-rate samples before its median heart rate counts.
+pub const HEART_RATE_MIN_SAMPLES: usize = 10;
+
+#[derive(Debug)]
+pub enum ToolError {
+    /// A request field is out of range; the value names the field.
+    InvalidRequest(&'static str),
+    /// No saved activity has this source ID.
+    NotFound,
+    Library(LibraryError),
+}
+
+impl From<LibraryError> for ToolError {
+    fn from(error: LibraryError) -> Self {
+        Self::Library(error)
+    }
+}
+
+/// Which activities a tool looks at. Every bound is optional. Time bounds are Unix
+/// milliseconds: `from` is inclusive and `to` is exclusive, both on the activity's start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActivityFilter {
+    pub sport: Option<Sport>,
+    pub from_unix_ms: Option<i64>,
+    pub to_unix_ms: Option<i64>,
+    pub min_distance_m: Option<f64>,
+    pub max_distance_m: Option<f64>,
+    pub min_duration_seconds: Option<u64>,
+    pub max_duration_seconds: Option<u64>,
+}
+
+impl ActivityFilter {
+    fn validate(&self) -> Result<(), ToolError> {
+        if let (Some(from), Some(to)) = (self.from_unix_ms, self.to_unix_ms) {
+            if from >= to {
+                return Err(ToolError::InvalidRequest("date range"));
+            }
+        }
+        for distance in [self.min_distance_m, self.max_distance_m]
+            .into_iter()
+            .flatten()
+        {
+            if !distance.is_finite() || distance < 0.0 {
+                return Err(ToolError::InvalidRequest("distance"));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min_distance_m, self.max_distance_m) {
+            if min > max {
+                return Err(ToolError::InvalidRequest("distance"));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min_duration_seconds, self.max_duration_seconds) {
+            if min > max {
+                return Err(ToolError::InvalidRequest("duration"));
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, activity: &ActivityOverview) -> bool {
+        let duration = duration_seconds(activity.start_unix_ms, activity.end_unix_ms);
+        let within = |value: Option<f64>, min: Option<f64>, max: Option<f64>| match value {
+            Some(value) => min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max),
+            None => min.is_none() && max.is_none(),
+        };
+        self.sport.is_none_or(|sport| activity.sport == sport)
+            && self
+                .from_unix_ms
+                .is_none_or(|from| activity.start_unix_ms >= from)
+            && self.to_unix_ms.is_none_or(|to| activity.start_unix_ms < to)
+            && within(
+                activity.total_distance_m,
+                self.min_distance_m,
+                self.max_distance_m,
+            )
+            && self.min_duration_seconds.is_none_or(|min| duration >= min)
+            && self.max_duration_seconds.is_none_or(|max| duration <= max)
+    }
+}
+
+/// One activity as the tools describe it. Coverage is the share of samples with that value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityRow {
+    pub source_id: String,
+    pub sport: Sport,
+    pub start_unix_ms: i64,
+    pub duration_seconds: u64,
+    pub distance_m: Option<f64>,
+    pub sample_count: usize,
+    pub heart_rate_coverage: f64,
+    pub altitude_coverage: f64,
+}
+
+impl From<&ActivityOverview> for ActivityRow {
+    fn from(activity: &ActivityOverview) -> Self {
+        let coverage = |count: usize| {
+            if activity.sample_count == 0 {
+                0.0
+            } else {
+                count as f64 / activity.sample_count as f64
+            }
+        };
+        Self {
+            source_id: source_id(&activity.identity),
+            sport: activity.sport,
+            start_unix_ms: activity.start_unix_ms,
+            duration_seconds: duration_seconds(activity.start_unix_ms, activity.end_unix_ms),
+            distance_m: activity.total_distance_m,
+            sample_count: activity.sample_count,
+            heart_rate_coverage: coverage(activity.heart_rate_samples),
+            altitude_coverage: coverage(activity.altitude_samples),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundActivities {
+    /// Newest first, at most the requested limit.
+    pub activities: Vec<ActivityRow>,
+    /// How many activities matched before the limit.
+    pub matching: usize,
+}
+
+/// Find saved activities that match a filter, newest first.
+pub fn find_activities(
+    library: &ActivityLibrary,
+    filter: &ActivityFilter,
+    limit: usize,
+) -> Result<FoundActivities, ToolError> {
+    if !(1..=MAX_FIND_RESULTS).contains(&limit) {
+        return Err(ToolError::InvalidRequest("limit"));
+    }
+    filter.validate()?;
+    let matching: Vec<ActivityOverview> = library
+        .activity_overviews()?
+        .into_iter()
+        .filter(|activity| filter.matches(activity))
+        .collect();
+    Ok(FoundActivities {
+        activities: matching.iter().take(limit).map(ActivityRow::from).collect(),
+        matching: matching.len(),
+    })
+}
+
+/// One observed sample, `offset_seconds` after the activity start. Missing values stay missing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SamplePoint {
+    pub offset_seconds: f64,
+    pub distance_m: Option<f64>,
+    pub speed_m_s: Option<f64>,
+    pub heart_rate_bpm: Option<u8>,
+    pub altitude_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityDetail {
+    pub activity: ActivityRow,
+    /// Evenly spaced samples, including the first and the last, at most the requested count.
+    pub samples: Vec<SamplePoint>,
+    pub elevation_gain_m: Option<f64>,
+    pub median_heart_rate_bpm: Option<f64>,
+}
+
+/// Read one activity, with its samples downsampled to at most `max_samples`.
+pub fn read_activity(
+    library: &ActivityLibrary,
+    source_id: &str,
+    max_samples: usize,
+) -> Result<ActivityDetail, ToolError> {
+    if !(2..=MAX_READ_SAMPLES).contains(&max_samples) {
+        return Err(ToolError::InvalidRequest("max_samples"));
+    }
+    let identity = parse_source_id(source_id).ok_or(ToolError::InvalidRequest("source_id"))?;
+    let overview = library
+        .activity_overviews()?
+        .into_iter()
+        .find(|activity| activity.identity == identity)
+        .ok_or(ToolError::NotFound)?;
+    let activity = load_verified(library, &identity)?;
+    let samples = &activity.data.samples;
+    let picked: Vec<SamplePoint> = downsample(samples.len(), max_samples)
+        .map(|index| {
+            let sample = &samples[index];
+            SamplePoint {
+                offset_seconds: (sample.timestamp_unix_ms - activity.data.start_unix_ms) as f64
+                    / 1000.0,
+                distance_m: sample.distance_m,
+                speed_m_s: sample.speed_m_s,
+                heart_rate_bpm: sample.heart_rate_bpm,
+                altitude_m: sample.altitude_m,
+            }
+        })
+        .collect();
+    Ok(ActivityDetail {
+        activity: ActivityRow::from(&overview),
+        samples: picked,
+        elevation_gain_m: elevation_gain(&activity),
+        median_heart_rate_bpm: median_heart_rate(&activity),
+    })
+}
+
+/// The closed list of measures. Each one is computed per activity, then combined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// Number of selected activities.
+    Count,
+    /// Sum of recorded distances, in meters.
+    TotalDistance,
+    /// Sum of durations, in seconds.
+    TotalDuration,
+    /// Longest recorded distance, in meters.
+    LongestDistance,
+    /// Longest duration, in seconds.
+    LongestDuration,
+    /// Median of per-activity average pace, in seconds per kilometer.
+    MedianPace,
+    /// Median of per-activity median heart rate, in beats per minute.
+    MedianHeartRate,
+    /// Sum of per-activity elevation gain, in meters.
+    TotalElevationGain,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasureValue {
+    /// `None` when no selected activity had the data the measure needs.
+    pub value: Option<f64>,
+    /// Activities that contributed, cited by source ID, oldest first.
+    pub citations: Vec<String>,
+    /// Selected activities that lacked the needed data.
+    pub missing: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Computed {
+    pub measure: Measure,
+    pub selection: MeasureValue,
+    pub comparison: Option<MeasureValue>,
+    pub analysis_version: u32,
+}
+
+/// Compute one measure over a selection, and optionally over a second selection to compare.
+pub fn compute(
+    library: &ActivityLibrary,
+    measure: Measure,
+    selection: &ActivityFilter,
+    comparison: Option<&ActivityFilter>,
+) -> Result<Computed, ToolError> {
+    selection.validate()?;
+    if let Some(comparison) = comparison {
+        comparison.validate()?;
+    }
+    let overviews = library.activity_overviews()?;
+    let value = |filter: &ActivityFilter| -> Result<MeasureValue, ToolError> {
+        let mut selected: Vec<&ActivityOverview> = overviews
+            .iter()
+            .filter(|activity| filter.matches(activity))
+            .collect();
+        selected.reverse();
+        measure_value(library, measure, &selected)
+    };
+    Ok(Computed {
+        measure,
+        selection: value(selection)?,
+        comparison: comparison.map(value).transpose()?,
+        analysis_version: ANALYSIS_VERSION,
+    })
+}
+
+fn measure_value(
+    library: &ActivityLibrary,
+    measure: Measure,
+    selected: &[&ActivityOverview],
+) -> Result<MeasureValue, ToolError> {
+    let mut values = Vec::new();
+    let mut citations = Vec::new();
+    for overview in selected {
+        let per_activity = match measure {
+            Measure::Count => Some(1.0),
+            Measure::TotalDistance | Measure::LongestDistance => overview.total_distance_m,
+            Measure::TotalDuration | Measure::LongestDuration => {
+                Some(duration_seconds(overview.start_unix_ms, overview.end_unix_ms) as f64)
+            }
+            Measure::MedianPace => {
+                let duration = duration_seconds(overview.start_unix_ms, overview.end_unix_ms);
+                overview
+                    .total_distance_m
+                    .filter(|distance| *distance > 0.0 && duration > 0)
+                    .map(|distance| duration as f64 / (distance / 1000.0))
+            }
+            Measure::MedianHeartRate => {
+                median_heart_rate(&load_verified(library, &overview.identity)?)
+            }
+            Measure::TotalElevationGain => {
+                elevation_gain(&load_verified(library, &overview.identity)?)
+            }
+        };
+        if let Some(value) = per_activity {
+            values.push(value);
+            citations.push(source_id(&overview.identity));
+        }
+    }
+    let missing = selected.len() - values.len();
+    let value = match measure {
+        _ if values.is_empty() => None,
+        Measure::Count
+        | Measure::TotalDistance
+        | Measure::TotalDuration
+        | Measure::TotalElevationGain => Some(values.iter().sum()),
+        Measure::LongestDistance | Measure::LongestDuration => {
+            values.iter().copied().reduce(f64::max)
+        }
+        Measure::MedianPace | Measure::MedianHeartRate => Some(median(values)),
+    };
+    Ok(MeasureValue {
+        value: if measure == Measure::Count {
+            Some(selected.len() as f64)
+        } else {
+            value
+        },
+        citations,
+        missing,
+    })
+}
+
+/// Load an activity after authenticating its encrypted original, as evidence requires.
+fn load_verified(
+    library: &ActivityLibrary,
+    identity: &SourceIdentity,
+) -> Result<ImportedActivity, ToolError> {
+    if library.read_original_bytes(identity)?.is_none() {
+        return Err(ToolError::NotFound);
+    }
+    library.find_activity(identity)?.ok_or(ToolError::NotFound)
+}
+
+/// Sum of rises between consecutive samples that have altitude. No smoothing.
+fn elevation_gain(activity: &ImportedActivity) -> Option<f64> {
+    let altitudes: Vec<f64> = activity
+        .data
+        .samples
+        .iter()
+        .filter_map(|sample| sample.altitude_m)
+        .collect();
+    (altitudes.len() >= 2).then(|| {
+        altitudes
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).max(0.0))
+            .sum()
+    })
+}
+
+fn median_heart_rate(activity: &ImportedActivity) -> Option<f64> {
+    let rates: Vec<f64> = activity
+        .data
+        .samples
+        .iter()
+        .filter_map(|sample| sample.heart_rate_bpm.map(f64::from))
+        .collect();
+    (rates.len() >= HEART_RATE_MIN_SAMPLES).then(|| median(rates))
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    }
+}
+
+/// Indexes of `max` evenly spaced items out of `len`, always including the first and the last.
+fn downsample(len: usize, max: usize) -> impl Iterator<Item = usize> {
+    let count = len.min(max);
+    (0..count).map(move |step| {
+        if count <= 1 {
+            0
+        } else {
+            step * (len - 1) / (count - 1)
+        }
+    })
+}
+
+fn duration_seconds(start_unix_ms: i64, end_unix_ms: i64) -> u64 {
+    (end_unix_ms.saturating_sub(start_unix_ms).max(0) / 1000) as u64
+}
+
+/// The lowercase hex SHA-256 of the source bytes, as citations write it.
+pub fn source_id(identity: &SourceIdentity) -> String {
+    identity
+        .sha256
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn parse_source_id(text: &str) -> Option<SourceIdentity> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut sha256 = [0; 32];
+    for (index, byte) in sha256.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(SourceIdentity { sha256 })
+}

@@ -1,0 +1,352 @@
+//! Toolset tests use only synthetic FIT bytes in a disposable encrypted library.
+mod support;
+
+use effortline_core::fit_import::Sport;
+use effortline_core::library::{
+    ActivityLibrary, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
+};
+use effortline_core::toolset::{
+    compute, find_activities, read_activity, ActivityFilter, Measure, ToolError, ANALYSIS_VERSION,
+    MAX_FIND_RESULTS, MAX_READ_SAMPLES,
+};
+use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
+use tempfile::tempdir;
+
+struct TestSecret;
+impl LibrarySecretProvider for TestSecret {
+    fn load_secret(&self) -> Result<LibrarySecret, SecretUnavailable> {
+        Ok(LibrarySecret::from_bytes([7; 32]))
+    }
+}
+
+const DAY_MS: i64 = 86_400_000;
+/// FIT time starts at 1989-12-31; this is FIT_TIME in Unix milliseconds.
+const START_MS: i64 = (FIT_TIME as i64 + 631_065_600) * 1000;
+
+struct Planned {
+    fit_sport: u8,
+    day: u32,
+    km: u32,
+    minutes: u32,
+    heart_rate: Option<u8>,
+    climb_m: Option<u16>,
+}
+
+/// Day 0 is the oldest activity.
+const PLAN: [Planned; 7] = [
+    Planned {
+        fit_sport: 1,
+        day: 0,
+        km: 5,
+        minutes: 30,
+        heart_rate: Some(150),
+        climb_m: None,
+    },
+    Planned {
+        fit_sport: 2,
+        day: 1,
+        km: 40,
+        minutes: 90,
+        heart_rate: Some(130),
+        climb_m: Some(200),
+    },
+    Planned {
+        fit_sport: 1,
+        day: 2,
+        km: 10,
+        minutes: 55,
+        heart_rate: Some(146),
+        climb_m: None,
+    },
+    Planned {
+        fit_sport: 5,
+        day: 3,
+        km: 2,
+        minutes: 40,
+        heart_rate: None,
+        climb_m: None,
+    },
+    Planned {
+        fit_sport: 17,
+        day: 4,
+        km: 12,
+        minutes: 180,
+        heart_rate: Some(110),
+        climb_m: Some(600),
+    },
+    Planned {
+        fit_sport: 2,
+        day: 5,
+        km: 60,
+        minutes: 150,
+        heart_rate: Some(128),
+        climb_m: Some(400),
+    },
+    Planned {
+        fit_sport: 15,
+        day: 6,
+        km: 8,
+        minutes: 45,
+        heart_rate: Some(140),
+        climb_m: None,
+    },
+];
+
+fn library(directory: &std::path::Path) -> (ActivityLibrary, Vec<String>) {
+    let mut library = ActivityLibrary::open(directory, &TestSecret).unwrap();
+    let ids = PLAN
+        .iter()
+        .map(|plan| {
+            let bytes = synthetic_activity(&SyntheticActivity {
+                fit_sport: plan.fit_sport,
+                fit_sub_sport: None,
+                start_time: FIT_TIME + plan.day * 86_400,
+                duration_seconds: plan.minutes * 60,
+                distance_centimeters: plan.km * 100_000,
+                sample_count: 21,
+                product_id: 42,
+                heart_rate_bpm: plan.heart_rate,
+                climb_m: plan.climb_m,
+            });
+            let saved = library.import_fit_bytes(&bytes).unwrap();
+            effortline_core::toolset::source_id(&saved.identity)
+        })
+        .collect();
+    (library, ids)
+}
+
+#[test]
+fn find_filters_by_sport_dates_and_ranges_newest_first() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+
+    let rides = find_activities(
+        &library,
+        &ActivityFilter {
+            sport: Some(Sport::Cycling),
+            ..ActivityFilter::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(rides.matching, 2);
+    let ride_ids: Vec<&str> = rides
+        .activities
+        .iter()
+        .map(|row| row.source_id.as_str())
+        .collect();
+    assert_eq!(ride_ids, [ids[5].as_str(), ids[1].as_str()], "newest first");
+    assert_eq!(rides.activities[0].distance_m, Some(60_000.0));
+    assert_eq!(rides.activities[0].duration_seconds, 150 * 60);
+    assert_eq!(rides.activities[0].altitude_coverage, 1.0);
+
+    let middle = find_activities(
+        &library,
+        &ActivityFilter {
+            from_unix_ms: Some(START_MS + 2 * DAY_MS),
+            to_unix_ms: Some(START_MS + 5 * DAY_MS),
+            min_distance_m: Some(3_000.0),
+            ..ActivityFilter::default()
+        },
+        10,
+    )
+    .unwrap();
+    let sports: Vec<Sport> = middle.activities.iter().map(|row| row.sport).collect();
+    assert_eq!(
+        sports,
+        [Sport::Hiking, Sport::Running],
+        "the 2 km swim is below the minimum"
+    );
+
+    let swim = &find_activities(
+        &library,
+        &ActivityFilter {
+            sport: Some(Sport::Swimming),
+            ..ActivityFilter::default()
+        },
+        1,
+    )
+    .unwrap()
+    .activities[0];
+    assert_eq!(
+        swim.heart_rate_coverage, 0.0,
+        "missing heart rate is reported, not estimated"
+    );
+
+    let limited = find_activities(&library, &ActivityFilter::default(), 3).unwrap();
+    assert_eq!((limited.activities.len(), limited.matching), (3, 7));
+}
+
+fn invalid<T: std::fmt::Debug>(result: Result<T, ToolError>) -> &'static str {
+    match result {
+        Err(ToolError::InvalidRequest(field)) => field,
+        other => panic!("expected an invalid request, got {other:?}"),
+    }
+}
+
+#[test]
+fn tools_reject_out_of_range_requests() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+    let all = ActivityFilter::default();
+
+    assert_eq!(invalid(find_activities(&library, &all, 0)), "limit");
+    assert_eq!(
+        invalid(find_activities(&library, &all, MAX_FIND_RESULTS + 1)),
+        "limit"
+    );
+    let backwards = ActivityFilter {
+        from_unix_ms: Some(START_MS + DAY_MS),
+        to_unix_ms: Some(START_MS),
+        ..ActivityFilter::default()
+    };
+    assert_eq!(
+        invalid(find_activities(&library, &backwards, 5)),
+        "date range"
+    );
+    let negative = ActivityFilter {
+        min_distance_m: Some(-1.0),
+        ..ActivityFilter::default()
+    };
+    assert_eq!(
+        invalid(compute(&library, Measure::Count, &negative, None)),
+        "distance"
+    );
+    assert_eq!(invalid(read_activity(&library, &ids[0], 1)), "max_samples");
+    assert_eq!(
+        invalid(read_activity(&library, &ids[0], MAX_READ_SAMPLES + 1)),
+        "max_samples"
+    );
+    assert_eq!(
+        invalid(read_activity(&library, "not-a-source-id", 10)),
+        "source_id"
+    );
+    assert!(matches!(
+        read_activity(&library, &"0".repeat(64), 10),
+        Err(ToolError::NotFound)
+    ));
+}
+
+#[test]
+fn read_downsamples_evenly_and_reports_elevation_and_heart_rate() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+
+    let hike = read_activity(&library, &ids[4], 5).unwrap();
+    assert_eq!(hike.activity.sport, Sport::Hiking);
+    assert_eq!(hike.samples.len(), 5);
+    assert_eq!(hike.samples[0].offset_seconds, 0.0);
+    assert_eq!(
+        hike.samples[4].offset_seconds,
+        180.0 * 60.0,
+        "the last sample is kept"
+    );
+    assert_eq!(hike.samples[0].altitude_m, Some(100.0));
+    assert_eq!(hike.elevation_gain_m, Some(600.0));
+    assert_eq!(hike.median_heart_rate_bpm, Some(110.0));
+
+    let swim = read_activity(&library, &ids[3], MAX_READ_SAMPLES).unwrap();
+    assert_eq!(swim.samples.len(), 21, "never more samples than recorded");
+    assert_eq!(swim.elevation_gain_m, None);
+    assert_eq!(swim.median_heart_rate_bpm, None);
+    assert!(swim
+        .samples
+        .iter()
+        .all(|sample| sample.heart_rate_bpm.is_none()));
+}
+
+#[test]
+fn compute_cites_what_it_used_and_counts_what_was_missing() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+    let all = ActivityFilter::default();
+    let rides = ActivityFilter {
+        sport: Some(Sport::Cycling),
+        ..ActivityFilter::default()
+    };
+
+    let distance = compute(&library, Measure::TotalDistance, &rides, None).unwrap();
+    assert_eq!(distance.selection.value, Some(100_000.0));
+    assert_eq!(
+        distance.selection.citations,
+        [ids[1].clone(), ids[5].clone()],
+        "oldest first"
+    );
+    assert_eq!(distance.analysis_version, ANALYSIS_VERSION);
+
+    let heart_rate = compute(&library, Measure::MedianHeartRate, &all, None).unwrap();
+    assert_eq!(
+        heart_rate.selection.missing, 1,
+        "the swim has no heart rate"
+    );
+    assert_eq!(heart_rate.selection.citations.len(), 6);
+    assert!(!heart_rate.selection.citations.contains(&ids[3]));
+
+    let nothing = ActivityFilter {
+        sport: Some(Sport::CrossCountrySkiing),
+        ..ActivityFilter::default()
+    };
+    let none = compute(&library, Measure::LongestDistance, &nothing, None).unwrap();
+    assert_eq!((none.selection.value, none.selection.missing), (None, 0));
+    let count = compute(&library, Measure::Count, &nothing, None).unwrap();
+    assert_eq!(count.selection.value, Some(0.0));
+
+    let first_half = ActivityFilter {
+        to_unix_ms: Some(START_MS + 3 * DAY_MS),
+        ..ActivityFilter::default()
+    };
+    let second_half = ActivityFilter {
+        from_unix_ms: Some(START_MS + 3 * DAY_MS),
+        ..ActivityFilter::default()
+    };
+    let compared = compute(
+        &library,
+        Measure::TotalDuration,
+        &second_half,
+        Some(&first_half),
+    )
+    .unwrap();
+    assert_eq!(
+        compared.selection.value,
+        Some(f64::from((40 + 180 + 150 + 45) * 60))
+    );
+    assert_eq!(
+        compared.comparison.unwrap().value,
+        Some(f64::from((30 + 90 + 55) * 60))
+    );
+}
+
+/// These values pin the measure rules. If a rule changes on purpose, bump ANALYSIS_VERSION and
+/// update the values; a rule change that keeps the old version fails here.
+#[test]
+fn measure_rules_match_their_analysis_version() {
+    let directory = tempdir().unwrap();
+    let (library, _) = library(directory.path());
+    let all = ActivityFilter::default();
+    let runs = ActivityFilter {
+        sport: Some(Sport::Running),
+        ..ActivityFilter::default()
+    };
+    let value = |measure, filter: &ActivityFilter| {
+        compute(&library, measure, filter, None)
+            .unwrap()
+            .selection
+            .value
+            .unwrap()
+    };
+    assert_eq!(
+        ANALYSIS_VERSION, 1,
+        "update the pinned values below with the new version"
+    );
+    assert_eq!(value(Measure::Count, &all), 7.0);
+    assert_eq!(value(Measure::TotalDistance, &all), 137_000.0);
+    assert_eq!(value(Measure::TotalDuration, &all), 590.0 * 60.0);
+    assert_eq!(value(Measure::LongestDistance, &all), 60_000.0);
+    assert_eq!(value(Measure::LongestDuration, &all), 180.0 * 60.0);
+    // Median of 360 s/km (5 km in 30 min) and 330 s/km (10 km in 55 min).
+    assert_eq!(value(Measure::MedianPace, &runs), 345.0);
+    // Median of the six per-activity medians: 110, 128, 130, 140, 146, 150.
+    assert_eq!(value(Measure::MedianHeartRate, &all), 135.0);
+    // Rides climb 200 m and 400 m, and the hike 600 m; each comes back down.
+    assert_eq!(value(Measure::TotalElevationGain, &all), 1_200.0);
+}
