@@ -1,0 +1,1 @@
+Compares the athlete's recent saved running activities with the ones before them: how many runs each period has, pace, heart rate, and any device change. Takes no arguments. If there are too few runs, the result says so.

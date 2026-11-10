@@ -7,6 +7,7 @@ mod cases;
 mod checks;
 mod fixtures;
 mod harness;
+mod pi_harness;
 mod scoreboard;
 
 use super::llama_runtime::LlamaSession;
@@ -22,7 +23,8 @@ use cases::{Bucket, Case};
 use checks::{CheckFailure, Observed, Quantity};
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
-use harness::{ChatHarness, HarnessError, HarnessTurn, RustOrchestration};
+use harness::{ChatHarness, HarnessError, HarnessTurn, RustNativeTools, RustOrchestration};
+use pi_harness::PiHarness;
 use schemars::JsonSchema;
 use scoreboard::{
     classify, CandidateSettings, JudgeStatus, MatchedSettings, Outcome, RunResult, ScenarioResult,
@@ -441,39 +443,54 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         .map(|athlete| (athlete, AthleteFixture::build(athlete)))
         .collect();
     let fixture_elapsed_ms = started_at.elapsed().as_millis();
-    let session = LlamaSession::load(&model_path, &mut |_| {})
-        .expect("verified model should load once for the evaluation");
-    let harness = RustOrchestration { session: &session };
-    let harness_name = harness.name();
     let cases = cases::cases();
     let runs_per_case = eval_runs_per_case();
     let work: Vec<&Case> = (0..runs_per_case).flat_map(|_| &cases).collect();
     let worker_count = eval_worker_count(work.len());
+    let run_all = |harness: &dyn ChatHarness| {
+        let runs = run_in_parallel(work.clone(), worker_count, |case| {
+            run_case(harness, fixture_for(&fixtures, case), case)
+        });
+        (runs, harness.name(), harness.prompt_sha256())
+    };
+    // llama.cpp allows one backend per process, and the pi trial's model server is a separate
+    // process. Each harness closes its model at the end of its block, before the judge loads.
+    let (mut runs, harness_name, prompt_sha256) = match std::env::var("EFFORTLINE_EVAL_HARNESS")
+        .as_deref()
+        .unwrap_or("rust_orchestration")
+    {
+        "rust_orchestration" => {
+            let session = LlamaSession::load(&model_path, &mut |_| {})
+                .expect("verified model should load once for the evaluation");
+            run_all(&RustOrchestration { session: &session })
+        }
+        "rust_native_tools" => {
+            let session = LlamaSession::load(&model_path, &mut |_| {})
+                .expect("verified model should load once for the evaluation");
+            run_all(&RustNativeTools { session: &session })
+        }
+        "pi" => run_all(&PiHarness::start(&model_path)),
+        other => panic!(
+            "EFFORTLINE_EVAL_HARNESS must be rust_orchestration, rust_native_tools, or pi, not {other}"
+        ),
+    };
     let (year, month, day) = fixtures::EVAL_TODAY.civil();
     let eval_date = format!("{year:04}-{month:02}-{day:02}");
     let candidate = CandidateSettings {
         harness: harness_name.into(),
         chat_model_sha256: MODEL_SHA256.into(),
-        action_prompt_sha256: sha256_hex(super::CHAT_ACTION_PROMPT),
-        evidence_prompt_sha256: sha256_hex(super::CHAT_TOOL_EVIDENCE_PROMPT),
+        prompt_sha256,
         temperature: super::SAMPLING_TEMPERATURE,
-        max_tokens: super::MAX_OUTPUT_TOKENS as u32,
+        max_tokens: u32::try_from(super::MAX_OUTPUT_TOKENS).unwrap_or(u32::MAX),
     };
     eprintln!(
-        "synthetic-chat-evaluation harness={harness_name} model={MODEL_FILE_NAME} sha256={MODEL_SHA256} runtime=llama.cpp temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} action_prompt_sha256={} evidence_prompt_sha256={} judge_prompt_sha256={}",
+        "synthetic-chat-evaluation harness={harness_name} model={MODEL_FILE_NAME} sha256={MODEL_SHA256} temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} prompt_sha256={} judge_prompt_sha256={}",
         candidate.temperature,
         candidate.max_tokens,
         cases.len(),
-        candidate.action_prompt_sha256,
-        candidate.evidence_prompt_sha256,
+        candidate.prompt_sha256,
         sha256_hex(CHAT_EVAL_JUDGE_PROMPT),
     );
-
-    let mut runs = run_in_parallel(work, worker_count, |case| {
-        run_case(&harness, fixture_for(&fixtures, case), case)
-    });
-    // llama.cpp allows one backend per process, so close the chat model before the judge loads.
-    drop(session);
     let judged = judge_runs(&cases, &mut runs);
     let scored = matches!(judged.status, JudgeStatus::Scored { .. });
     let mut results: Vec<(&'static str, RunResult)> = Vec::new();
@@ -485,11 +502,12 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
             scored,
         );
         eprintln!(
-            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
+            "case={} bucket={:?} outcome={outcome:?} decisions={:?} reply={:?} reply_text={:?} failed_checks={:?} semantic={:?} elapsed_ms={} stages={:?}",
             run.id,
             run.bucket,
             run.decisions,
             run.reply,
+            run.reply_text,
             run.failures,
             semantic,
             run.elapsed_ms,
@@ -677,6 +695,55 @@ fn unanswered(item: &JudgeItem) -> SemanticResult {
         question,
         expected: item.expected,
         answer: None,
+    }
+}
+
+/// Replay one scenario through one harness and print what the user would see, for a failure
+/// record. Synthetic data only; nothing is saved.
+#[test]
+#[ignore = "opt-in: set EFFORTLINE_LOCAL_MODEL_PATH, EFFORTLINE_EVAL_HARNESS, and EFFORTLINE_EVAL_CASE"]
+fn replay_one_scenario() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH");
+    let id = std::env::var("EFFORTLINE_EVAL_CASE").expect("set EFFORTLINE_EVAL_CASE, such as S25");
+    let cases = cases::cases();
+    let case = cases
+        .iter()
+        .find(|case| case.id == id)
+        .expect("a scenario with that ID");
+    let fixture = AthleteFixture::build(case.athlete);
+    let print = |run: CaseRun| {
+        eprintln!(
+            "replay case={} decisions={:?} reply={:?} failed_checks={:?} harness_error={:?}\ntext: {}",
+            run.id,
+            run.decisions,
+            run.reply,
+            run.failures,
+            run.harness_error,
+            run.reply_text.as_deref().unwrap_or("(no reply)")
+        );
+    };
+    match std::env::var("EFFORTLINE_EVAL_HARNESS")
+        .as_deref()
+        .unwrap_or("rust_orchestration")
+    {
+        "pi" => print(run_case(&PiHarness::start(&model_path), &fixture, case)),
+        name => {
+            let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
+            match name {
+                "rust_native_tools" => print(run_case(
+                    &RustNativeTools { session: &session },
+                    &fixture,
+                    case,
+                )),
+                _ => print(run_case(
+                    &RustOrchestration { session: &session },
+                    &fixture,
+                    case,
+                )),
+            }
+        }
     }
 }
 

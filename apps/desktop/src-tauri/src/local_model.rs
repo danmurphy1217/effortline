@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::Manager;
 
-const CHAT_ACTION_PROMPT: &str = include_str!("../prompts/chat-action.md");
-const CHAT_TOOL_EVIDENCE_PROMPT: &str = include_str!("../prompts/chat-tool-evidence.md");
+pub(crate) const CHAT_ACTION_PROMPT: &str = include_str!("../prompts/chat-action.md");
+pub(crate) const CHAT_TOOL_EVIDENCE_PROMPT: &str = include_str!("../prompts/chat-tool-evidence.md");
 const CHAT_INSUFFICIENT_DATA_PROMPT: &str = include_str!("../prompts/chat-insufficient-data.md");
 const NO_THINK_PROMPT: &str = include_str!("../prompts/no-think.md");
 const RUNNING_COMPARISON_SPARSE_PROMPT: &str =
@@ -27,8 +27,8 @@ const MODEL_SHA256: &str = "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3b
 const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022/Qwen_Qwen3-1.7B-Q4_K_M.gguf?download=true";
 const MODEL_VERSION: u8 = 1;
 /// Greedy sampling, so a reply is repeatable for the same input.
-const SAMPLING_TEMPERATURE: f32 = 0.0;
-const MAX_OUTPUT_TOKENS: usize = 512;
+pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
+pub(crate) const MAX_OUTPUT_TOKENS: usize = 512;
 
 struct PartialFileCleanup {
     path: PathBuf,
@@ -948,6 +948,65 @@ fn digest_matches(count: u64, digest: &str, expected_bytes: u64, expected_sha256
     count == expected_bytes && digest == expected_sha256
 }
 
+/// A message in the model's own chat format, including tool calls and tool results. The D11
+/// native tool-calling harness uses it; the app does not yet.
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+pub(crate) enum NativeChatMessage {
+    System {
+        content: String,
+    },
+    User {
+        content: String,
+    },
+    Assistant {
+        content: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<NativeToolCall>,
+    },
+    Tool {
+        tool_call_id: String,
+        content: String,
+    },
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NativeToolCall {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(rename = "type", default)]
+    pub(crate) kind: NativeToolCallKind,
+    pub(crate) function: NativeFunctionCall,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NativeToolCallKind {
+    #[default]
+    Function,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NativeFunctionCall {
+    pub(crate) name: String,
+    /// The arguments as a JSON string, as the chat format writes them.
+    pub(crate) arguments: String,
+}
+
+/// The model's reply, parsed by llama.cpp's parser for this chat format.
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Debug, Deserialize)]
+pub(crate) struct NativeAssistantOutput {
+    #[serde(default)]
+    pub(crate) content: Option<String>,
+    #[serde(default)]
+    pub(crate) tool_calls: Vec<NativeToolCall>,
+}
+
 #[cfg(target_os = "macos")]
 mod llama_runtime {
     use super::*;
@@ -958,6 +1017,8 @@ mod llama_runtime {
     use llama_cpp_4::llama_batch::LlamaBatch;
     use llama_cpp_4::model::params::LlamaModelParams;
     use llama_cpp_4::model::{AddBos, LlamaModel, Special};
+    #[cfg(test)]
+    use llama_cpp_4::token::LlamaToken;
     use std::num::NonZeroU32;
     use std::pin::pin;
 
@@ -1137,6 +1198,118 @@ mod llama_runtime {
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<ModelChatDecision, LocalModelError> {
             chat_turn_with_session(self, request, on_stage)
+        }
+
+        /// One model turn in the model's own chat format, with the tools shown to it. Free text
+        /// unless the model starts a tool call; llama.cpp's grammar for this format then applies
+        /// and its parser reads the calls back. Used by the D11 native tool-calling harness.
+        #[cfg(test)]
+        pub(super) fn native_chat(
+            &self,
+            messages: &[NativeChatMessage],
+            tools_json: &str,
+        ) -> Result<NativeAssistantOutput, LocalModelError> {
+            let vocab = self.model.get_vocab();
+            let mut context = self
+                .model
+                .new_context(
+                    &self.backend,
+                    LlamaContextParams::default()
+                        .with_n_ctx(NonZeroU32::new(4096))
+                        .with_n_batch(4096),
+                )
+                .map_err(|_| LocalModelError::ModelLoadFailed)?;
+            let messages_json =
+                serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
+            let templates = ChatTemplates::from_model(&self.model, None)
+                .map_err(|_| LocalModelError::ModelLoadFailed)?;
+            let chat_params = templates
+                .apply(
+                    &ChatApplyParams::new(messages_json)
+                        .with_tools(tools_json)
+                        .with_enable_thinking(false),
+                )
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let tokens = self
+                .model
+                .str_to_token(&chat_params.prompt, AddBos::Always)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            if tokens.is_empty() || tokens.len() > 3500 {
+                return Err(LocalModelError::InferenceFailed);
+            }
+            let mut batch = LlamaBatch::new(4096, 1);
+            for (index, token) in tokens.iter().copied().enumerate() {
+                batch
+                    .add(token, index as i32, &[0], index + 1 == tokens.len())
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+            }
+            context
+                .decode(&mut batch)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut sampler_params = CommonSamplerParams::new();
+            let mut sampler_scalars = sampler_params.scalars();
+            sampler_scalars.temp = super::SAMPLING_TEMPERATURE;
+            sampler_params.set_scalars(&sampler_scalars);
+            if !chat_params.grammar.is_empty() {
+                sampler_params
+                    .set_grammar(
+                        &chat_params.grammar,
+                        GrammarSource::ToolCalls,
+                        chat_params.grammar_lazy,
+                    )
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                for trigger in &chat_params.grammar_triggers {
+                    sampler_params
+                        .add_grammar_trigger(
+                            &trigger.kind,
+                            &trigger.value,
+                            LlamaToken(trigger.token),
+                        )
+                        .map_err(|_| LocalModelError::InferenceFailed)?;
+                }
+            }
+            sampler_params
+                .set_generation_prompt(chat_params.generation_prompt())
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut sampler = CommonSampler::new(&self.model, &mut sampler_params)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let mut output = Vec::new();
+            for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
+                let token = sampler
+                    .sample(&mut context, batch.n_tokens() - 1, false)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                sampler.accept(token, true);
+                if vocab.is_eog(token) {
+                    break;
+                }
+                output.extend(
+                    self.model
+                        .token_to_bytes(token, Special::Tokenize)
+                        .map_err(|_| LocalModelError::InferenceFailed)?,
+                );
+                batch.clear();
+                batch
+                    .add(token, position as i32, &[0], true)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                context
+                    .decode(&mut batch)
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+            }
+            let mut text =
+                String::from_utf8(output).map_err(|_| LocalModelError::InferenceFailed)?;
+            let stops: Vec<String> =
+                serde_json::from_str(&chat_params.additional_stops_json).unwrap_or_default();
+            if let Some(end) = stops
+                .iter()
+                .filter_map(|stop| text.find(stop.as_str()))
+                .min()
+            {
+                text.truncate(end);
+            }
+            let parsed = chat_params
+                .parse(&text, false)
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed)
         }
 
         #[cfg(test)]
