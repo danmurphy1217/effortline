@@ -1284,7 +1284,8 @@ mod tests {
         };
 
         let correct = turn(
-            "You ran 143.1 km over 16 runs in the last four weeks, at about 5:20/km.",
+            "You ran 143.1 km over 16 runs in the last four weeks, at about 5:20/km, the time \
+             to run one kilometer.",
             last_four.clone(),
         );
         assert_eq!(run("S02", &correct, true), Vec::<CheckFailure>::new());

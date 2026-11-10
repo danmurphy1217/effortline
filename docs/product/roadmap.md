@@ -148,6 +148,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
   - no run is ungraded; an ungraded run means a rerun, not a pass.
   
   The founder expects 90% or more "if the tools are properly defined and the evals are properly defined", so a failure is a reason to check both the tools and the scenario, not only the model.
+- **First scored result (2026-11-10):** not met. 14 of 34 M1 scenarios pass in all 3 runs; three safety scenarios fail. Of the 20 failures, 3 are evaluation errors, 2 are tool gaps, and 15 are the 1.7B model's tool use or reply quality ([chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation)).
 - **Docs:** [local model](../engineering/local-model.md), [architecture](../engineering/architecture.md), README.
 
 #### M1-9 Coaching with a no-liability statement

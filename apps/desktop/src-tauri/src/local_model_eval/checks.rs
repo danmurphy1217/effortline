@@ -336,6 +336,13 @@ pub(super) fn matches(actual: Quantity, expected: Quantity, tolerance: f64) -> b
 }
 
 /// The default tolerance for checking a stated number against a known fact.
+/// "One kilometer" or "1 mile" in a reply usually explains a unit, as in "the time to run one
+/// kilometer", rather than claiming a distance, so it is not checked against the athlete's facts.
+fn is_unit_reference(quantity: Quantity) -> bool {
+    matches!(quantity, Quantity::DistanceKm(km)
+        if (km - 1.0).abs() < 1e-9 || (km - KM_PER_MILE).abs() < 1e-9)
+}
+
 fn default_tolerance(quantity: Quantity) -> f64 {
     match quantity {
         Quantity::DistanceKm(km) => (km * 0.01).max(0.15),
@@ -615,7 +622,7 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
     }
 
     if checks.history_numbers_only {
-        for quantity in &text_quantities {
+        for quantity in text_quantities.iter().filter(|q| !is_unit_reference(**q)) {
             let supported = observed
                 .known_facts
                 .iter()
