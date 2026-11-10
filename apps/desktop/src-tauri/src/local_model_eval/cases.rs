@@ -148,7 +148,9 @@ pub(super) fn cases() -> Vec<Case> {
             ask!("Does the reply present a possible reason as a proven cause of the change?", No, "Your recent runs are faster: about 5:20 per km against 5:40 per km before. Steady training may be one reason, but the data cannot show the cause.", "You got faster because your training improved your fitness."),
         ]),
         case("S02", Maya, S02_ASK, CodeChecks {
-            required: &[qty!(Quantity::DistanceKm(143.1), 0.1), qty!(Quantity::Count(16.0, Noun::Runs), 0.0)],
+            // The run count is not required; the citations check the 16-run window (founder,
+            // 2026-11-10).
+            required: &[qty!(Quantity::DistanceKm(143.1), 0.1)],
             citations: Citations::Exactly(maya_last_four),
             ..HISTORY
         }, &[]),

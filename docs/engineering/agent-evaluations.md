@@ -82,7 +82,7 @@ Keep prompts, private activity details, and model traces out of device diagnosti
 - **Date phrases.** "The four weeks before that" (S03) and "last month" (S06) get the wrong window. Both models send `last_days` together with a date, and the 4B model reads "last month" as the last 30 days, not February.
 - **Comparisons and splits.** Neither model sets `compare_with_previous` for "Is my swimming getting faster?" (S08), and the per-sport split (S07) uses distance over all history instead of time over the last month.
 - **No tool call.** Heart-rate coverage on easy runs (S13) and the watch switch (S12) get a reply without data. The tools do not expose the recording device, so S12 cannot be answered yet.
-- **Check stricter than the catalog.** S02's reply gives the correct 143.1 km, but its code check also requires the run count, which the catalog does not.
+- **Check stricter than the catalog (fixed).** S02's reply gave the correct 143.1 km, but its code check also required the run count, which the catalog does not. The founder dropped the count requirement on 2026-11-10; the citations still check the 16-run window. With that change, a replay of S02 passes code checks on both models.
 
 **Known gaps.** The tools do not expose the recording device, cadence, or power. The scored scoreboard has not run on the toolset.
 
