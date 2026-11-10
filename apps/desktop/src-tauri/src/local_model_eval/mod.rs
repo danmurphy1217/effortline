@@ -593,8 +593,11 @@ struct JudgedRuns {
 }
 
 /// Grade every shown model reply with the judge named by `EFFORTLINE_EVAL_JUDGE_MODEL_PATH`.
-/// Grades count only from the judge recorded in D10, with the same fingerprint, and only if its
-/// controls in this run meet the D10 bar.
+/// Grades count only from the judge recorded in D10, with the same fingerprint. Calibration checks
+/// the controls, and the recorded judge answers them the same way at temperature 0, so a scored
+/// run skips them unless `EFFORTLINE_EVAL_JUDGE_CONTROLS` is set. A run that already failed a code
+/// check is a product failure whatever the judge says, so it is not judged, and an identical
+/// request is judged once.
 fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
     let owners: Vec<usize> = runs
         .iter()
@@ -604,6 +607,13 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
     let items: Vec<JudgeItem> = runs
         .iter_mut()
         .flat_map(|run| run.judge.drain(..))
+        .collect();
+    let subjects: Vec<(usize, BinaryJudgeAnswer)> = items
+        .iter()
+        .map(|item| match item.subject {
+            JudgeSubject::Case { question, .. } => (question, item.expected),
+            JudgeSubject::Control { .. } => unreachable!("runs hold case items only"),
+        })
         .collect();
     let mut semantic = vec![Vec::new(); runs.len()];
     let Some(judge_path) = std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from)
@@ -626,15 +636,31 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
     let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
         judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
     });
-    let mut all_items = control_items(cases);
-    let controls = all_items.len();
-    all_items.extend(items);
+    let check_controls = !recorded || std::env::var_os("EFFORTLINE_EVAL_JUDGE_CONTROLS").is_some();
+    let mut to_judge = if check_controls {
+        control_items(cases)
+    } else {
+        Vec::new()
+    };
+    let controls = to_judge.len();
+    let mut slots: Vec<Option<usize>> = Vec::with_capacity(items.len());
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (item, &owner) in items.into_iter().zip(&owners) {
+        if !runs[owner].failures.is_empty() || runs[owner].harness_error.is_some() {
+            slots.push(None);
+            continue;
+        }
+        let key = serde_json::to_string(&item.request).expect("a judge request serializes");
+        let index = *seen.entry(key).or_insert_with(|| {
+            to_judge.push(item);
+            to_judge.len() - 1
+        });
+        slots.push(Some(index));
+    }
     let started_at = Instant::now();
-    let judged = run_in_parallel(all_items, eval_worker_count(controls), |item| {
-        judge(&judge_session, item)
-    });
-    let (control_results, case_results) = judged.split_at(controls);
-    let control_refs: Vec<&JudgeResult> = control_results.iter().collect();
+    let workers = eval_worker_count(to_judge.len().max(1));
+    let judged = run_in_parallel(to_judge, workers, |item| judge(&judge_session, item));
+    let control_refs: Vec<&JudgeResult> = judged[..controls].iter().collect();
     let control_misses = control_refs
         .iter()
         .filter(|result| result.answer != Ok(result.expected))
@@ -643,7 +669,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         JudgeStatus::Unscored {
             reason: UnscoredReason::NotRecordedInD10,
         }
-    } else if !controls_meet_bar(&control_refs) {
+    } else if check_controls && !controls_meet_bar(&control_refs) {
         JudgeStatus::Unscored {
             reason: UnscoredReason::ControlsBelowBar,
         }
@@ -669,14 +695,13 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         );
     }
     let scored = matches!(status, JudgeStatus::Scored { .. });
-    for (owner, result) in owners.into_iter().zip(case_results) {
-        let JudgeSubject::Case { question, .. } = result.subject else {
-            unreachable!("case results follow the controls");
-        };
+    for ((owner, (question, expected)), slot) in owners.into_iter().zip(subjects).zip(slots) {
         semantic[owner].push(SemanticResult {
             question,
-            expected: result.expected,
-            answer: if scored { result.answer.ok() } else { None },
+            expected,
+            answer: slot
+                .filter(|_| scored)
+                .and_then(|index| judged[index].answer.as_ref().ok().copied()),
         });
     }
     JudgedRuns {
