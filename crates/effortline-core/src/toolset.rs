@@ -348,6 +348,183 @@ pub fn compute_by_sport(
     Ok(values)
 }
 
+pub const MAX_SUMMARY_WEEKS: u32 = 52;
+const WEEK_MS: i64 = 7 * 86_400_000;
+
+/// One sport's training in a period. Each measure cites the activities it used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SportSummary {
+    pub sport: Sport,
+    pub activities: usize,
+    pub distance: MeasureValue,
+    pub duration: MeasureValue,
+    pub longest_distance: MeasureValue,
+    pub median_pace: MeasureValue,
+    pub median_heart_rate: MeasureValue,
+}
+
+/// Training volume in one 7-day block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeekVolume {
+    pub from_unix_ms: i64,
+    pub activities: usize,
+    pub distance_m: f64,
+    pub duration_seconds: u64,
+}
+
+/// One recording device in a period, or activities whose file names none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceUse {
+    pub device: Option<DeviceId>,
+    pub first_unix_ms: i64,
+    pub last_unix_ms: i64,
+    pub activities: usize,
+}
+
+/// Training in one period: `from` inclusive, `to` exclusive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodSummary {
+    pub from_unix_ms: i64,
+    pub to_unix_ms: i64,
+    /// Sports with activities, in a fixed order.
+    pub sports: Vec<SportSummary>,
+    /// Oldest first.
+    pub weeks: Vec<WeekVolume>,
+    /// In order of first use.
+    pub devices: Vec<DeviceUse>,
+    /// Source IDs of every activity in the period, oldest first.
+    pub citations: Vec<String>,
+}
+
+/// Recent training, the same number of weeks before it, and the size of the whole history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainingSummary {
+    pub recent: PeriodSummary,
+    pub previous: PeriodSummary,
+    pub saved_activities: usize,
+    pub first_activity_unix_ms: Option<i64>,
+    pub analysis_version: u32,
+}
+
+/// Summarize the `weeks` weeks that end before `to_unix_ms` and the same number of weeks before
+/// them, so one call can describe recent training and how it changed.
+pub fn summarize_training(
+    library: &ActivityLibrary,
+    to_unix_ms: i64,
+    weeks: u32,
+) -> Result<TrainingSummary, ToolError> {
+    if !(1..=MAX_SUMMARY_WEEKS).contains(&weeks) {
+        return Err(ToolError::InvalidRequest("weeks"));
+    }
+    let mut overviews = library.activity_overviews()?;
+    overviews.reverse();
+    let span = i64::from(weeks) * WEEK_MS;
+    let recent = period_summary(library, &overviews, to_unix_ms - span, to_unix_ms, weeks)?;
+    let previous = period_summary(
+        library,
+        &overviews,
+        to_unix_ms - 2 * span,
+        to_unix_ms - span,
+        weeks,
+    )?;
+    Ok(TrainingSummary {
+        recent,
+        previous,
+        saved_activities: overviews.len(),
+        first_activity_unix_ms: overviews.first().map(|activity| activity.start_unix_ms),
+        analysis_version: ANALYSIS_VERSION,
+    })
+}
+
+/// `overviews` are oldest first.
+fn period_summary(
+    library: &ActivityLibrary,
+    overviews: &[ActivityOverview],
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    weeks: u32,
+) -> Result<PeriodSummary, ToolError> {
+    let selected: Vec<&ActivityOverview> = overviews
+        .iter()
+        .filter(|activity| {
+            activity.start_unix_ms >= from_unix_ms && activity.start_unix_ms < to_unix_ms
+        })
+        .collect();
+    let mut sports = Vec::new();
+    for sport in SPORTS {
+        let of_sport: Vec<&ActivityOverview> = selected
+            .iter()
+            .copied()
+            .filter(|activity| activity.sport == sport)
+            .collect();
+        if of_sport.is_empty() {
+            continue;
+        }
+        let value = |measure| measure_value(library, measure, &of_sport);
+        sports.push(SportSummary {
+            sport,
+            activities: of_sport.len(),
+            distance: value(Measure::TotalDistance)?,
+            duration: value(Measure::TotalDuration)?,
+            longest_distance: value(Measure::LongestDistance)?,
+            median_pace: value(Measure::MedianPace)?,
+            median_heart_rate: value(Measure::MedianHeartRate)?,
+        });
+    }
+    let weeks = (0..i64::from(weeks))
+        .map(|week| {
+            let from = from_unix_ms + week * WEEK_MS;
+            let in_week: Vec<&&ActivityOverview> = selected
+                .iter()
+                .filter(|activity| {
+                    activity.start_unix_ms >= from && activity.start_unix_ms < from + WEEK_MS
+                })
+                .collect();
+            WeekVolume {
+                from_unix_ms: from,
+                activities: in_week.len(),
+                distance_m: in_week
+                    .iter()
+                    .filter_map(|activity| activity.total_distance_m)
+                    .sum(),
+                duration_seconds: in_week
+                    .iter()
+                    .map(|activity| duration_seconds(activity.start_unix_ms, activity.end_unix_ms))
+                    .sum(),
+            }
+        })
+        .collect();
+    let mut devices: Vec<DeviceUse> = Vec::new();
+    for activity in &selected {
+        match devices
+            .iter_mut()
+            .find(|used| used.device == activity.device)
+        {
+            Some(used) => {
+                used.last_unix_ms = activity.start_unix_ms;
+                used.activities += 1;
+            }
+            None => devices.push(DeviceUse {
+                device: activity.device,
+                first_unix_ms: activity.start_unix_ms,
+                last_unix_ms: activity.start_unix_ms,
+                activities: 1,
+            }),
+        }
+    }
+    Ok(PeriodSummary {
+        from_unix_ms,
+        to_unix_ms,
+        sports,
+        weeks,
+        devices,
+        citations: selected
+            .iter()
+            .map(|activity| source_id(&activity.identity))
+            .collect(),
+    })
+}
+
 fn measure_value(
     library: &ActivityLibrary,
     measure: Measure,

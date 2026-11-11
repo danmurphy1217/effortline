@@ -1281,6 +1281,27 @@ mod tests {
             "one sport holds the whole share: {split}"
         );
 
+        let (response, seen, _) = scripted_turn(
+            &mut session,
+            &library,
+            "How am I doing?",
+            vec![
+                Ok(tool_call(crate::chat_tools::SUMMARIZE_TRAINING)),
+                Ok(text_reply("You have been running.")),
+            ],
+        );
+        let Some(NativeChatMessage::Tool {
+            content: summary, ..
+        }) = seen[1].last()
+        else {
+            panic!("the model should see the summary");
+        };
+        assert!(
+            summary.contains("\"saved_activities\":6") && summary.contains("\"previous\":{"),
+            "the summary covers recent weeks, the weeks before, and the history: {summary}"
+        );
+        assert!(matches!(response, TrainingChatResponse::Turn { .. }));
+
         let (_, seen, _) = scripted_turn(
             &mut session,
             &library,
@@ -1289,8 +1310,8 @@ mod tests {
         );
         assert_eq!(
             seen[0].len(),
-            8,
-            "system, three earlier turns, and the new message"
+            10,
+            "system, four earlier turns, and the new message"
         );
     }
 

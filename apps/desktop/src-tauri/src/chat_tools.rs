@@ -5,17 +5,20 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::ActivityLibrary;
 use effortline_core::toolset::{
-    compute, compute_by_sport, find_activities, read_activity, ActivityFilter, ActivityRow,
-    Computed, Measure, MeasureValue, ToolError,
+    compute, compute_by_sport, find_activities, read_activity, summarize_training, ActivityFilter,
+    ActivityRow, Computed, Measure, MeasureValue, PeriodSummary, ToolError,
 };
 use serde::{Deserialize, Serialize};
 
 pub(super) const FIND_ACTIVITIES: &str = "find_activities";
 pub(super) const READ_ACTIVITY: &str = "read_activity";
 pub(super) const COMPUTE_MEASURE: &str = "compute_measure";
+pub(super) const SUMMARIZE_TRAINING: &str = "summarize_training";
 const FIND_DESCRIPTION: &str = include_str!("../prompts/chat-tool-find-activities.md");
 const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-activity.md");
 const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute-measure.md");
+const SUMMARY_DESCRIPTION: &str = include_str!("../prompts/chat-tool-summarize-training.md");
+const DEFAULT_SUMMARY_WEEKS: u32 = 4;
 const DEFAULT_FIND_LIMIT: usize = 20;
 const DEFAULT_READ_SAMPLES: usize = 50;
 const DAY_MS: i64 = 86_400_000;
@@ -23,8 +26,12 @@ const METERS_PER_MILE: f64 = 1_609.344;
 
 /// Every tool description, for a hash in evaluation reports.
 #[cfg(test)]
-pub(super) const TOOL_DESCRIPTIONS: [&str; 3] =
-    [FIND_DESCRIPTION, READ_DESCRIPTION, COMPUTE_DESCRIPTION];
+pub(super) const TOOL_DESCRIPTIONS: [&str; 4] = [
+    FIND_DESCRIPTION,
+    READ_DESCRIPTION,
+    COMPUTE_DESCRIPTION,
+    SUMMARY_DESCRIPTION,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +176,65 @@ struct ComputeArgs {
     compare_with_previous: Option<bool>,
     /// Also give the measure for each sport, with its share of the total.
     by_sport: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryArgs {
+    weeks: Option<u32>,
+    to: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SummaryResult {
+    recent: PeriodSummaryResult,
+    previous: PeriodSummaryResult,
+    saved_activities: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_activity: Option<String>,
+    analysis_version: u32,
+}
+
+#[derive(Serialize)]
+struct PeriodSummaryResult {
+    from: String,
+    to: String,
+    sports: Vec<SportSummaryResult>,
+    weeks: Vec<WeekResult>,
+    devices: Vec<DeviceResult>,
+}
+
+#[derive(Serialize)]
+struct SportSummaryResult {
+    sport: &'static str,
+    activities: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longest: Option<LongestResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_heart_rate: Option<f64>,
+    activities_without_heart_rate: usize,
+}
+
+#[derive(Serialize)]
+struct WeekResult {
+    from: String,
+    activities: usize,
+    km: f64,
+    minutes: f64,
+}
+
+#[derive(Serialize)]
+struct DeviceResult {
+    device: String,
+    first: String,
+    last: String,
+    activities: usize,
 }
 
 #[derive(Serialize)]
@@ -338,6 +404,7 @@ impl<'a> LibraryTools<'a> {
             FIND_ACTIVITIES => parse(arguments).and_then(|args| self.find(args)),
             READ_ACTIVITY => parse(arguments).and_then(|args| self.read(args)),
             COMPUTE_MEASURE => parse(arguments).and_then(|args| self.compute(args)),
+            SUMMARIZE_TRAINING => parse(arguments).and_then(|args| self.summarize(args)),
             _ => Err(format!("There is no tool named {name}.")),
         };
         result.unwrap_or_else(ToolCallOutcome::error)
@@ -352,12 +419,7 @@ impl<'a> LibraryTools<'a> {
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             heart_rate_coverage: round(row.heart_rate_coverage, 2),
             altitude_coverage: round(row.altitude_coverage, 2),
-            device: row.device.map(|device| {
-                format!(
-                    "manufacturer {}, product {}",
-                    device.manufacturer, device.product
-                )
-            }),
+            device: row.device.map(device_name),
         }
     }
 
@@ -513,6 +575,115 @@ impl<'a> LibraryTools<'a> {
     }
 }
 
+impl LibraryTools<'_> {
+    fn summarize(&mut self, args: SummaryArgs) -> Result<ToolCallOutcome, String> {
+        let end = match args.to.as_deref() {
+            Some(text) => {
+                parse_date(text).ok_or_else(|| format!("Invalid date {text}; use YYYY-MM-DD."))?
+            }
+            None => self
+                .today_start_ms
+                .ok_or("Today's date is unavailable; give to.")?,
+        };
+        let summary = summarize_training(
+            self.library,
+            end + DAY_MS,
+            args.weeks.unwrap_or(DEFAULT_SUMMARY_WEEKS),
+        )
+        .map_err(tool_error)?;
+        let mut citations = summary.recent.citations.clone();
+        citations.extend(summary.previous.citations.iter().cloned());
+        let result = SummaryResult {
+            recent: self.period_summary(&summary.recent),
+            previous: self.period_summary(&summary.previous),
+            saved_activities: summary.saved_activities,
+            first_activity: summary.first_activity_unix_ms.map(date_string),
+            analysis_version: summary.analysis_version,
+        };
+        outcome(&result, citations, true)
+    }
+
+    fn period_summary(&mut self, period: &PeriodSummary) -> PeriodSummaryResult {
+        PeriodSummaryResult {
+            from: date_string(period.from_unix_ms),
+            to: date_string(period.to_unix_ms - 1),
+            sports: period
+                .sports
+                .iter()
+                .map(|part| SportSummaryResult {
+                    sport: sport_name(part.sport),
+                    activities: part.activities,
+                    km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
+                    minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
+                    longest: part
+                        .longest_distance
+                        .longest
+                        .as_ref()
+                        .map(|row| self.longest(row)),
+                    pace: part
+                        .median_pace
+                        .value
+                        .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
+                    median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
+                    activities_without_heart_rate: part.median_heart_rate.missing,
+                })
+                .collect(),
+            weeks: period
+                .weeks
+                .iter()
+                .map(|week| WeekResult {
+                    from: date_string(week.from_unix_ms),
+                    activities: week.activities,
+                    km: round(week.distance_m / 1000.0, 1),
+                    minutes: round(week.duration_seconds as f64 / 60.0, 0),
+                })
+                .collect(),
+            devices: period
+                .devices
+                .iter()
+                .map(|used| DeviceResult {
+                    device: used
+                        .device
+                        .map(device_name)
+                        .unwrap_or_else(|| "not recorded".into()),
+                    first: date_string(used.first_unix_ms),
+                    last: date_string(used.last_unix_ms),
+                    activities: used.activities,
+                })
+                .collect(),
+        }
+    }
+
+    fn longest(&mut self, row: &ActivityRow) -> LongestResult {
+        LongestResult {
+            id: self.alias(&row.source_id),
+            date: date_string(row.start_unix_ms),
+            minutes: round(row.duration_seconds as f64 / 60.0, 1),
+            km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
+        }
+    }
+}
+
+fn device_name(device: effortline_core::library::DeviceId) -> String {
+    format!(
+        "manufacturer {}, product {}",
+        device.manufacturer, device.product
+    )
+}
+
+/// Median pace per km and per mile, or per 100 m for swims.
+fn pace_text(seconds_per_km: f64, swims: bool) -> String {
+    if swims {
+        pace_string(seconds_per_km / 10.0, "per 100 m")
+    } else {
+        format!(
+            "{} ({})",
+            pace_string(seconds_per_km, "per km"),
+            pace_string(seconds_per_km * METERS_PER_MILE / 1000.0, "per mile")
+        )
+    }
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(arguments: &str) -> Result<T, String> {
     serde_json::from_str(arguments).map_err(|error| format!("Invalid arguments: {error}."))
 }
@@ -624,26 +795,9 @@ impl LibraryTools<'_> {
         PeriodResult {
             value: shown,
             pace: (measure == Measure::MedianPace)
-                .then(|| {
-                    value.value.map(|seconds_per_km| {
-                        if swims {
-                            pace_string(seconds_per_km / 10.0, "per 100 m")
-                        } else {
-                            format!(
-                                "{} ({})",
-                                pace_string(seconds_per_km, "per km"),
-                                pace_string(seconds_per_km * METERS_PER_MILE / 1000.0, "per mile")
-                            )
-                        }
-                    })
-                })
+                .then(|| value.value.map(|seconds| pace_text(seconds, swims)))
                 .flatten(),
-            longest: value.longest.as_ref().map(|row| LongestResult {
-                id: self.alias(&row.source_id),
-                date: date_string(row.start_unix_ms),
-                minutes: round(row.duration_seconds as f64 / 60.0, 1),
-                km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
-            }),
+            longest: value.longest.as_ref().map(|row| self.longest(row)),
             activities_used: value.used,
             activities_without_data: value.missing,
         }
@@ -702,6 +856,15 @@ pub(super) fn tools_json() -> String {
                 "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 50."},
             }),
             &["activity_id"],
+        ),
+        tool(
+            SUMMARIZE_TRAINING,
+            SUMMARY_DESCRIPTION,
+            serde_json::json!({
+                "weeks": {"type": "integer", "minimum": 1, "maximum": 52, "description": "How many recent weeks to summarize, also compared with the same number of weeks before. The default is 4."},
+                "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD. The default is today."},
+            }),
+            &[],
         ),
         tool(
             COMPUTE_MEASURE,
@@ -866,7 +1029,17 @@ mod tests {
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, [FIND_ACTIVITIES, READ_ACTIVITY, COMPUTE_MEASURE]);
+        assert_eq!(
+            names,
+            [
+                FIND_ACTIVITIES,
+                READ_ACTIVITY,
+                SUMMARIZE_TRAINING,
+                COMPUTE_MEASURE
+            ]
+        );
+        assert!(parse::<SummaryArgs>(r#"{"weeks":8}"#).is_ok());
+        assert!(parse::<SummaryArgs>(r#"{"sport":"running"}"#).is_err());
         for tool in tools {
             let parameters = &tool["function"]["parameters"]["properties"];
             for (name, schema) in parameters.as_object().unwrap() {
