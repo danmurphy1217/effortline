@@ -873,7 +873,7 @@ function App() {
             Install a model to chat about your training. It runs on this Mac.
           </p>
           <small>
-            Download about 1.28 GB. Keep about 1.3 GB of free storage.
+            Download about 2.5 GB. Keep about 2.5 GB of free storage.
           </small>
         </div>
         {modelInstalling ? (
