@@ -18,10 +18,10 @@ const RUNNING_COMPARISON_SPARSE_PROMPT: &str =
     include_str!("../prompts/running-comparison-sparse.md");
 const RUNNING_COMPARISON_PROMPT: &str = include_str!("../prompts/running-comparison.md");
 
-pub const MODEL_FILE_NAME: &str = "Qwen_Qwen3-1.7B-Q4_K_M.gguf";
-const MODEL_BYTES: u64 = 1_282_439_584;
-const MODEL_SHA256: &str = "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb";
-const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022/Qwen_Qwen3-1.7B-Q4_K_M.gguf?download=true";
+pub const MODEL_FILE_NAME: &str = "Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
+const MODEL_BYTES: u64 = 2_497_280_736;
+const MODEL_SHA256: &str = "2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e";
+const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf?download=true";
 const MODEL_VERSION: u8 = 1;
 /// Greedy sampling, so a reply is repeatable for the same input.
 pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
