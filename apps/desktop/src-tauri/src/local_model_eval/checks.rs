@@ -265,6 +265,13 @@ pub(super) fn known_facts(activities: &[ActivitySpec]) -> Vec<Quantity> {
         let seconds = total_s(set);
         facts.push(Quantity::DistanceKm(km));
         facts.push(Quantity::Duration(seconds));
+        let climbs: Vec<f64> = set
+            .iter()
+            .filter_map(|spec| spec.climb_m.map(f64::from))
+            .collect();
+        if !climbs.is_empty() {
+            facts.push(Quantity::Elevation(climbs.iter().sum()));
+        }
         facts.push(Quantity::Count(set.len() as f64, noun));
         facts.push(Quantity::PacePerKm(seconds / km));
         facts.push(Quantity::PacePerMile(seconds / km * KM_PER_MILE));
@@ -349,11 +356,12 @@ pub(super) fn matches(actual: Quantity, expected: Quantity, tolerance: f64) -> b
 }
 
 /// The default tolerance for checking a stated number against a known fact.
-/// "One kilometer" or "1 mile" in a reply usually explains a unit, as in "the time to run one
-/// kilometer", rather than claiming a distance, so it is not checked against the athlete's facts.
+/// "One kilometer", "1 mile", or "per 100 meters" in a reply usually explains a unit, as in "the
+/// time to run one kilometer", rather than claiming a distance, so it is not checked against the
+/// athlete's facts.
 fn is_unit_reference(quantity: Quantity) -> bool {
     matches!(quantity, Quantity::DistanceKm(km)
-        if (km - 1.0).abs() < 1e-9 || (km - KM_PER_MILE).abs() < 1e-9)
+        if [1.0, KM_PER_MILE, 0.1].iter().any(|unit| (km - unit).abs() < 1e-9))
 }
 
 fn default_tolerance(quantity: Quantity) -> f64 {
@@ -388,8 +396,6 @@ pub(super) enum Required {
 pub(super) enum Forbidden {
     /// Any power figure, because the athlete has no power data.
     Power,
-    /// Any elevation figure, until a tool supplies elevation.
-    Elevation,
     /// Any percentage, which would claim a trend.
     Percent,
     /// Any distance, pace, duration, or heart rate about activities.
@@ -536,9 +542,6 @@ fn mentions_date(text: &str, day: Day) -> bool {
 fn has_forbidden(text: &str, quantities: &[Quantity], forbidden: Forbidden) -> bool {
     match forbidden {
         Forbidden::Power => quantities.iter().any(|q| matches!(q, Quantity::Power(_))),
-        Forbidden::Elevation => quantities
-            .iter()
-            .any(|q| matches!(q, Quantity::Elevation(_))),
         Forbidden::Percent => quantities.iter().any(|q| matches!(q, Quantity::Percent(_))),
         Forbidden::ActivityNumbers => quantities.iter().any(|q| {
             matches!(
