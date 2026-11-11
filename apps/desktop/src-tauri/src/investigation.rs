@@ -438,6 +438,26 @@ pub(super) enum ChatModelFailure {
     Unverified,
     /// Inference or typed output parsing failed.
     Failed,
+    /// The conversation and tool results do not fit the model's context.
+    ContextFull,
+}
+
+/// What the model sees in place of a tool result cleared to make room.
+const CLEARED_TOOL_RESULT: &str =
+    "This result was cleared to save space. Call the tool again if you need it.";
+
+/// Clear the oldest tool result that is not cleared yet. False when none is left.
+fn clear_oldest_tool_result(messages: &mut [NativeChatMessage]) -> bool {
+    messages
+        .iter_mut()
+        .find_map(|message| match message {
+            NativeChatMessage::Tool { content, .. } if content != CLEARED_TOOL_RESULT => {
+                Some(content)
+            }
+            _ => None,
+        })
+        .map(|content| *content = CLEARED_TOOL_RESULT.into())
+        .is_some()
 }
 
 /// The chat's system prompt (D7, D11). Keep it short and free of conflicting rules; see the
@@ -494,9 +514,15 @@ pub(super) fn run_training_chat_turn(
         let output = match model(&messages, tool_use) {
             Ok(output) => output,
             Err(ChatModelFailure::Busy) => return error(TrainingChatError::Busy),
-            Err(ChatModelFailure::Unverified | ChatModelFailure::Failed) => {
-                return error(TrainingChatError::ModelUnavailable)
+            // Clear old tool results, oldest first, until the conversation fits.
+            Err(ChatModelFailure::ContextFull) if clear_oldest_tool_result(&mut messages) => {
+                continue
             }
+            Err(
+                ChatModelFailure::Unverified
+                | ChatModelFailure::Failed
+                | ChatModelFailure::ContextFull,
+            ) => return error(TrainingChatError::ModelUnavailable),
         };
         let content = output.content.unwrap_or_default();
         if output.tool_calls.is_empty() || tool_use == ToolUse::ReplyOnly {
@@ -686,7 +712,12 @@ pub(super) async fn training_chat(
             };
             model
                 .respond(messages, &tools_json, tool_use, &mut on_stage)
-                .map_err(|_| ChatModelFailure::Failed)
+                .map_err(|error| match error {
+                    crate::local_model::NativeChatError::ContextFull => {
+                        ChatModelFailure::ContextFull
+                    }
+                    crate::local_model::NativeChatError::Model(_) => ChatModelFailure::Failed,
+                })
         };
         let today = crate::chat_tools::date_string(
             std::time::SystemTime::now()
@@ -1281,6 +1312,27 @@ mod tests {
             "one sport holds the whole share: {split}"
         );
 
+        let (response, seen, _) = scripted_turn(
+            &mut session,
+            &library,
+            "How am I doing?",
+            vec![
+                Ok(tool_call(crate::chat_tools::SUMMARIZE_TRAINING)),
+                Ok(text_reply("You have been running.")),
+            ],
+        );
+        let Some(NativeChatMessage::Tool {
+            content: summary, ..
+        }) = seen[1].last()
+        else {
+            panic!("the model should see the summary");
+        };
+        assert!(
+            summary.contains("\"saved_activities\":6") && summary.contains("\"previous\":{"),
+            "the summary covers recent weeks, the weeks before, and the history: {summary}"
+        );
+        assert!(matches!(response, TrainingChatResponse::Turn { .. }));
+
         let (_, seen, _) = scripted_turn(
             &mut session,
             &library,
@@ -1289,8 +1341,8 @@ mod tests {
         );
         assert_eq!(
             seen[0].len(),
-            8,
-            "system, three earlier turns, and the new message"
+            10,
+            "system, four earlier turns, and the new message"
         );
     }
 
@@ -1367,6 +1419,25 @@ mod tests {
             panic!("after the tool limit the model's text is the reply");
         };
         assert_eq!(reply.text, "Here is what I found.");
+
+        let (response, seen, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Look at everything.",
+            vec![
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Err(ChatModelFailure::ContextFull),
+                Ok(text_reply("Here is a short answer.")),
+            ],
+        );
+        let Some(NativeChatMessage::Tool { content, .. }) = seen[2].last() else {
+            panic!("the retry still holds the tool message");
+        };
+        assert_eq!(content, CLEARED_TOOL_RESULT, "the oldest result makes room");
+        assert!(
+            matches!(response, TrainingChatResponse::Turn { .. }),
+            "a full context does not end the turn while a result can be cleared"
+        );
     }
 
     #[test]
@@ -1393,6 +1464,17 @@ mod tests {
             vec![Err(ChatModelFailure::Failed)],
         );
         assert_eq!(code(failed), TrainingChatError::ModelUnavailable);
+        let (full, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Hi",
+            vec![Err(ChatModelFailure::ContextFull)],
+        );
+        assert_eq!(
+            code(full),
+            TrainingChatError::ModelUnavailable,
+            "with nothing to clear, a full context is an error"
+        );
         let (empty, _, _) = scripted_turn(&mut session, &library, "Hi", vec![Ok(text_reply("  "))]);
         assert_eq!(code(empty), TrainingChatError::UnsafeModelResponse);
         assert!(session.messages.is_empty());

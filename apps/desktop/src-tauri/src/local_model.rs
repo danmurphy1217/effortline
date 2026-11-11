@@ -784,6 +784,20 @@ pub(crate) enum ToolUse {
     ReplyOnly,
 }
 
+/// Why one native chat model turn produced no output.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NativeChatError {
+    /// The conversation and tool results do not fit the model's context.
+    ContextFull,
+    Model(LocalModelError),
+}
+
+impl From<LocalModelError> for NativeChatError {
+    fn from(error: LocalModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
 /// The model's reply, parsed by llama.cpp's parser for this chat format.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct NativeAssistantOutput {
@@ -937,7 +951,7 @@ mod llama_runtime {
             tools_json: &str,
             tool_use: ToolUse,
             on_stage: &mut dyn FnMut(LocalModelStage),
-        ) -> Result<NativeAssistantOutput, LocalModelError> {
+        ) -> Result<NativeAssistantOutput, NativeChatError> {
             let vocab = self.model.get_vocab();
             let mut context = self
                 .model
@@ -967,8 +981,11 @@ mod llama_runtime {
                 .model
                 .str_to_token(&chat_params.prompt, AddBos::Always)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
-            if tokens.is_empty() || tokens.len() > 3500 {
-                return Err(LocalModelError::InferenceFailed);
+            if tokens.is_empty() {
+                return Err(LocalModelError::InferenceFailed.into());
+            }
+            if tokens.len() > 3500 {
+                return Err(NativeChatError::ContextFull);
             }
             let mut batch = LlamaBatch::new(4096, 1);
             for (index, token) in tokens.iter().copied().enumerate() {
@@ -1044,7 +1061,7 @@ mod llama_runtime {
             let parsed = chat_params
                 .parse(&text, false)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
-            serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed)
+            serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed.into())
         }
 
         #[cfg(test)]
@@ -1153,7 +1170,7 @@ impl ChatModel {
         tools_json: &str,
         tool_use: ToolUse,
         on_stage: &mut dyn FnMut(LocalModelStage),
-    ) -> Result<NativeAssistantOutput, LocalModelError> {
+    ) -> Result<NativeAssistantOutput, NativeChatError> {
         #[cfg(target_os = "macos")]
         {
             self.session
@@ -1162,7 +1179,7 @@ impl ChatModel {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (messages, tools_json, tool_use, on_stage);
-            Err(LocalModelError::InferenceFailed)
+            Err(LocalModelError::InferenceFailed.into())
         }
     }
 }

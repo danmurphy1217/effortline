@@ -6,8 +6,8 @@ use effortline_core::library::{
     ActivityLibrary, DeviceId, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
 use effortline_core::toolset::{
-    compute, compute_by_sport, find_activities, read_activity, ActivityFilter, Measure, ToolError,
-    ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES,
+    compute, compute_by_sport, find_activities, read_activity, summarize_training, ActivityFilter,
+    Measure, ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -355,6 +355,65 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     assert_eq!(
         compared.comparison.unwrap().value,
         Some(f64::from((30 + 90 + 55) * 60))
+    );
+}
+
+#[test]
+fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+
+    // One week that ends after day 6 holds every activity; the week before holds none.
+    let summary = summarize_training(&library, START_MS + 7 * DAY_MS, 1).unwrap();
+    let sports: Vec<Sport> = summary
+        .recent
+        .sports
+        .iter()
+        .map(|part| part.sport)
+        .collect();
+    assert_eq!(
+        sports,
+        [
+            Sport::Running,
+            Sport::Cycling,
+            Sport::Swimming,
+            Sport::Hiking,
+            Sport::Rowing
+        ]
+    );
+    let running = &summary.recent.sports[0];
+    assert_eq!(running.activities, 2);
+    assert_eq!(running.distance.value, Some(15_000.0));
+    assert_eq!(running.median_pace.value, Some(345.0));
+    assert_eq!(running.longest_distance.citations, [ids[2].clone()]);
+    assert_eq!(
+        summary.recent.citations, ids,
+        "every activity, oldest first"
+    );
+    assert_eq!(summary.recent.weeks.len(), 1);
+    assert_eq!(summary.recent.weeks[0].activities, 7);
+    assert_eq!(summary.recent.weeks[0].distance_m, 137_000.0);
+    assert_eq!(summary.recent.devices.len(), 1, "one watch throughout");
+    assert_eq!(summary.recent.devices[0].activities, 7);
+    assert!(summary.previous.sports.is_empty() && summary.previous.citations.is_empty());
+    assert_eq!(summary.previous.to_unix_ms, summary.recent.from_unix_ms);
+    assert_eq!(
+        (summary.saved_activities, summary.first_activity_unix_ms),
+        (7, Some(START_MS))
+    );
+
+    // Two one-week blocks split the activities by start time.
+    let split = summarize_training(&library, START_MS + 3 * DAY_MS, 1).unwrap();
+    assert_eq!(split.recent.citations, ids[..3].to_vec());
+
+    assert_eq!(invalid(summarize_training(&library, START_MS, 0)), "weeks");
+    assert_eq!(
+        invalid(summarize_training(
+            &library,
+            START_MS,
+            MAX_SUMMARY_WEEKS + 1
+        )),
+        "weeks"
     );
 }
 
