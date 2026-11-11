@@ -3,11 +3,11 @@ mod support;
 
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{
-    ActivityLibrary, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
+    ActivityLibrary, DeviceId, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
 use effortline_core::toolset::{
-    compute, find_activities, read_activity, ActivityFilter, Measure, ToolError, ANALYSIS_VERSION,
-    MAX_FIND_RESULTS, MAX_READ_SAMPLES,
+    compute, compute_by_sport, find_activities, read_activity, ActivityFilter, Measure, ToolError,
+    ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -139,6 +139,14 @@ fn find_filters_by_sport_dates_and_ranges_newest_first() {
     assert_eq!(rides.activities[0].distance_m, Some(60_000.0));
     assert_eq!(rides.activities[0].duration_seconds, 150 * 60);
     assert_eq!(rides.activities[0].altitude_coverage, 1.0);
+    assert_eq!(
+        rides.activities[0].device,
+        Some(DeviceId {
+            manufacturer: 1,
+            product: 42
+        }),
+        "the device the FIT file names"
+    );
 
     let middle = find_activities(
         &library,
@@ -302,6 +310,29 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     let count = compute(&library, Measure::Count, &nothing, None).unwrap();
     assert_eq!(count.selection.value, Some(0.0));
 
+    let split = compute_by_sport(&library, Measure::TotalDuration, &all).unwrap();
+    let sports: Vec<Sport> = split.iter().map(|part| part.sport).collect();
+    assert_eq!(
+        sports,
+        [
+            Sport::Running,
+            Sport::Cycling,
+            Sport::Swimming,
+            Sport::Hiking,
+            Sport::Rowing
+        ],
+        "only sports with activities, in a fixed order"
+    );
+    assert_eq!(split[1].value.value, Some(f64::from((90 + 150) * 60)));
+    assert_eq!(split[1].value.citations, [ids[1].clone(), ids[5].clone()]);
+    let shares: f64 = split.iter().filter_map(|part| part.share_percent).sum();
+    assert!((shares - 100.0).abs() < 1e-9, "shares add up to 100");
+    let pace_split = compute_by_sport(&library, Measure::MedianPace, &all).unwrap();
+    assert!(
+        pace_split.iter().all(|part| part.share_percent.is_none()),
+        "a median has no share"
+    );
+
     let first_half = ActivityFilter {
         to_unix_ms: Some(START_MS + 3 * DAY_MS),
         ..ActivityFilter::default()
@@ -360,4 +391,8 @@ fn measure_rules_match_their_analysis_version() {
     assert_eq!(value(Measure::MedianHeartRate, &all), 135.0);
     // Rides climb 200 m and 400 m, and the hike 600 m; each comes back down.
     assert_eq!(value(Measure::TotalElevationGain, &all), 1_200.0);
+    // Rides cover 100 of the 137 km.
+    let rides = compute_by_sport(&library, Measure::TotalDistance, &all).unwrap()[1].clone();
+    assert_eq!(rides.sport, Sport::Cycling);
+    assert_eq!(rides.share_percent, Some(100_000.0 / 137_000.0 * 100.0));
 }

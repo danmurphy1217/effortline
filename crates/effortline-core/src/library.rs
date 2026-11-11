@@ -328,7 +328,8 @@ impl ActivityLibrary {
     pub fn activity_overviews(&self) -> Result<Vec<ActivityOverview>, LibraryError> {
         let mut statement = self.database.prepare(
             "SELECT a.source_sha256, a.sport, a.start_unix_ms, a.end_unix_ms, a.total_distance_m, \
-             count(s.sample_index), count(s.heart_rate_bpm), count(s.altitude_m) \
+             count(s.sample_index), count(s.heart_rate_bpm), count(s.altitude_m), \
+             a.manufacturer_id, a.product_id \
              FROM activities a LEFT JOIN samples s ON s.source_sha256 = a.source_sha256 \
              GROUP BY a.source_sha256 ORDER BY a.start_unix_ms DESC, a.source_sha256 DESC",
         )?;
@@ -342,11 +343,26 @@ impl ActivityLibrary {
                 row.get::<_, i64>(5)?,
                 row.get::<_, i64>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
             ))
         })?;
         rows.map(|row| {
-            let (hash, sport, start, end, distance, samples, heart_rate, altitude) = row?;
+            let (hash, sport, start, end, distance, samples, heart_rate, altitude, maker, product) =
+                row?;
             let count = |value: i64| usize::try_from(value).map_err(|_| LibraryError::Incomplete);
+            let id = |value: Option<i64>| {
+                value
+                    .map(u16::try_from)
+                    .transpose()
+                    .map_err(|_| LibraryError::Incomplete)
+            };
+            let device = id(maker)?
+                .zip(id(product)?)
+                .map(|(manufacturer, product)| DeviceId {
+                    manufacturer,
+                    product,
+                });
             Ok(ActivityOverview {
                 identity: source_identity(hash)?,
                 sport: sport_from_code(sport).ok_or(LibraryError::Incomplete)?,
@@ -356,6 +372,7 @@ impl ActivityLibrary {
                 sample_count: count(samples)?,
                 heart_rate_samples: count(heart_rate)?,
                 altitude_samples: count(altitude)?,
+                device,
             })
         })
         .collect()
@@ -712,6 +729,15 @@ pub struct ActivityOverview {
     pub sample_count: usize,
     pub heart_rate_samples: usize,
     pub altitude_samples: usize,
+    /// The recording device, when the FIT file names both its manufacturer and product.
+    pub device: Option<DeviceId>,
+}
+
+/// A recording device as a FIT file identifies it: manufacturer and product numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceId {
+    pub manufacturer: u16,
+    pub product: u16,
 }
 
 /// Stored sport codes. Version 1 used 0, 1, and 2 with the same meanings.

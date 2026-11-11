@@ -5,8 +5,8 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::ActivityLibrary;
 use effortline_core::toolset::{
-    compute, find_activities, read_activity, ActivityFilter, ActivityRow, Computed, Measure,
-    MeasureValue, ToolError,
+    compute, compute_by_sport, find_activities, read_activity, ActivityFilter, ActivityRow,
+    Computed, Measure, MeasureValue, ToolError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +167,8 @@ struct ComputeArgs {
     max_minutes: Option<f64>,
     /// Compare with the period of the same length just before the selection.
     compare_with_previous: Option<bool>,
+    /// Also give the measure for each sport, with its share of the total.
+    by_sport: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -179,6 +181,9 @@ struct ActivityResult {
     km: Option<f64>,
     heart_rate_coverage: f64,
     altitude_coverage: f64,
+    /// The recording device as the FIT file numbers it, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -236,12 +241,24 @@ struct LongestResult {
 }
 
 #[derive(Serialize)]
+struct SportResult {
+    sport: &'static str,
+    #[serde(flatten)]
+    period: PeriodResult,
+    /// Percent of the selection's total, for counts and totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    share_percent: Option<f64>,
+}
+
+#[derive(Serialize)]
 struct ComputeResult {
     measure: &'static str,
     unit: &'static str,
     selection: PeriodResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<PeriodResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    by_sport: Vec<SportResult>,
     analysis_version: u32,
 }
 
@@ -335,6 +352,12 @@ impl<'a> LibraryTools<'a> {
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             heart_rate_coverage: round(row.heart_rate_coverage, 2),
             altitude_coverage: round(row.altitude_coverage, 2),
+            device: row.device.map(|device| {
+                format!(
+                    "manufacturer {}, product {}",
+                    device.manufacturer, device.product
+                )
+            }),
         }
     }
 
@@ -445,9 +468,20 @@ impl<'a> LibraryTools<'a> {
         let measure = args.measure.measure();
         let computed: Computed =
             compute(self.library, measure, &selection, comparison.as_ref()).map_err(tool_error)?;
+        let split = if args.by_sport == Some(true) {
+            if args.sport.is_some() {
+                return Err("by_sport splits every sport; leave sport out.".into());
+            }
+            compute_by_sport(self.library, measure, &selection).map_err(tool_error)?
+        } else {
+            Vec::new()
+        };
         let mut citations = computed.selection.citations.clone();
         if let Some(comparison) = &computed.comparison {
             citations.extend(comparison.citations.iter().cloned());
+        }
+        for part in &split {
+            citations.extend(part.value.citations.iter().cloned());
         }
         let (name, unit) = measure_name(measure);
         let swims = args.sport == Some(SportArg::Swimming);
@@ -456,12 +490,21 @@ impl<'a> LibraryTools<'a> {
             .comparison
             .as_ref()
             .map(|value| self.period(measure, swims, value));
+        let by_sport = split
+            .iter()
+            .map(|part| SportResult {
+                sport: sport_name(part.sport),
+                period: self.period(measure, part.sport == Sport::Swimming, &part.value),
+                share_percent: part.share_percent.map(|percent| round(percent, 1)),
+            })
+            .collect();
         outcome(
             &ComputeResult {
                 measure: name,
                 unit,
                 selection: selection_result,
                 comparison: comparison_result,
+                by_sport,
                 analysis_version: computed.analysis_version,
             },
             citations,
@@ -666,6 +709,7 @@ pub(super) fn tools_json() -> String {
             with(serde_json::json!({
                 "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
                 "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
+                "by_sport": {"type": "boolean", "description": "Also give the measure for each sport, with its share of the total. Leave sport out."},
             })),
             &["measure"],
         ),
@@ -815,6 +859,7 @@ mod tests {
             parse::<ComputeArgs>(r#"{"measure":"count","compare_from":"2026-01-01"}"#).is_err(),
             "one way to compare periods"
         );
+        assert!(parse::<ComputeArgs>(r#"{"measure":"total_duration","by_sport":true}"#).is_ok());
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
         let tools = tools.as_array().unwrap();
         let names: Vec<&str> = tools
