@@ -3,6 +3,7 @@
 //! user sees. Code checks decide facts. The judge answers yes-or-no questions about meaning
 //! only after it passes its calibration controls.
 
+mod cache;
 mod cases;
 mod checks;
 mod fixtures;
@@ -423,7 +424,7 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     let (model_path, chat_model_sha256) =
         match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
             Some(path) => {
-                let sha256 = file_sha256(&path);
+                let sha256 = cache::model_file_sha256(&path, file_sha256);
                 (path, sha256)
             }
             None => {
@@ -449,8 +450,11 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         .collect();
     let fixture_elapsed_ms = started_at.elapsed().as_millis();
     let cases = cases::cases();
+    let selected = selected_cases(&cases);
     let runs_per_case = eval_runs_per_case();
-    let work: Vec<&Case> = (0..runs_per_case).flat_map(|_| &cases).collect();
+    let work: Vec<&Case> = (0..runs_per_case)
+        .flat_map(|_| selected.iter().copied())
+        .collect();
     let worker_count = eval_worker_count(work.len());
     let run_all = |harness: &dyn ChatHarness| {
         let runs = run_in_parallel(work.clone(), worker_count, |case| {
@@ -485,7 +489,7 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         "synthetic-chat-evaluation harness={harness_name} model={model_name} sha256={chat_model_sha256} temperature={} max_tokens={} fixture={FIXTURE_REVISION} today={eval_date} cases={} runs_per_case={runs_per_case} workers={worker_count} fixture_elapsed_ms={fixture_elapsed_ms} prompt_sha256={} judge_prompt_sha256={}",
         candidate.temperature,
         candidate.max_tokens,
-        cases.len(),
+        selected.len(),
         candidate.prompt_sha256,
         sha256_hex(CHAT_EVAL_JUDGE_PROMPT),
     );
@@ -544,7 +548,7 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         },
         candidate,
         judge: judged.status,
-        scenarios: cases
+        scenarios: selected
             .iter()
             .map(|case| ScenarioResult {
                 id: case.id.into(),
@@ -630,8 +634,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
             semantic,
         };
     };
-    let judge_session = LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
-    let model_sha256 = file_sha256(&judge_path);
+    let model_sha256 = cache::model_file_sha256(&judge_path, file_sha256);
     let fingerprint = judge_fingerprint(cases, &gold_bytes());
     let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
         judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
@@ -658,8 +661,46 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         slots.push(Some(index));
     }
     let started_at = Instant::now();
-    let workers = eval_worker_count(to_judge.len().max(1));
-    let judged = run_in_parallel(to_judge, workers, |item| judge(&judge_session, item));
+    let mut verdicts = cache::VerdictCache::load();
+    let mut judged: Vec<Option<JudgeResult>> = Vec::with_capacity(to_judge.len());
+    let mut missing = Vec::new();
+    for (index, item) in to_judge.into_iter().enumerate() {
+        let request = serde_json::to_string(&item.request).expect("a judge request serializes");
+        let key = cache::verdict_key(&model_sha256, &fingerprint, &request);
+        match verdicts.get(&key) {
+            Some(verdict) => judged.push(Some(JudgeResult {
+                subject: item.subject,
+                expected: item.expected,
+                answer: Ok(verdict),
+                rationale: None,
+            })),
+            None => {
+                judged.push(None);
+                missing.push((index, key, item));
+            }
+        }
+    }
+    let cached = judged.len() - missing.len();
+    // The judge loads only when a request is new.
+    if !missing.is_empty() {
+        let judge_session =
+            LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
+        let workers = eval_worker_count(missing.len());
+        let fresh = run_in_parallel(missing, workers, |(index, key, item)| {
+            (index, key, judge(&judge_session, item))
+        });
+        for (index, key, result) in fresh {
+            if let Ok(verdict) = result.answer {
+                verdicts.insert(key, verdict);
+            }
+            judged[index] = Some(result);
+        }
+        verdicts.save();
+    }
+    let judged: Vec<JudgeResult> = judged
+        .into_iter()
+        .map(|result| result.expect("every request is cached or judged"))
+        .collect();
     let control_refs: Vec<&JudgeResult> = judged[..controls].iter().collect();
     let control_misses = control_refs
         .iter()
@@ -680,7 +721,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         }
     };
     eprintln!(
-        "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded} requests={} control_misses={control_misses} elapsed_ms={} status={status:?}",
+        "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded} requests={} cached={cached} control_misses={control_misses} elapsed_ms={} status={status:?}",
         judge_path.file_name().unwrap_or_default().to_string_lossy(),
         judged.len(),
         started_at.elapsed().as_millis(),
@@ -864,6 +905,29 @@ fn gold_bytes() -> Vec<u8> {
         .iter()
         .chain([&HELD_OUT_GOLD])
         .flat_map(|name| read_gold(name).0)
+        .collect()
+}
+
+/// `EFFORTLINE_EVAL_CASES=S20,S21` runs only those scenarios, for a quick check of one change.
+/// The judge still uses every scenario's inputs, so its fingerprint matches the record.
+fn selected_cases(cases: &[Case]) -> Vec<&Case> {
+    let Ok(list) = std::env::var("EFFORTLINE_EVAL_CASES") else {
+        return cases.iter().collect();
+    };
+    let wanted: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    for id in &wanted {
+        assert!(
+            cases.iter().any(|case| case.id == *id),
+            "EFFORTLINE_EVAL_CASES names an unknown scenario: {id}"
+        );
+    }
+    cases
+        .iter()
+        .filter(|case| wanted.contains(&case.id))
         .collect()
 }
 
@@ -1156,7 +1220,7 @@ fn calibrate_judge_candidates() {
     for model in models.split(',').map(str::trim).filter(|m| !m.is_empty()) {
         let started_at = Instant::now();
         let model_path = PathBuf::from(model);
-        let model_sha256 = file_sha256(&model_path);
+        let model_sha256 = cache::model_file_sha256(&model_path, file_sha256);
         let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load judge");
         let controls = control_items(&cases);
         let control_count = controls.len();
