@@ -19,8 +19,9 @@ const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-activity.
 const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute-measure.md");
 const SUMMARY_DESCRIPTION: &str = include_str!("../prompts/chat-tool-summarize-training.md");
 const DEFAULT_SUMMARY_WEEKS: u32 = 4;
-const DEFAULT_FIND_LIMIT: usize = 20;
-const DEFAULT_READ_SAMPLES: usize = 50;
+// Small defaults keep tool results compact for a small model's context; the model can ask for more.
+const DEFAULT_FIND_LIMIT: usize = 10;
+const DEFAULT_READ_SAMPLES: usize = 20;
 const DAY_MS: i64 = 86_400_000;
 const METERS_PER_MILE: f64 = 1_609.344;
 
@@ -320,6 +321,8 @@ struct SportResult {
 struct ComputeResult {
     measure: &'static str,
     unit: &'static str,
+    /// The dates the selection covers, so the model can see what it asked for.
+    period: String,
     selection: PeriodResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<PeriodResult>,
@@ -527,6 +530,7 @@ impl<'a> LibraryTools<'a> {
         } else {
             None
         };
+        let period = period_text(&selection);
         let measure = args.measure.measure();
         let computed: Computed =
             compute(self.library, measure, &selection, comparison.as_ref()).map_err(tool_error)?;
@@ -564,6 +568,7 @@ impl<'a> LibraryTools<'a> {
             &ComputeResult {
                 measure: name,
                 unit,
+                period,
                 selection: selection_result,
                 comparison: comparison_result,
                 by_sport,
@@ -661,6 +666,17 @@ impl LibraryTools<'_> {
             minutes: round(row.duration_seconds as f64 / 60.0, 1),
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
         }
+    }
+}
+
+/// The dates a selection covers, in words. `to` is exclusive in the filter and shown inclusive.
+fn period_text(filter: &ActivityFilter) -> String {
+    let last_day = |to: i64| date_string(to - 1);
+    match (filter.from_unix_ms, filter.to_unix_ms) {
+        (Some(from), Some(to)) => format!("{} to {}", date_string(from), last_day(to)),
+        (Some(from), None) => format!("from {} on", date_string(from)),
+        (None, Some(to)) => format!("all saved activities up to {}", last_day(to)),
+        (None, None) => "all saved activities".into(),
     }
 }
 
@@ -844,7 +860,7 @@ pub(super) fn tools_json() -> String {
             FIND_ACTIVITIES,
             FIND_DESCRIPTION,
             with(serde_json::json!({
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 20."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 10."},
             })),
             &[],
         ),
@@ -853,7 +869,7 @@ pub(super) fn tools_json() -> String {
             READ_DESCRIPTION,
             serde_json::json!({
                 "activity_id": {"type": "string", "description": "An activity id such as A1, from find_activities or compute_measure."},
-                "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 50."},
+                "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 20."},
             }),
             &["activity_id"],
         ),
@@ -987,6 +1003,15 @@ mod tests {
         assert_eq!(previous.to_unix_ms, window.from_unix_ms);
         assert!(previous_period(&ActivityFilter::default()).is_err());
         assert!(filter(None, &args).is_err(), "no silent date fallback");
+        assert_eq!(period_text(&window), "2026-02-02 to 2026-03-01");
+        assert_eq!(
+            period_text(&ActivityFilter {
+                to_unix_ms: window.to_unix_ms,
+                ..ActivityFilter::default()
+            }),
+            "all saved activities up to 2026-03-01",
+            "a bare to shows that it covers all history"
+        );
         let before = FilterArgs {
             to: Some("2026-02-01"),
             ..args

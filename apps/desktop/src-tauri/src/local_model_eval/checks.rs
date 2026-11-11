@@ -186,7 +186,20 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
             "ft" | "feet" | "foot" => Some(Quantity::Elevation(value * 0.3048)),
             "bpm" | "beats" => Some(Quantity::HeartRate(value)),
             "%" | "percent" => Some(Quantity::Percent(value)),
-            "h" | "hr" | "hrs" | "hour" | "hours" => Some(Quantity::Duration(value * 3600.0)),
+            "h" | "hr" | "hrs" | "hour" | "hours" => {
+                // "1 hour and 52 minutes" or "1 h 52 min" is one duration.
+                let rest = if after == "and" { index + 3 } else { index + 2 };
+                let minutes = word(rest)
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|_| matches!(word(rest + 1), "min" | "mins" | "minute" | "minutes"));
+                if let Some(minutes) = minutes {
+                    index = rest + 2;
+                    found.push(Quantity::Duration(value * 3600.0 + minutes * 60.0));
+                    continue;
+                }
+                Some(Quantity::Duration(value * 3600.0))
+            }
             "min" | "mins" | "minute" | "minutes" if after != "/" && after != "per" => {
                 Some(Quantity::Duration(value * 60.0))
             }
@@ -722,6 +735,11 @@ mod tests {
         assert!(
             quantities("You ran **143.1 kilometers**.").contains(&Quantity::DistanceKm(143.1)),
             "Markdown emphasis does not hide a number"
+        );
+        assert_eq!(
+            quantities("It lasted just over 1 hour and 52 minutes."),
+            [Quantity::Duration(6720.0)],
+            "hours and minutes are one duration"
         );
     }
 

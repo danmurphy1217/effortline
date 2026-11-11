@@ -117,6 +117,9 @@ impl ChatHarness for RustNativeTools<'_> {
                         });
                         Ok(output)
                     }
+                    Err(crate::local_model::NativeChatError::ContextFull) => {
+                        Err(ChatModelFailure::ContextFull)
+                    }
                     Err(_) => {
                         error = Some(HarnessError::ModelFailed);
                         Err(ChatModelFailure::Failed)
