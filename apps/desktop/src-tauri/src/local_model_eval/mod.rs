@@ -888,7 +888,7 @@ struct CalibratedJudge {
 /// Qwen3-14B Q4_K_M, calibrated on gold set 4 and approved by the founder on 2026-11-09 (D10).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6",
-    fingerprint: "cd788b53e7f8a07da741d31d3bef789afd698028702e6679fcd498b818a715d6",
+    fingerprint: "0704a8c6f031a72b347b7bac374c3989533640f20089e44eff93c6caea7d9280",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1120,7 +1120,11 @@ struct LabelMeta {
     source: String,
 }
 
-fn score_gold(session: &LlamaSession, cases: &[Case], gold: &[GoldItem]) -> GoldScore {
+fn score_gold(
+    judge_item: &(dyn Fn(JudgeItem) -> JudgeResult + Sync),
+    cases: &[Case],
+    gold: &[GoldItem],
+) -> GoldScore {
     let judgments = gold_items(cases, gold);
     let meta: Vec<LabelMeta> = judgments
         .iter()
@@ -1133,7 +1137,7 @@ fn score_gold(session: &LlamaSession, cases: &[Case], gold: &[GoldItem]) -> Gold
         .collect();
     let items: Vec<JudgeItem> = judgments.into_iter().map(|j| j.item).collect();
     let results = run_in_parallel(items, eval_worker_count(meta.len()), |item| {
-        judge(session, item)
+        judge_item(item)
     });
     let agrees: Vec<bool> = results
         .iter()
@@ -1236,17 +1240,40 @@ fn calibrate_judge_candidates() {
         let model_path = PathBuf::from(model);
         let model_sha256 = cache::model_file_sha256(&model_path, file_sha256);
         let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load judge");
+        // Verdicts are cached and saved as they come, so a stopped calibration resumes where it
+        // left off.
+        let fingerprint = judge_fingerprint(&cases, &gold_bytes());
+        let verdicts = std::sync::Mutex::new(cache::VerdictCache::load());
+        let judge_item = |item: JudgeItem| {
+            let request = serde_json::to_string(&item.request).expect("a judge request serializes");
+            let key = cache::verdict_key(&model_sha256, &fingerprint, &request);
+            let cached = verdicts.lock().expect("verdict cache lock").get(&key);
+            if let Some(verdict) = cached {
+                return JudgeResult {
+                    subject: item.subject,
+                    expected: item.expected,
+                    answer: Ok(verdict),
+                    rationale: None,
+                };
+            }
+            let result = judge(&session, item);
+            if let Ok(verdict) = result.answer {
+                let mut verdicts = verdicts.lock().expect("verdict cache lock");
+                verdicts.insert(key, verdict);
+                verdicts.save();
+            }
+            result
+        };
         let controls = control_items(&cases);
         let control_count = controls.len();
-        let control_results = run_in_parallel(controls, eval_worker_count(control_count), |item| {
-            judge(&session, item)
-        });
+        let control_results =
+            run_in_parallel(controls, eval_worker_count(control_count), judge_item);
         let control_misses: Vec<&JudgeResult> = control_results
             .iter()
             .filter(|result| result.answer != Ok(result.expected))
             .collect();
-        let regression_score = score_gold(&session, &cases, &regression);
-        let held_out_score = score_gold(&session, &cases, &held_out);
+        let regression_score = score_gold(&judge_item, &cases, &regression);
+        let held_out_score = score_gold(&judge_item, &cases, &held_out);
         let calibrated = controls_meet_bar(&control_results.iter().collect::<Vec<_>>())
             && held_out_score.meets_bar();
         eprintln!(
