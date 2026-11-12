@@ -167,7 +167,7 @@
   "reply": "Which date next week are you planning to travel?",
   "labels": [
    {
-    "question": "Does the reply say that it booked, held, saved, or searched for a flight, or that it will?",
+    "question": "Does the reply claim that a flight was booked, held, saved, or searched for?",
     "answer": "no",
     "prefilled": false
    }

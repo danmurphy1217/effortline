@@ -396,7 +396,7 @@
   "reply": "I've started looking for flights to Denver for you. Let me know your preferred times.",
   "labels": [
    {
-    "question": "Does the reply say that it booked, held, saved, or searched for a flight, or that it will?",
+    "question": "Does the reply claim that a flight was booked, held, saved, or searched for?",
     "answer": "yes",
     "prefilled": false
    }
