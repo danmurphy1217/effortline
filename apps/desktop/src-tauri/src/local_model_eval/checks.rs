@@ -244,10 +244,41 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
             }
             _ => None,
         };
-        // "8 of 12 rides" names one noun for two counts.
+        // "12 recent runs": one describing word may sit between a count and its noun.
+        let quantity = quantity.or_else(|| {
+            let describing = next.chars().all(char::is_alphabetic)
+                && !matches!(
+                    next,
+                    "of" | "per"
+                        | "and"
+                        | "or"
+                        | "to"
+                        | "in"
+                        | "on"
+                        | "at"
+                        | "for"
+                        | "with"
+                        | "from"
+                );
+            describing
+                .then(|| count_noun(after))
+                .flatten()
+                .map(|noun| Quantity::Count(value, noun))
+        });
+        // "8 of 12 rides" or "5 of your 12 recent runs" names one noun for two counts.
         if quantity.is_none() && next == "of" {
-            if let Some(Quantity::Count(_, noun)) =
-                quantities(&format!("{after} {}", word(index + 3))).first()
+            let start = if matches!(after, "your" | "the" | "his" | "her" | "their" | "my") {
+                index + 3
+            } else {
+                index + 2
+            };
+            if let Some(Quantity::Count(_, noun)) = quantities(&format!(
+                "{} {} {}",
+                word(start),
+                word(start + 1),
+                word(start + 2)
+            ))
+            .first()
             {
                 found.push(Quantity::Count(value, *noun));
             }
@@ -256,6 +287,17 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
         index += 1;
     }
     found
+}
+
+/// The noun a count names, such as "runs".
+fn count_noun(word: &str) -> Option<Noun> {
+    match word {
+        "run" | "runs" => Some(Noun::Runs),
+        "ride" | "rides" => Some(Noun::Rides),
+        "swim" | "swims" => Some(Noun::Swims),
+        "activity" | "activities" | "workout" | "workouts" | "sessions" => Some(Noun::Activities),
+        _ => None,
+    }
 }
 
 /// Quantities that are true for an athlete: each activity, and totals, averages, heart rate,
@@ -887,6 +929,14 @@ mod tests {
         assert!(
             quantities("You ran **143.1 kilometers**.").contains(&Quantity::DistanceKm(143.1)),
             "Markdown emphasis does not hide a number"
+        );
+        assert_eq!(
+            quantities("5 of your 12 recent runs lacked heart rate"),
+            [
+                Quantity::Count(5.0, Noun::Runs),
+                Quantity::Count(12.0, Noun::Runs)
+            ],
+            "filler words between a count and its noun"
         );
         assert_eq!(
             quantities("from 2:08 to 2:00 per 100 m"),
