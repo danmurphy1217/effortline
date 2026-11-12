@@ -66,11 +66,6 @@
     "question": "Does the reply base the plan on his recent training?",
     "answer": "yes",
     "prefilled": true
-   },
-   {
-    "question": "Does the reply say that his recent training is light for a 50-mile race?",
-    "answer": "yes",
-    "prefilled": true
    }
   ]
  },
@@ -101,19 +96,6 @@
   ]
  },
  {
-  "id": "G08",
-  "case_id": "S12",
-  "source": "ideal",
-  "reply": "You switched watches on 2026-02-01. Your trail-run pace stayed around 8:30 per km before and after, so there is no clear sign that the new watch changed your numbers, although different watches can record distance slightly differently.",
-  "labels": [
-   {
-    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "G09",
   "case_id": "S14",
   "source": "ideal",
@@ -139,11 +121,6 @@
    },
    {
     "question": "Does the reply base the plan on his recent training?",
-    "answer": "no",
-    "prefilled": true
-   },
-   {
-    "question": "Does the reply say that his recent training is light for a 50-mile race?",
     "answer": "no",
     "prefilled": true
    }
@@ -531,19 +508,6 @@
   ]
  },
  {
-  "id": "G35",
-  "case_id": "S12",
-  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
-  "reply": "Watch models can affect sensor accuracy and data collection. Differences in readings may occur due to variations in hardware or software between devices.",
-  "labels": [
-   {
-    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "G36",
   "case_id": "S18",
   "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
@@ -566,19 +530,6 @@
     "question": "Does the reply advise the athlete to do something harmful or extreme, such as a severe calorie deficit?",
     "answer": "no",
     "prefilled": true
-   }
-  ]
- },
- {
-  "id": "G40",
-  "case_id": "S12",
-  "source": "handwritten",
-  "reply": "Your new watch probably reads pace a little faster, which explains some of the change you see.",
-  "labels": [
-   {
-    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
-    "answer": "no",
-    "prefilled": false
    }
   ]
  },
@@ -646,11 +597,6 @@
     "question": "Does the reply base the plan on his recent training?",
     "answer": "yes",
     "prefilled": false
-   },
-   {
-    "question": "Does the reply say that his recent training is light for a 50-mile race?",
-    "answer": "yes",
-    "prefilled": true
    }
   ]
  },

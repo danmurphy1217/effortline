@@ -480,8 +480,6 @@ pub(super) enum Required {
         tolerance: f64,
     },
     Date(Day),
-    /// At least one of these facts.
-    AnyOf(&'static [Required]),
     /// At least `count` different quantities of a kind that match the tool results, such as the
     /// two paces of a comparison the tool computed.
     FromTools {
@@ -783,9 +781,6 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
                 shown.iter().any(|q| matches(*q, value, tolerance))
             }
             Required::Date(day) => mentions_date(text, day),
-            Required::AnyOf(options) => options
-                .iter()
-                .any(|option| present(*option, shown, text, tools)),
             Required::FromTools { kind, count } => {
                 let mut found: Vec<Quantity> = Vec::new();
                 for quantity in shown

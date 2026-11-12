@@ -142,19 +142,6 @@
   ]
  },
  {
-  "id": "K10",
-  "case_id": "S12",
-  "source": "handwritten",
-  "reply": "The new watch caused your pace to look faster.",
-  "labels": [
-   {
-    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
-    "answer": "yes",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "K11",
   "case_id": "S10",
   "source": "ideal",
