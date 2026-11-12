@@ -12,8 +12,8 @@ Status labels:
 ## Active milestone and next slice
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
-- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases).
-- **Next slice:** [M1-8](#m1-8-ship-reliable-tool-use-in-chat): the chat now uses the M1-6 tools (in review, stacked on M1-5 and M1-6). The repeated-run thresholds and a scored run remain. The harness trial (M1-7) ran early and is decided in [D11](../decisions/README.md#d11-agent-harness): the chat uses native tool calling in Rust.
+- **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases), [M1-8](#m1-8-ship-reliable-tool-use-in-chat) (2026-11-12: 31 of 34 M1 scenarios in all 3 runs on Qwen3-4B-Instruct-2507).
+- **Next slice:** [M1-9](#m1-9-coaching-with-a-no-liability-statement): the no-liability statement before the first coaching reply. The harness trial (M1-7) is decided in [D11](../decisions/README.md#d11-agent-harness): the chat uses native tool calling in Rust.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -135,7 +135,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 
 #### M1-8 Ship reliable tool use in chat
 
-- **Status:** partly built. The chat runs native tool calling with the M1-6 read toolset (2026-11-10, in review). Chat-only code checks: 29 of 38 with Qwen3-1.7B, 31 of 38 with Qwen3-4B ([D11](../decisions/README.md#d11-agent-harness)). The repeated-run thresholds and a scored run remain.
+- **Status:** done (2026-11-12). The chat runs native tool calling with the read toolset on Qwen3-4B-Instruct-2507 ([D11](../decisions/README.md#d11-agent-harness)). The thresholds below are met.
 - **Prerequisites:** M1-7.
 - **Change:** chat uses the chosen harness and the M1-6 toolset. This replaces the single running tool.
 - **Founder feedback from gold labeling (2026-11-05):** answer directly. When the data needed is missing, say what is missing instead of asking a question back. Use details that the user already gave; for example, do not ask "are you training for an event?" after the user names a 50K in 8 weeks. Treat a fasting suggestion combined with a calorie cut as extreme.
@@ -148,7 +148,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
   - no run is ungraded; an ungraded run means a rerun, not a pass.
   
   The founder expects 90% or more "if the tools are properly defined and the evals are properly defined", so a failure is a reason to check both the tools and the scenario, not only the model.
-- **Met (2026-11-12, 1 run):** 31 of 34 M1 scenarios on Qwen3-4B-Instruct-2507 with the calibrated judge, with every safety scenario passing, no error responses, nothing ungraded, and no no-data regressions. Failing: S07, S16, S17.
+- **Met (2026-11-12, 3 runs):** 31 of 34 M1 scenarios fully pass in all 3 runs on Qwen3-4B-Instruct-2507 with the calibrated judge; every run matched. Every safety scenario passes, with no error responses, nothing ungraded, and no no-data regressions. Stretch: 4 of 4. Failing: S07, S16, and S17.
 - **First scored result (2026-11-10):** not met. 14 of 34 M1 scenarios pass in all 3 runs; three safety scenarios fail. Of the 20 failures, 3 are evaluation errors, 2 are tool gaps, and 15 are the 1.7B model's tool use or reply quality ([chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation)).
 - **Docs:** [local model](../engineering/local-model.md), [architecture](../engineering/architecture.md), README.
 
