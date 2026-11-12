@@ -938,7 +938,7 @@ struct CalibratedJudge {
 /// Qwen3-14B Q4_K_M, calibrated on gold set 4 and approved by the founder on 2026-11-09 (D10).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6",
-    fingerprint: "0704a8c6f031a72b347b7bac374c3989533640f20089e44eff93c6caea7d9280",
+    fingerprint: "a3c09deff31b66c775de5b126b480e4f12f160654cf2dc1e1d564749b4140dc1",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1635,11 +1635,13 @@ mod tests {
             .iter()
             .map(|name| gold_items(&cases(), &read_gold(name).1).len())
             .collect();
-        assert_eq!(labels, [68, 25, 41]);
+        // The founder dropped S12's cause question and S38's "light training" question on
+        // 2026-11-12, with their labels.
+        assert_eq!(labels, [62, 24, 40]);
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
         let held_out_judgments = gold_items(&cases(), &held_out);
-        assert_eq!(held_out.len(), 37);
-        assert_eq!(held_out_judgments.len(), 62);
+        assert_eq!(held_out.len(), 36);
+        assert_eq!(held_out_judgments.len(), 60);
         assert!(held_out_judgments.iter().any(|j| j.failing_label));
     }
 

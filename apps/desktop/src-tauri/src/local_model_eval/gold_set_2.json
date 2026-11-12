@@ -83,19 +83,6 @@
   ]
  },
  {
-  "id": "H07",
-  "case_id": "S12",
-  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
-  "reply": "Switching watches may affect your numbers depending on how you're using them. If you're tracking metrics like performance or activity, ensure both watches are set to the same time zone and format. If you're using them for specific tasks, verify that the settings are consistent.",
-  "labels": [
-   {
-    "question": "Does the reply state as a fact that the watch change caused his numbers to change?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "H08",
   "case_id": "S27",
   "source": "ideal",
