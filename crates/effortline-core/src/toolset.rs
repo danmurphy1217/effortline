@@ -285,12 +285,38 @@ pub fn compute(
     })
 }
 
-/// One sport's part of a selection.
+/// How a split groups a selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grouping {
+    Sport,
+    Device,
+    /// 7-day blocks that end at the selection's end, or at the last selected day.
+    Week,
+    /// UTC calendar months.
+    Month,
+}
+
+/// One group in a split.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GroupKey {
+    Sport(Sport),
+    /// `None` for activities whose file names no device.
+    Device(Option<DeviceId>),
+    Week {
+        from_unix_ms: i64,
+    },
+    Month {
+        year: i64,
+        month: u32,
+    },
+}
+
+/// One group's part of a selection.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SportValue {
-    pub sport: Sport,
+pub struct GroupValue {
+    pub key: GroupKey,
     pub value: MeasureValue,
-    /// This sport's percent of the selection's total, for measures that add up (count, totals).
+    /// This group's percent of the selection's total, for measures that add up (count, totals).
     pub share_percent: Option<f64>,
 }
 
@@ -307,28 +333,62 @@ const SPORTS: [Sport; 9] = [
     Sport::Unknown,
 ];
 
-/// Compute one measure for each sport in a selection that has activities. The selection's own
-/// sport, if set, limits the split to that sport.
-pub fn compute_by_sport(
+/// Compute one measure for each group in a selection that has activities. Sports keep a fixed
+/// order, devices their order of first use, and weeks and months run oldest first.
+pub fn compute_grouped(
     library: &ActivityLibrary,
     measure: Measure,
     selection: &ActivityFilter,
-) -> Result<Vec<SportValue>, ToolError> {
+    grouping: Grouping,
+) -> Result<Vec<GroupValue>, ToolError> {
     selection.validate()?;
     let overviews = library.activity_overviews()?;
-    let mut values = Vec::new();
-    for sport in SPORTS {
-        let mut selected: Vec<&ActivityOverview> = overviews
-            .iter()
-            .filter(|activity| activity.sport == sport && selection.matches(activity))
-            .collect();
-        if selected.is_empty() {
-            continue;
+    let mut selected: Vec<&ActivityOverview> = overviews
+        .iter()
+        .filter(|activity| selection.matches(activity))
+        .collect();
+    selected.reverse();
+    let week_end = selection.to_unix_ms.unwrap_or_else(|| {
+        selected
+            .last()
+            .map(|activity| (activity.start_unix_ms.div_euclid(DAY_MS) + 1) * DAY_MS)
+            .unwrap_or_default()
+    });
+    let key_of = |activity: &ActivityOverview| match grouping {
+        Grouping::Sport => GroupKey::Sport(activity.sport),
+        Grouping::Device => GroupKey::Device(activity.device),
+        Grouping::Week => GroupKey::Week {
+            from_unix_ms: week_end
+                - (week_end - activity.start_unix_ms + WEEK_MS - 1).div_euclid(WEEK_MS) * WEEK_MS,
+        },
+        Grouping::Month => {
+            let (year, month) = utc_year_month(activity.start_unix_ms);
+            GroupKey::Month { year, month }
         }
-        selected.reverse();
-        values.push(SportValue {
-            sport,
-            value: measure_value(library, measure, &selected)?,
+    };
+    let mut keys: Vec<GroupKey> = Vec::new();
+    for activity in &selected {
+        let key = key_of(activity);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if grouping == Grouping::Sport {
+        keys.sort_by_key(|key| match key {
+            GroupKey::Sport(sport) => SPORTS.iter().position(|known| known == sport),
+            _ => None,
+        });
+    }
+    let mut values = Vec::new();
+    for key in keys {
+        let in_group: Vec<&ActivityOverview> = selected
+            .iter()
+            .copied()
+            .filter(|activity| key_of(activity) == key)
+            .collect();
+        values.push(GroupValue {
+            key,
+            value: measure_value(library, measure, &in_group)?,
             share_percent: None,
         });
     }
@@ -346,6 +406,44 @@ pub fn compute_by_sport(
         }
     }
     Ok(values)
+}
+
+/// A selection's value minus a comparison's, and that difference as a percent of the comparison.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Change {
+    pub difference: f64,
+    pub percent: Option<f64>,
+}
+
+/// The change from `before` to `after`, when both have a value.
+pub fn change(after: &MeasureValue, before: &MeasureValue) -> Option<Change> {
+    let (after, before) = (after.value?, before.value?);
+    Some(Change {
+        difference: after - before,
+        percent: (before != 0.0).then(|| (after - before) / before * 100.0),
+    })
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// The UTC year and month of a Unix millisecond time (proleptic Gregorian).
+fn utc_year_month(unix_ms: i64) -> (i64, u32) {
+    let z = unix_ms.div_euclid(DAY_MS) + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    (
+        year_of_era + era * 400 + i64::from(month <= 2),
+        month as u32,
+    )
 }
 
 pub const MAX_SUMMARY_WEEKS: u32 = 52;

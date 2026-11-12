@@ -6,8 +6,9 @@ use effortline_core::library::{
     ActivityLibrary, DeviceId, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
 use effortline_core::toolset::{
-    compute, compute_by_sport, find_activities, read_activity, summarize_training, ActivityFilter,
-    Measure, ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
+    change, compute, compute_grouped, find_activities, read_activity, summarize_training,
+    ActivityFilter, GroupKey, Grouping, Measure, ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS,
+    MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -310,8 +311,8 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     let count = compute(&library, Measure::Count, &nothing, None).unwrap();
     assert_eq!(count.selection.value, Some(0.0));
 
-    let split = compute_by_sport(&library, Measure::TotalDuration, &all).unwrap();
-    let sports: Vec<Sport> = split.iter().map(|part| part.sport).collect();
+    let split = compute_grouped(&library, Measure::TotalDuration, &all, Grouping::Sport).unwrap();
+    let sports: Vec<GroupKey> = split.iter().map(|part| part.key).collect();
     assert_eq!(
         sports,
         [
@@ -320,17 +321,58 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
             Sport::Swimming,
             Sport::Hiking,
             Sport::Rowing
-        ],
+        ]
+        .map(GroupKey::Sport),
         "only sports with activities, in a fixed order"
     );
     assert_eq!(split[1].value.value, Some(f64::from((90 + 150) * 60)));
     assert_eq!(split[1].value.citations, [ids[1].clone(), ids[5].clone()]);
     let shares: f64 = split.iter().filter_map(|part| part.share_percent).sum();
     assert!((shares - 100.0).abs() < 1e-9, "shares add up to 100");
-    let pace_split = compute_by_sport(&library, Measure::MedianPace, &all).unwrap();
+    let pace_split = compute_grouped(&library, Measure::MedianPace, &all, Grouping::Sport).unwrap();
     assert!(
         pace_split.iter().all(|part| part.share_percent.is_none()),
         "a median has no share"
+    );
+    let devices = compute_grouped(&library, Measure::Count, &all, Grouping::Device).unwrap();
+    assert_eq!(
+        devices.iter().map(|part| part.key).collect::<Vec<_>>(),
+        [GroupKey::Device(Some(DeviceId {
+            manufacturer: 1,
+            product: 42
+        }))],
+        "one watch throughout"
+    );
+    let weeks = compute_grouped(&library, Measure::Count, &all, Grouping::Week).unwrap();
+    assert_eq!(
+        weeks.iter().map(|part| part.key).collect::<Vec<_>>(),
+        [GroupKey::Week {
+            from_unix_ms: START_MS.div_euclid(DAY_MS) * DAY_MS
+        }],
+        "seven days in one block that ends at the end of the last day"
+    );
+    let ten_days = ActivityFilter {
+        to_unix_ms: Some(START_MS + 10 * DAY_MS),
+        ..ActivityFilter::default()
+    };
+    let counts: Vec<Option<f64>> =
+        compute_grouped(&library, Measure::Count, &ten_days, Grouping::Week)
+            .unwrap()
+            .iter()
+            .map(|part| part.value.value)
+            .collect();
+    assert_eq!(
+        counts,
+        [Some(3.0), Some(4.0)],
+        "oldest first; the last block ends at the selection's end"
+    );
+    let months = compute_grouped(&library, Measure::Count, &all, Grouping::Month).unwrap();
+    assert_eq!(
+        months
+            .iter()
+            .map(|part| part.value.value)
+            .collect::<Vec<_>>(),
+        [Some(7.0)]
     );
 
     let first_half = ActivityFilter {
@@ -352,9 +394,18 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
         compared.selection.value,
         Some(f64::from((40 + 180 + 150 + 45) * 60))
     );
+    let before = compared.comparison.unwrap();
+    assert_eq!(before.value, Some(f64::from((30 + 90 + 55) * 60)));
+    let difference = change(&compared.selection, &before).unwrap();
+    assert_eq!(difference.difference, f64::from((415 - 175) * 60));
     assert_eq!(
-        compared.comparison.unwrap().value,
-        Some(f64::from((30 + 90 + 55) * 60))
+        difference.percent,
+        Some(f64::from(415 - 175) / 175.0 * 100.0)
+    );
+    assert_eq!(
+        change(&compared.selection, &none.selection),
+        None,
+        "no value, no change"
     );
 }
 
@@ -451,7 +502,9 @@ fn measure_rules_match_their_analysis_version() {
     // Rides climb 200 m and 400 m, and the hike 600 m; each comes back down.
     assert_eq!(value(Measure::TotalElevationGain, &all), 1_200.0);
     // Rides cover 100 of the 137 km.
-    let rides = compute_by_sport(&library, Measure::TotalDistance, &all).unwrap()[1].clone();
-    assert_eq!(rides.sport, Sport::Cycling);
+    let rides = compute_grouped(&library, Measure::TotalDistance, &all, Grouping::Sport).unwrap()
+        [1]
+    .clone();
+    assert_eq!(rides.key, GroupKey::Sport(Sport::Cycling));
     assert_eq!(rides.share_percent, Some(100_000.0 / 137_000.0 * 100.0));
 }

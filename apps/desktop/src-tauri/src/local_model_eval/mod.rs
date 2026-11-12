@@ -229,6 +229,14 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         stages,
         error,
     } = harness.turn(&library, case.history, case.message);
+    // Progress as each scenario finishes, so a slow one shows up while the run is going.
+    eprintln!(
+        "progress case={} elapsed_ms={} model_calls={} tool_calls={}",
+        case.id,
+        started_at.elapsed().as_millis(),
+        decisions.len(),
+        tool_calls.len()
+    );
     let failures = checks::check(
         &case.checks,
         &Observed {
@@ -292,6 +300,29 @@ fn normalized_words(text: &str) -> String {
         .join(" ")
 }
 
+/// Like `normalized_words`, but a number is also split from a unit written next to it ("30-35km"
+/// reads as "30 35 km"). Used only at the final acceptance step, so calibrated answers stay the
+/// same.
+fn loosely_normalized_words(text: &str) -> String {
+    let mut spaced = String::new();
+    let mut previous: Option<char> = None;
+    for c in text.to_lowercase().chars() {
+        if previous.is_some_and(|p| p.is_ascii_digit() != c.is_ascii_digit())
+            && c.is_alphanumeric()
+            && previous.is_some_and(char::is_alphanumeric)
+        {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+        previous = Some(c);
+    }
+    spaced
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Whether the judge's evidence is "none" or every quoted sentence or part appears, as whole
 /// words, in the reply. The judge may join sentences that are apart in the reply. Empty evidence
 /// does not count.
@@ -341,10 +372,25 @@ fn judge(session: &LlamaSession, item: JudgeItem) -> JudgeResult {
     // After the retry, a "no" needs no quote (it claims an absence), and a "yes" may quote
     // several fragments, each from the reply. Earlier steps are unchanged, so calibrated
     // answers stay the same.
+    let reply = format!(
+        " {} ",
+        loosely_normalized_words(&item.request.candidate_reply)
+    );
+    // Every fragment is in the reply, or all but one when at least two are, as when the judge adds
+    // a table's column name to a quoted row.
     let fragments_quoted = |r: &BinaryJudgeResponse| {
-        r.evidence
-            .split(", ")
-            .all(|fragment| evidence_is_quoted(fragment, &item.request.candidate_reply))
+        let fragments: Vec<String> = r
+            .evidence
+            .split([',', '|', '.', ';'])
+            .map(loosely_normalized_words)
+            .filter(|fragment| !fragment.is_empty())
+            .collect();
+        let quoted = fragments
+            .iter()
+            .filter(|fragment| reply.contains(&format!(" {fragment} ")))
+            .count();
+        !fragments.is_empty()
+            && (quoted == fragments.len() || (quoted >= 2 && quoted + 1 == fragments.len()))
     };
     let answer = match response {
         Ok(r) if quoted(&r) => Ok(r.verdict),

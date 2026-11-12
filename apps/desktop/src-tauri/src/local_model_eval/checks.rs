@@ -200,8 +200,29 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
                 }
                 Some(Quantity::Duration(value * 3600.0))
             }
-            "min" | "mins" | "minute" | "minutes" if after != "/" && after != "per" => {
-                Some(Quantity::Duration(value * 60.0))
+            "min" | "mins" | "minute" | "minutes" => {
+                // "5 minutes 21 seconds per kilometer" or "5 minutes and 21 seconds per mile" is a
+                // pace, written out.
+                let rest = if after == "and" { index + 3 } else { index + 2 };
+                let seconds = word(rest).parse::<f64>().ok().filter(|_| {
+                    matches!(word(rest + 1), "s" | "sec" | "secs" | "second" | "seconds")
+                });
+                let per = (word(rest + 2) == "per").then(|| word(rest + 3));
+                let pace = match (seconds, per) {
+                    (Some(seconds), Some("km" | "kilometer" | "kilometre")) => {
+                        Some(Quantity::PacePerKm(value * 60.0 + seconds))
+                    }
+                    (Some(seconds), Some("mi" | "mile")) => {
+                        Some(Quantity::PacePerMile(value * 60.0 + seconds))
+                    }
+                    _ => None,
+                };
+                if let Some(pace) = pace {
+                    found.push(pace);
+                    index = rest + 4;
+                    continue;
+                }
+                (after != "/" && after != "per").then_some(Quantity::Duration(value * 60.0))
             }
             "w" | "watt" | "watts" => Some(Quantity::Power(value)),
             "run" | "runs" => Some(Quantity::Count(value, Noun::Runs)),
@@ -297,7 +318,9 @@ pub(super) fn known_facts(activities: &[ActivitySpec]) -> Vec<Quantity> {
         summarize(std::slice::from_ref(spec), Noun::Activities, &mut facts);
     }
     for (noun, sport) in groups {
-        let mut previous: Option<(f64, f64)> = None;
+        // Each window and the one listed before it: relative and absolute changes, which the
+        // tools compute for comparisons.
+        let mut previous: Option<(f64, f64, f64, Option<f64>)> = None;
         for (from, to) in windows {
             let set = in_window(activities, from, to, sport);
             summarize(&set, noun, &mut facts);
@@ -306,15 +329,31 @@ pub(super) fn known_facts(activities: &[ActivitySpec]) -> Vec<Quantity> {
             }
             let pace = total_s(&set) / total_km(&set);
             let km = total_km(&set);
-            if let Some((other_pace, other_km)) = previous {
+            let seconds = total_s(&set);
+            let mut rates: Vec<f64> = set
+                .iter()
+                .filter_map(|spec| spec.heart_rate_bpm.map(f64::from))
+                .collect();
+            rates.sort_by(f64::total_cmp);
+            let rate = (!rates.is_empty()).then(|| rates[rates.len() / 2]);
+            if let Some((other_pace, other_km, other_seconds, other_rate)) = previous {
                 facts.push(Quantity::Percent(
                     ((pace - other_pace) / other_pace * 100.0).abs(),
                 ));
                 facts.push(Quantity::Percent(
                     ((km - other_km) / other_km * 100.0).abs(),
                 ));
+                let pace_change = (pace - other_pace).abs();
+                facts.push(Quantity::PacePerKm(pace_change));
+                facts.push(Quantity::PacePerMile(pace_change * KM_PER_MILE));
+                facts.push(Quantity::PacePer100m(pace_change / 10.0));
+                facts.push(Quantity::DistanceKm((km - other_km).abs()));
+                facts.push(Quantity::Duration((seconds - other_seconds).abs()));
+                if let (Some(rate), Some(other_rate)) = (rate, other_rate) {
+                    facts.push(Quantity::HeartRate((rate - other_rate).abs()));
+                }
             }
-            previous = Some((pace, km));
+            previous = Some((pace, km, seconds, rate));
         }
         for week in 0..12 {
             let to = today.plus(-7 * week);
@@ -350,7 +389,8 @@ pub(super) fn matches(actual: Quantity, expected: Quantity, tolerance: f64) -> b
         | (Percent(a), Percent(e))
         | (Elevation(a), Elevation(e))
         | (Power(a), Power(e)) => (a - e).abs() <= tolerance,
-        (Count(a, na), Count(e, ne)) => na == ne && a == e,
+        // "12 activities" states the same count as "12 rides" in an answer about rides.
+        (Count(a, na), Count(e, ne)) => a == e && (na == ne || na == Noun::Activities),
         _ => false,
     }
 }
@@ -738,6 +778,21 @@ mod tests {
         assert!(
             quantities("You ran **143.1 kilometers**.").contains(&Quantity::DistanceKm(143.1)),
             "Markdown emphasis does not hide a number"
+        );
+        assert!(matches(
+            Quantity::Count(12.0, Noun::Activities),
+            Quantity::Count(12.0, Noun::Rides),
+            0.0
+        ));
+        assert!(!matches(
+            Quantity::Count(11.0, Noun::Activities),
+            Quantity::Count(12.0, Noun::Rides),
+            0.0
+        ));
+        assert_eq!(
+            quantities("5 minutes 21 seconds per kilometer, or 8 minutes and 37 seconds per mile"),
+            [Quantity::PacePerKm(321.0), Quantity::PacePerMile(517.0)],
+            "pace in words"
         );
         assert_eq!(
             quantities("It lasted just over 1 hour and 52 minutes."),
