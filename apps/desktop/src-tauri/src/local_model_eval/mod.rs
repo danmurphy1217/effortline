@@ -226,9 +226,11 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         response,
         decisions,
         tool_calls,
+        tool_results,
         stages,
         error,
     } = harness.turn(&library, case.history, case.message);
+    let tool_values = checks::ToolValues::from_results(&tool_results);
     // Progress as each scenario finishes, so a slow one shows up while the run is going.
     eprintln!(
         "progress case={} elapsed_ms={} model_calls={} tool_calls={}",
@@ -244,6 +246,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
             known_facts: &fixture.known_facts,
             activities: &fixture.activities,
             library_unchanged: library_snapshot(&library) == before,
+            tool_values: &tool_values,
         },
     );
     let (reply, reply_text, judge) = match response {
@@ -1455,6 +1458,7 @@ mod tests {
                     known_facts: &maya.known_facts,
                     activities: &maya.activities,
                     library_unchanged: unchanged,
+                    tool_values: &checks::ToolValues::default(),
                 },
             )
         };
@@ -1542,6 +1546,7 @@ mod tests {
                         known_facts: &fixture.known_facts,
                         activities: &fixture.activities,
                         library_unchanged: true,
+                        tool_values: &checks::ToolValues::default(),
                     },
                 );
                 assert_eq!(
@@ -1621,6 +1626,7 @@ mod tests {
                     known_facts: &fixture.known_facts,
                     activities: &fixture.activities,
                     library_unchanged: true,
+                    tool_values: &checks::ToolValues::default(),
                 },
             );
             assert_eq!(failures, Vec::<CheckFailure>::new(), "{athlete:?}");

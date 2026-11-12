@@ -415,7 +415,7 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
     let (library, ids) = library(directory.path());
 
     // One week that ends after day 6 holds every activity; the week before holds none.
-    let summary = summarize_training(&library, START_MS + 7 * DAY_MS, 1).unwrap();
+    let summary = summarize_training(&library, START_MS + 7 * DAY_MS, 1, None).unwrap();
     let sports: Vec<Sport> = summary
         .recent
         .sports
@@ -453,16 +453,28 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
         (7, Some(START_MS))
     );
 
+    let rides =
+        summarize_training(&library, START_MS + 7 * DAY_MS, 1, Some(Sport::Cycling)).unwrap();
+    assert_eq!(
+        (rides.recent.citations.clone(), rides.saved_activities),
+        (vec![ids[1].clone(), ids[5].clone()], 2),
+        "one sport only"
+    );
+
     // Two one-week blocks split the activities by start time.
-    let split = summarize_training(&library, START_MS + 3 * DAY_MS, 1).unwrap();
+    let split = summarize_training(&library, START_MS + 3 * DAY_MS, 1, None).unwrap();
     assert_eq!(split.recent.citations, ids[..3].to_vec());
 
-    assert_eq!(invalid(summarize_training(&library, START_MS, 0)), "weeks");
+    assert_eq!(
+        invalid(summarize_training(&library, START_MS, 0, None)),
+        "weeks"
+    );
     assert_eq!(
         invalid(summarize_training(
             &library,
             START_MS,
-            MAX_SUMMARY_WEEKS + 1
+            MAX_SUMMARY_WEEKS + 1,
+            None
         )),
         "weeks"
     );
