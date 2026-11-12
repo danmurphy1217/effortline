@@ -7,7 +7,9 @@
 
 use super::harness::{eval_today, native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
 use crate::chat_tools::{tools_json, LibraryTools};
-use crate::investigation::{chat_system_prompt, free_text_chat_response, MAX_TOOL_CALLS};
+use crate::investigation::{
+    dated_message, free_text_chat_response, CHAT_SYSTEM_PROMPT, MAX_TOOL_CALLS,
+};
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -166,10 +168,12 @@ impl PiHarness {
         message: &str,
         decisions: &mut Vec<&'static str>,
         tool_calls: &mut Vec<String>,
+        tool_results: &mut Vec<String>,
     ) -> Result<(Option<String>, Vec<String>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
+        let message = dated_message(&eval_today(), message);
         runner.send(&RunnerInput::Turn {
-            system_prompt: chat_system_prompt(&eval_today()),
+            system_prompt: CHAT_SYSTEM_PROMPT.trim_end().to_owned(),
             tools_json: tools_json(),
             max_tool_calls: MAX_TOOL_CALLS,
             history: history
@@ -187,7 +191,7 @@ impl PiHarness {
                     ]
                 })
                 .collect(),
-            message,
+            message: &message,
             temperature: crate::local_model::SAMPLING_TEMPERATURE,
             max_tokens: crate::local_model::MAX_OUTPUT_TOKENS,
         })?;
@@ -204,6 +208,9 @@ impl PiHarness {
                     decisions.push("call_tool");
                     tool_calls.push(format!("{name} {arguments}"));
                     let outcome = tools.call(&name, &arguments);
+                    if outcome.ok {
+                        tool_results.push(outcome.text.clone());
+                    }
                     if outcome.measured {
                         measured.extend(outcome.citations);
                     } else {
@@ -251,11 +258,20 @@ impl ChatHarness for PiHarness {
     ) -> HarnessTurn {
         let mut decisions = Vec::new();
         let mut tool_calls = Vec::new();
-        match self.run_turn(library, history, message, &mut decisions, &mut tool_calls) {
+        let mut tool_results = Vec::new();
+        match self.run_turn(
+            library,
+            history,
+            message,
+            &mut decisions,
+            &mut tool_calls,
+            &mut tool_results,
+        ) {
             Ok((reply, citations)) => HarnessTurn {
                 response: free_text_chat_response(reply.as_deref().unwrap_or_default(), citations),
                 decisions,
                 tool_calls,
+                tool_results: tool_results.clone(),
                 stages: Vec::new(),
                 error: None,
             },
@@ -263,6 +279,7 @@ impl ChatHarness for PiHarness {
                 response: free_text_chat_response("", Vec::new()),
                 decisions,
                 tool_calls,
+                tool_results: tool_results.clone(),
                 stages: Vec::new(),
                 error: Some(error),
             },

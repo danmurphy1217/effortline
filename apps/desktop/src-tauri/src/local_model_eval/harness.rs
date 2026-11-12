@@ -8,10 +8,10 @@
 //!   development-only benchmark.
 
 use super::{sha256_hex, LlamaSession, LocalModelStage};
-use crate::chat_tools::{tools_json, LibraryTools, TOOL_DESCRIPTIONS};
+use crate::chat_tools::{tools_json, LibraryTools, ToolCallOutcome, TOOL_DESCRIPTIONS};
 use crate::investigation::{
-    run_training_chat_turn, ChatModelFailure, TrainingChatResponse, TrainingChatSession,
-    CHAT_SYSTEM_PROMPT,
+    run_training_chat_turn, ChatModelFailure, ChatToolbox, TrainingChatResponse,
+    TrainingChatSession, CHAT_SYSTEM_PROMPT,
 };
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub(super) struct HarnessTurn {
     pub(super) decisions: Vec<&'static str>,
     /// Each tool call as its name and the arguments the model wrote. Diagnostic only.
     pub(super) tool_calls: Vec<String>,
+    /// What each successful tool call returned to the model.
+    pub(super) tool_results: Vec<String>,
     pub(super) stages: Vec<LocalModelStage>,
     /// Set when the harness itself failed. The run is ungraded, never a pass or a product
     /// failure.
@@ -66,6 +68,22 @@ pub(super) trait ChatHarness: Sync {
     ) -> HarnessTurn;
 }
 
+/// Runs the app's tools and keeps what they returned, for the evaluation's number check.
+struct Recording<T> {
+    inner: T,
+    results: Vec<String>,
+}
+
+impl<T: ChatToolbox> ChatToolbox for Recording<T> {
+    fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
+        let outcome = self.inner.call(name, arguments);
+        if outcome.ok {
+            self.results.push(outcome.text.clone());
+        }
+        outcome
+    }
+}
+
 /// The app's chat turn, `run_training_chat_turn`, with the in-process model.
 pub(super) struct RustNativeTools<'a> {
     pub(super) session: &'a LlamaSession,
@@ -91,7 +109,10 @@ impl ChatHarness for RustNativeTools<'_> {
             chat.commit_turn((*user).into(), (*assistant).into());
         }
         let tools_json = tools_json();
-        let mut tools = LibraryTools::new(library, Default::default(), &eval_today());
+        let mut tools = Recording {
+            inner: LibraryTools::new(library, Default::default(), &eval_today()),
+            results: Vec::new(),
+        };
         let mut decisions = Vec::new();
         let mut tool_calls = Vec::new();
         let mut error = None;
@@ -132,6 +153,7 @@ impl ChatHarness for RustNativeTools<'_> {
             response,
             decisions,
             tool_calls,
+            tool_results: tools.results,
             stages,
             error,
         }

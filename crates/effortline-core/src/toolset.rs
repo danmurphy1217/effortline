@@ -505,16 +505,19 @@ pub struct TrainingSummary {
 }
 
 /// Summarize the `weeks` weeks that end before `to_unix_ms` and the same number of weeks before
-/// them, so one call can describe recent training and how it changed.
+/// them, so one call can describe recent training and how it changed. `sport` limits it to one
+/// sport, including the count of saved activities.
 pub fn summarize_training(
     library: &ActivityLibrary,
     to_unix_ms: i64,
     weeks: u32,
+    sport: Option<Sport>,
 ) -> Result<TrainingSummary, ToolError> {
     if !(1..=MAX_SUMMARY_WEEKS).contains(&weeks) {
         return Err(ToolError::InvalidRequest("weeks"));
     }
     let mut overviews = library.activity_overviews()?;
+    overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
     overviews.reverse();
     let span = i64::from(weeks) * WEEK_MS;
     let recent = period_summary(library, &overviews, to_unix_ms - span, to_unix_ms, weeks)?;

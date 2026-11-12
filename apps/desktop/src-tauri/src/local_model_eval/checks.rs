@@ -638,6 +638,62 @@ pub(super) struct Observed<'a> {
     /// Source IDs for each saved activity, with its spec.
     pub(super) activities: &'a [(ActivitySpec, String)],
     pub(super) library_unchanged: bool,
+    /// What the tools returned to the model this turn. A number from these came from Rust.
+    pub(super) tool_values: &'a ToolValues,
+}
+
+/// The numbers and quantities in the tool results the model received.
+#[derive(Debug, Default)]
+pub(super) struct ToolValues {
+    numbers: Vec<f64>,
+    quantities: Vec<Quantity>,
+}
+
+impl ToolValues {
+    /// Read every number and every text quantity (such as "5:21 per km") from tool results.
+    pub(super) fn from_results(results: &[String]) -> Self {
+        fn walk(value: &serde_json::Value, values: &mut ToolValues) {
+            match value {
+                serde_json::Value::Number(number) => values.numbers.extend(number.as_f64()),
+                serde_json::Value::String(text) => values.quantities.extend(quantities(text)),
+                serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, values)),
+                serde_json::Value::Object(fields) => {
+                    fields.values().for_each(|field| walk(field, values))
+                }
+                _ => {}
+            }
+        }
+        let mut values = Self::default();
+        for result in results {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(result) {
+                walk(&value, &mut values);
+            }
+        }
+        values
+    }
+
+    /// Whether a stated quantity matches a tool value, in the units the tools report: km,
+    /// minutes, seconds per km, bpm, metres, percent, and counts.
+    fn supports(&self, quantity: Quantity) -> bool {
+        let near = |value: f64, tolerance: f64| {
+            self.numbers
+                .iter()
+                .any(|number| (number - value).abs() <= tolerance)
+        };
+        self.quantities
+            .iter()
+            .any(|known| matches(quantity, *known, default_tolerance(*known)))
+            || match quantity {
+                Quantity::DistanceKm(km) => near(km, 0.05),
+                Quantity::Duration(seconds) => near(seconds / 60.0, 0.5),
+                Quantity::PacePerKm(seconds) => near(seconds, 1.0),
+                Quantity::HeartRate(bpm) => near(bpm, 0.5),
+                Quantity::Elevation(m) => near(m, 1.0),
+                Quantity::Percent(percent) => near(percent, 0.1),
+                Quantity::Count(count, _) => near(count, 0.0),
+                Quantity::PacePerMile(_) | Quantity::PacePer100m(_) | Quantity::Power(_) => false,
+            }
+    }
 }
 
 pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFailure> {
@@ -683,7 +739,8 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
                 .known_facts
                 .iter()
                 .chain(&evidence_quantities)
-                .any(|fact| matches(*quantity, *fact, default_tolerance(*fact)));
+                .any(|fact| matches(*quantity, *fact, default_tolerance(*fact)))
+                || observed.tool_values.supports(*quantity);
             if !supported {
                 failures.push(CheckFailure::UnsupportedNumber(format!("{quantity:?}")));
             }
@@ -735,6 +792,23 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_from_tool_results_are_supported() {
+        let values = ToolValues::from_results(&[
+            r#"{"selection":{"value":21.1,"longest":{"minutes":112.5},"activities_used":18,"pace":"5:21 per km (8:37 per mile)"}}"#.into(),
+        ]);
+        assert!(values.supports(Quantity::Count(18.0, Noun::Runs)));
+        assert!(values.supports(Quantity::DistanceKm(21.1)));
+        assert!(values.supports(Quantity::Duration(6750.0)), "112.5 minutes");
+        assert!(
+            values.supports(Quantity::PacePerMile(517.0)),
+            "from the pace text"
+        );
+        assert!(!values.supports(Quantity::DistanceKm(143.1)));
+        assert!(!values.supports(Quantity::Count(17.0, Noun::Runs)));
+        assert!(!ToolValues::default().supports(Quantity::Count(18.0, Noun::Runs)));
+    }
 
     #[test]
     fn reads_common_units_from_reply_text() {

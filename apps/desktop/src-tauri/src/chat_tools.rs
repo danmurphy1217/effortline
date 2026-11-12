@@ -213,6 +213,7 @@ impl GroupArg {
 struct SummaryArgs {
     weeks: Option<u32>,
     to: Option<String>,
+    sport: Option<SportArg>,
 }
 
 #[derive(Serialize)]
@@ -682,6 +683,7 @@ impl LibraryTools<'_> {
             self.library,
             end + DAY_MS,
             args.weeks.unwrap_or(DEFAULT_SUMMARY_WEEKS),
+            args.sport.map(SportArg::sport),
         )
         .map_err(tool_error)?;
         let mut citations = summary.recent.citations.clone();
@@ -1014,24 +1016,34 @@ impl LibraryTools<'_> {
 /// The tools in the OpenAI-style shape that llama.cpp renders into the model's chat format.
 /// Parameters stay flat: small models handle nested objects poorly.
 pub(super) fn tools_json() -> String {
-    let filter = serde_json::json!({
+    // Order matters. llama.cpp's tool-call grammar lets an optional argument be followed only by
+    // arguments listed after it, and the model writes them in the order it sees. So list them as a
+    // person states a question: what, which sport, which period, how to compare or split, then
+    // distance and duration limits. `preserve_order` keeps this order in the JSON.
+    let sport = serde_json::json!({
         "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Only this sport. Omit it for every sport."},
+    });
+    let period = serde_json::json!({
         "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today, such as 28 for the last four weeks."},
-        "days_ago": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "Moves the last_days period back this many days, such as 28 for the four weeks before the last four."},
         "months_ago": {"type": "integer", "minimum": 0, "maximum": 120, "description": "A calendar month: 0 for this month, 1 for last month. Use it alone, without other dates."},
-        "from": {"type": "string", "description": "The first day to include, YYYY-MM-DD. Only for a date the athlete names."},
-        "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD. Only for a date the athlete names."},
+        "days_ago": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "Moves the last_days period back this many days, such as 28 for the four weeks before the last four."},
+        "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The first day to include, YYYY-MM-DD. Only for a date the athlete names."},
+        "to": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The last day to include, YYYY-MM-DD. Only for a date the athlete names."},
+    });
+    let ranges = serde_json::json!({
         "min_km": {"type": "number", "minimum": 0, "description": "Only activities of at least this distance, in km."},
         "max_km": {"type": "number", "minimum": 0, "description": "Only activities of at most this distance, in km."},
         "min_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at least this many minutes."},
         "max_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at most this many minutes."},
     });
-    let with = |extra: serde_json::Value| {
-        let mut properties = filter.clone();
-        if let (Some(target), Some(extra)) = (properties.as_object_mut(), extra.as_object()) {
-            target.extend(extra.clone());
+    let merge = |parts: &[&serde_json::Value]| {
+        let mut properties = serde_json::Map::new();
+        for part in parts {
+            if let Some(part) = part.as_object() {
+                properties.extend(part.clone());
+            }
         }
-        properties
+        serde_json::Value::Object(properties)
     };
     let tool = |name: &str, description: &str, properties: serde_json::Value, required: &[&str]| {
         serde_json::json!({
@@ -1052,9 +1064,14 @@ pub(super) fn tools_json() -> String {
         tool(
             FIND_ACTIVITIES,
             FIND_DESCRIPTION,
-            with(serde_json::json!({
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 10."},
-            })),
+            merge(&[
+                &sport,
+                &period,
+                &ranges,
+                &serde_json::json!({
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 10."},
+                }),
+            ]),
             &[],
         ),
         tool(
@@ -1069,20 +1086,30 @@ pub(super) fn tools_json() -> String {
         tool(
             SUMMARIZE_TRAINING,
             SUMMARY_DESCRIPTION,
-            serde_json::json!({
-                "weeks": {"type": "integer", "minimum": 1, "maximum": 52, "description": "How many recent weeks to summarize, also compared with the same number of weeks before. The default is 4."},
-                "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD. The default is today."},
-            }),
+            merge(&[
+                &sport,
+                &serde_json::json!({
+                    "weeks": {"type": "integer", "minimum": 1, "maximum": 52, "description": "How many recent weeks to summarize, also compared with the same number of weeks before. The default is 4."},
+                    "to": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The last day to include, YYYY-MM-DD. The default is today."},
+                }),
+            ]),
             &[],
         ),
         tool(
             COMPUTE_MEASURE,
             COMPUTE_DESCRIPTION,
-            with(serde_json::json!({
-                "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
-                "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
-                "group_by": {"type": "string", "enum": GroupArg::NAMES, "description": "Also give the measure for each sport, recording device, week, or calendar month, with each group's share of the total when it adds up. With compare_with_previous, each group also gets its change."},
-            })),
+            merge(&[
+                &serde_json::json!({
+                    "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
+                }),
+                &sport,
+                &period,
+                &serde_json::json!({
+                    "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
+                    "group_by": {"type": "string", "enum": GroupArg::NAMES, "description": "Also give the measure for each sport, recording device, week, or calendar month, with each group's share of the total when it adds up. With compare_with_previous, each group also gets its change."},
+                }),
+                &ranges,
+            ]),
             &["measure"],
         ),
     ])
@@ -1320,7 +1347,18 @@ mod tests {
             ]
         );
         assert!(parse::<SummaryArgs>(r#"{"weeks":8}"#).is_ok());
-        assert!(parse::<SummaryArgs>(r#"{"sport":"running"}"#).is_err());
+        assert!(parse::<SummaryArgs>(r#"{"sport":"running"}"#).is_ok());
+        assert!(parse::<SummaryArgs>(r#"{"measure":"count"}"#).is_err());
+        let compute_order: Vec<&String> = tools[3]["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(
+            compute_order[..5],
+            ["measure", "sport", "last_days", "months_ago", "days_ago"],
+            "the grammar only allows later arguments, so the period follows the sport"
+        );
         for tool in tools {
             let parameters = &tool["function"]["parameters"]["properties"];
             for (name, schema) in parameters.as_object().unwrap() {

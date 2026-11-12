@@ -136,15 +136,22 @@ pub(super) struct TrainingChatSession {
 
 impl TrainingChatSession {
     /// The model's view of the next turn: the system prompt, the saved history, and the new
-    /// message.
+    /// message. Today's date goes with the new message, after the history and close to the
+    /// question, because it changes and a small model reads it more reliably there.
     pub(super) fn native_messages(&self, user_text: &str, today: &str) -> Vec<NativeChatMessage> {
+        let messages = self.messages_for_pending_turn(user_text);
+        let newest = messages.len().saturating_sub(1);
         std::iter::once(NativeChatMessage::System {
-            content: chat_system_prompt(today),
+            content: CHAT_SYSTEM_PROMPT.trim_end().to_owned(),
         })
         .chain(
-            self.messages_for_pending_turn(user_text)
+            messages
                 .into_iter()
-                .map(|message| match message.role {
+                .enumerate()
+                .map(|(index, message)| match message.role {
+                    ModelChatRole::User if index == newest => NativeChatMessage::User {
+                        content: dated_message(today, &message.text),
+                    },
                     ModelChatRole::User => NativeChatMessage::User {
                         content: message.text,
                     },
@@ -466,9 +473,10 @@ pub(super) const CHAT_SYSTEM_PROMPT: &str = include_str!("../prompts/chat-native
 /// A turn may call tools at most this many times before the model must reply.
 pub(super) const MAX_TOOL_CALLS: usize = 3;
 
-/// The system prompt with this turn's date, so that "last week" has a meaning.
-pub(super) fn chat_system_prompt(today: &str) -> String {
-    format!("{}\n\nToday is {today}.", CHAT_SYSTEM_PROMPT.trim_end())
+/// The newest message as the model sees it: with today's date, so that "last week" has a
+/// meaning, placed after the history where a small model reads it reliably.
+pub(super) fn dated_message(today: &str, message: &str) -> String {
+    format!("Today is {today}.\n\n{message}")
 }
 
 /// Runs the chat's tools for one turn. The app and the evaluation each supply the library.
@@ -1252,7 +1260,14 @@ mod tests {
         let NativeChatMessage::System { content: system } = &seen[0][0] else {
             panic!("the first message is the system prompt");
         };
-        assert!(system.ends_with("Today is 2026-03-01."));
+        assert!(
+            !system.contains("Today is"),
+            "the date changes, so it is not in the prompt"
+        );
+        let Some(NativeChatMessage::User { content: newest }) = seen[0].last() else {
+            panic!("the newest message is the user's");
+        };
+        assert_eq!(newest, "Today is 2026-03-01.\n\nHow was my last run?");
         let Some(NativeChatMessage::Tool {
             content: listed, ..
         }) = seen[1].last()
