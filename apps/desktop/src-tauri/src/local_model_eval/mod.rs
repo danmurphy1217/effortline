@@ -233,11 +233,12 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
     let tool_values = checks::ToolValues::from_results(&tool_results);
     // Progress as each scenario finishes, so a slow one shows up while the run is going.
     eprintln!(
-        "progress case={} elapsed_ms={} model_calls={} tool_calls={}",
+        "progress case={} elapsed_ms={} model_calls={} tool_calls={} result_chars={:?}",
         case.id,
         started_at.elapsed().as_millis(),
         decisions.len(),
-        tool_calls.len()
+        tool_calls.len(),
+        tool_results.iter().map(String::len).collect::<Vec<_>>()
     );
     let failures = checks::check(
         &case.checks,
@@ -1469,6 +1470,36 @@ mod tests {
             last_four.clone(),
         );
         assert_eq!(run("S02", &correct, true), Vec::<CheckFailure>::new());
+
+        // A comparison's paces must match the tool's comparison (S08's rule).
+        let swim_paces = checks::CodeChecks {
+            required: &[checks::Required::FromTools {
+                kind: |q| matches!(q, Quantity::PacePer100m(_)),
+                count: 2,
+            }],
+            ..checks::CodeChecks::NONE
+        };
+        let compared = checks::ToolValues::from_results(&[
+            r#"{"selection":{"pace":"2:00 per 100 m"},"comparison":{"pace":"2:08 per 100 m"}}"#
+                .into(),
+        ]);
+        let swim_check = |text: &str| {
+            check(
+                &swim_paces,
+                &Observed {
+                    response: &turn(text, Vec::new()),
+                    known_facts: &maya.known_facts,
+                    activities: &maya.activities,
+                    library_unchanged: true,
+                    tool_values: &compared,
+                },
+            )
+        };
+        assert!(swim_check("Yes, from 2:08 to 2:00 per 100 m.").is_empty());
+        assert!(
+            !swim_check("Yes, from 2:20 to 2:00 per 100 m.").is_empty(),
+            "a pace the tool did not return does not count"
+        );
 
         let wrong = turn(
             "You ran 150 km over 16 runs in the last four weeks.",

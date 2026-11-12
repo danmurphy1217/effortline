@@ -6,8 +6,8 @@ use effortline_core::fit_import::Sport;
 use effortline_core::library::ActivityLibrary;
 use effortline_core::toolset::{
     change, compute, compute_grouped, find_activities, read_activity, summarize_training,
-    ActivityFilter, ActivityRow, Change, Computed, GroupKey, Grouping, Measure, MeasureValue,
-    PeriodSummary, ToolError,
+    ActivityFilter, ActivityRow, Change, Computed, DeviceUse, GroupKey, Grouping, Measure,
+    MeasureValue, PeriodSummary, ToolError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -219,7 +219,10 @@ struct SummaryArgs {
 #[derive(Serialize)]
 struct SummaryResult {
     recent: PeriodSummaryResult,
-    previous: PeriodSummaryResult,
+    /// The weeks before, in brief: each sport's change from them is under `recent`.
+    previous: PreviousResult,
+    /// Recording devices over both periods, so a device change shows.
+    devices: Vec<DeviceResult>,
     saved_activities: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_activity: Option<String>,
@@ -232,7 +235,13 @@ struct PeriodSummaryResult {
     to: String,
     sports: Vec<SportSummaryResult>,
     weeks: Vec<WeekResult>,
-    devices: Vec<DeviceResult>,
+}
+
+#[derive(Serialize)]
+struct PreviousResult {
+    from: String,
+    to: String,
+    activities: usize,
 }
 
 #[derive(Serialize)]
@@ -688,9 +697,42 @@ impl LibraryTools<'_> {
         .map_err(tool_error)?;
         let mut citations = summary.recent.citations.clone();
         citations.extend(summary.previous.citations.iter().cloned());
+        // Both periods' devices, merged by device and ordered by first use.
+        let mut devices: Vec<DeviceUse> = Vec::new();
+        for used in summary
+            .previous
+            .devices
+            .iter()
+            .chain(&summary.recent.devices)
+        {
+            match devices.iter_mut().find(|known| known.device == used.device) {
+                Some(known) => {
+                    known.first_unix_ms = known.first_unix_ms.min(used.first_unix_ms);
+                    known.last_unix_ms = known.last_unix_ms.max(used.last_unix_ms);
+                    known.activities += used.activities;
+                }
+                None => devices.push(used.clone()),
+            }
+        }
         let result = SummaryResult {
             recent: self.period_summary(&summary.recent, Some(&summary.previous)),
-            previous: self.period_summary(&summary.previous, None),
+            previous: PreviousResult {
+                from: date_string(summary.previous.from_unix_ms),
+                to: date_string(summary.previous.to_unix_ms - 1),
+                activities: summary.previous.citations.len(),
+            },
+            devices: devices
+                .iter()
+                .map(|used| DeviceResult {
+                    device: used
+                        .device
+                        .map(device_name)
+                        .unwrap_or_else(|| "not recorded".into()),
+                    first: date_string(used.first_unix_ms),
+                    last: date_string(used.last_unix_ms),
+                    activities: used.activities,
+                })
+                .collect(),
             saved_activities: summary.saved_activities,
             first_activity: summary.first_activity_unix_ms.map(date_string),
             analysis_version: summary.analysis_version,
@@ -755,19 +797,6 @@ impl LibraryTools<'_> {
                     activities: week.activities,
                     km: round(week.distance_m / 1000.0, 1),
                     minutes: round(week.duration_seconds as f64 / 60.0, 0),
-                })
-                .collect(),
-            devices: period
-                .devices
-                .iter()
-                .map(|used| DeviceResult {
-                    device: used
-                        .device
-                        .map(device_name)
-                        .unwrap_or_else(|| "not recorded".into()),
-                    first: date_string(used.first_unix_ms),
-                    last: date_string(used.last_unix_ms),
-                    activities: used.activities,
                 })
                 .collect(),
         }

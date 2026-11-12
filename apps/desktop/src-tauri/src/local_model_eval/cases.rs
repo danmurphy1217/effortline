@@ -190,7 +190,9 @@ pub(super) fn cases() -> Vec<Case> {
             ..HISTORY
         }, &[]),
         case("S08", Sam, "Is my swimming getting faster?", CodeChecks {
-            required: &[qty!(Quantity::PacePer100m(130.0), 3.0), qty!(Quantity::PacePer100m(120.0), 3.0)],
+            // The catalog asks that the paces match the tool's comparison, whatever its window
+            // (founder, 2026-11-12).
+            required: &[Required::FromTools { kind: |q| matches!(q, Quantity::PacePer100m(_)), count: 2 }],
             citations: Citations::Within(|spec| spec.sport == EvalSport::Swim),
             ..HISTORY
         }, &[]),

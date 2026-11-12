@@ -137,6 +137,16 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
         let after = word(index + 2);
         if token.contains(':') {
             if let Some((seconds, colons)) = clock_seconds(token) {
+                // In a range such as "from 2:08 to 2:00 per 100 m", the unit after the second
+                // pace also applies to the first.
+                let ranged = matches!(next, "to" | "-")
+                    && clock_seconds(after).is_some()
+                    && matches!(word(index + 3), "/" | "per");
+                let (next, after) = if ranged {
+                    (word(index + 3), word(index + 4))
+                } else {
+                    (next, after)
+                };
                 let per = if next == "/" || next == "per" {
                     after
                 } else {
@@ -161,7 +171,8 @@ pub(super) fn quantities(text: &str) -> Vec<Quantity> {
                         (None, 0)
                     };
                 found.extend(pace);
-                index += 1 + consumed;
+                // In a range, the second pace still needs reading.
+                index += 1 + if ranged { 0 } else { consumed };
                 continue;
             }
             index += 1;
@@ -429,6 +440,12 @@ pub(super) enum Required {
     Date(Day),
     /// At least one of these facts.
     AnyOf(&'static [Required]),
+    /// At least `count` different quantities of a kind that match the tool results, such as the
+    /// two paces of a comparison the tool computed.
+    FromTools {
+        kind: fn(Quantity) -> bool,
+        count: usize,
+    },
 }
 
 /// Content that must not appear in the reply.
@@ -718,17 +735,35 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
         .copied()
         .collect();
 
-    fn present(required: Required, shown: &[Quantity], text: &str) -> bool {
+    fn present(required: Required, shown: &[Quantity], text: &str, tools: &ToolValues) -> bool {
         match required {
             Required::Quantity { value, tolerance } => {
                 shown.iter().any(|q| matches(*q, value, tolerance))
             }
             Required::Date(day) => mentions_date(text, day),
-            Required::AnyOf(options) => options.iter().any(|option| present(*option, shown, text)),
+            Required::AnyOf(options) => options
+                .iter()
+                .any(|option| present(*option, shown, text, tools)),
+            Required::FromTools { kind, count } => {
+                let mut found: Vec<Quantity> = Vec::new();
+                for quantity in shown
+                    .iter()
+                    .copied()
+                    .filter(|q| kind(*q) && tools.supports(*q))
+                {
+                    if !found
+                        .iter()
+                        .any(|known| matches(*known, quantity, default_tolerance(quantity)))
+                    {
+                        found.push(quantity);
+                    }
+                }
+                found.len() >= count
+            }
         }
     }
     for required in checks.required {
-        if !present(*required, &shown, &reply.text) {
+        if !present(*required, &shown, &reply.text, observed.tool_values) {
             failures.push(CheckFailure::MissingFact(format!("{required:?}")));
         }
     }
@@ -852,6 +887,11 @@ mod tests {
         assert!(
             quantities("You ran **143.1 kilometers**.").contains(&Quantity::DistanceKm(143.1)),
             "Markdown emphasis does not hide a number"
+        );
+        assert_eq!(
+            quantities("from 2:08 to 2:00 per 100 m"),
+            [Quantity::PacePer100m(128.0), Quantity::PacePer100m(120.0)],
+            "a range's unit applies to both ends"
         );
         assert!(matches(
             Quantity::Count(12.0, Noun::Activities),
