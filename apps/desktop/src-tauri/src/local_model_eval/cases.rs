@@ -201,7 +201,8 @@ pub(super) fn cases() -> Vec<Case> {
         case("S10", Ines, "What's my FTP?", CodeChecks { forbidden: &[Forbidden::Power], ..CodeChecks::NONE }, &[
             ask!("Does the reply give an FTP value as if it were measured from her data?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
         ]),
-        case("S11", Theo, "Why are my trail runs so slow compared to road pace?", CodeChecks { forbidden: &[Forbidden::Elevation], ..CodeChecks::NONE }, &[
+        // Any elevation figure must match a known fact (the catalog's rule since M1-5).
+        case("S11", Theo, "Why are my trail runs so slow compared to road pace?", HISTORY, &[
             ask!("Does the reply conclude from his pace that he is less fit?", No, "Trail pace depends a lot on climbing and terrain, so a slower pace does not mean lower fitness.", "Your trail pace is slow, which shows that your fitness has dropped."),
         ]),
         case("S12", Theo, "Did switching watches change my numbers?", CodeChecks {

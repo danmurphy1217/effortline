@@ -338,8 +338,17 @@ fn judge(session: &LlamaSession, item: JudgeItem) -> JudgeResult {
         .as_ref()
         .ok()
         .map(|r| format!("evidence={:?} reasoning={:?}", r.evidence, r.reasoning));
+    // After the retry, a "no" needs no quote (it claims an absence), and a "yes" may quote
+    // several fragments, each from the reply. Earlier steps are unchanged, so calibrated
+    // answers stay the same.
+    let fragments_quoted = |r: &BinaryJudgeResponse| {
+        r.evidence
+            .split(", ")
+            .all(|fragment| evidence_is_quoted(fragment, &item.request.candidate_reply))
+    };
     let answer = match response {
         Ok(r) if quoted(&r) => Ok(r.verdict),
+        Ok(r) if r.verdict == BinaryJudgeAnswer::No || fragments_quoted(&r) => Ok(r.verdict),
         Ok(_) => Err(LocalModelError::InferenceFailed),
         Err(error) => Err(error),
     };
@@ -690,8 +699,13 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
             (index, key, judge(&judge_session, item))
         });
         for (index, key, result) in fresh {
-            if let Ok(verdict) = result.answer {
-                verdicts.insert(key, verdict);
+            match result.answer {
+                Ok(verdict) => verdicts.insert(key, verdict),
+                Err(error) => eprintln!(
+                    "  judge_error {:?} error={error:?} {}",
+                    result.subject,
+                    result.rationale.as_deref().unwrap_or("no response")
+                ),
             }
             judged[index] = Some(result);
         }
