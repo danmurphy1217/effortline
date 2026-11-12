@@ -1298,7 +1298,7 @@ mod tests {
             vec![
                 Ok(tool_call_with(
                     crate::chat_tools::COMPUTE_MEASURE,
-                    r#"{"measure":"total_duration","by_sport":true}"#,
+                    r#"{"measure":"total_duration","group_by":"sport"}"#,
                 )),
                 Ok(text_reply("All running.")),
             ],
@@ -1307,7 +1307,7 @@ mod tests {
             panic!("the model should see the split");
         };
         assert!(
-            split.contains("\"by_sport\":[{\"sport\":\"running\"")
+            split.contains("\"groups\":[{\"group\":\"running\"")
                 && split.contains("\"share_percent\":100.0"),
             "one sport holds the whole share: {split}"
         );

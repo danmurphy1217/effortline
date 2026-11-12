@@ -5,8 +5,9 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::ActivityLibrary;
 use effortline_core::toolset::{
-    compute, compute_by_sport, find_activities, read_activity, summarize_training, ActivityFilter,
-    ActivityRow, Computed, Measure, MeasureValue, PeriodSummary, ToolError,
+    change, compute, compute_grouped, find_activities, read_activity, summarize_training,
+    ActivityFilter, ActivityRow, Change, Computed, GroupKey, Grouping, Measure, MeasureValue,
+    PeriodSummary, ToolError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +94,8 @@ fn sport_name(sport: Sport) -> &'static str {
 struct FilterArgs<'a> {
     sport: Option<SportArg>,
     last_days: Option<u32>,
+    days_ago: Option<u32>,
+    months_ago: Option<u32>,
     min_km: Option<f64>,
     max_km: Option<f64>,
     min_minutes: Option<f64>,
@@ -106,6 +109,8 @@ struct FilterArgs<'a> {
 struct FindArgs {
     sport: Option<SportArg>,
     last_days: Option<u32>,
+    days_ago: Option<u32>,
+    months_ago: Option<u32>,
     from: Option<String>,
     to: Option<String>,
     min_km: Option<f64>,
@@ -167,6 +172,8 @@ struct ComputeArgs {
     measure: MeasureArg,
     sport: Option<SportArg>,
     last_days: Option<u32>,
+    days_ago: Option<u32>,
+    months_ago: Option<u32>,
     from: Option<String>,
     to: Option<String>,
     min_km: Option<f64>,
@@ -175,8 +182,30 @@ struct ComputeArgs {
     max_minutes: Option<f64>,
     /// Compare with the period of the same length just before the selection.
     compare_with_previous: Option<bool>,
-    /// Also give the measure for each sport, with its share of the total.
-    by_sport: Option<bool>,
+    /// Also give the measure for each group.
+    group_by: Option<GroupArg>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GroupArg {
+    Sport,
+    Device,
+    Week,
+    Month,
+}
+
+impl GroupArg {
+    const NAMES: [&'static str; 4] = ["sport", "device", "week", "month"];
+
+    fn grouping(self) -> Grouping {
+        match self {
+            Self::Sport => Grouping::Sport,
+            Self::Device => Grouping::Device,
+            Self::Week => Grouping::Week,
+            Self::Month => Grouping::Month,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +249,22 @@ struct SportSummaryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
     activities_without_heart_rate: usize,
+    /// For the recent weeks, the change from the same sport in the weeks before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_from_previous: Option<SportChangeResult>,
+}
+
+#[derive(Serialize)]
+struct SportChangeResult {
+    activities: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_heart_rate: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -307,14 +352,31 @@ struct LongestResult {
     km: Option<f64>,
 }
 
+/// After minus before, computed by Rust so the model does no arithmetic.
 #[derive(Serialize)]
-struct SportResult {
-    sport: &'static str,
+struct ChangeResult {
+    /// In the measure's unit.
+    difference: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    percent: Option<f64>,
+    /// For pace, the change in words, such as "0:20 per km faster".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pace: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GroupResult {
+    group: String,
     #[serde(flatten)]
     period: PeriodResult,
     /// Percent of the selection's total, for counts and totals.
     #[serde(skip_serializing_if = "Option::is_none")]
     share_percent: Option<f64>,
+    /// The same group in the period before, when compare_with_previous is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous: Option<PeriodResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change: Option<ChangeResult>,
 }
 
 #[derive(Serialize)]
@@ -326,8 +388,10 @@ struct ComputeResult {
     selection: PeriodResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<PeriodResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change: Option<ChangeResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    by_sport: Vec<SportResult>,
+    groups: Vec<GroupResult>,
     analysis_version: u32,
 }
 
@@ -432,6 +496,8 @@ impl<'a> LibraryTools<'a> {
             &FilterArgs {
                 sport: args.sport,
                 last_days: args.last_days,
+                days_ago: args.days_ago,
+                months_ago: args.months_ago,
                 min_km: args.min_km,
                 max_km: args.max_km,
                 min_minutes: args.min_minutes,
@@ -517,6 +583,8 @@ impl<'a> LibraryTools<'a> {
             &FilterArgs {
                 sport: args.sport,
                 last_days: args.last_days,
+                days_ago: args.days_ago,
+                months_ago: args.months_ago,
                 min_km: args.min_km,
                 max_km: args.max_km,
                 min_minutes: args.min_minutes,
@@ -534,19 +602,25 @@ impl<'a> LibraryTools<'a> {
         let measure = args.measure.measure();
         let computed: Computed =
             compute(self.library, measure, &selection, comparison.as_ref()).map_err(tool_error)?;
-        let split = if args.by_sport == Some(true) {
-            if args.sport.is_some() {
-                return Err("by_sport splits every sport; leave sport out.".into());
-            }
-            compute_by_sport(self.library, measure, &selection).map_err(tool_error)?
-        } else {
-            Vec::new()
+        let (split, previous_split) = match args.group_by {
+            Some(group) => (
+                compute_grouped(self.library, measure, &selection, group.grouping())
+                    .map_err(tool_error)?,
+                match &comparison {
+                    Some(before) => {
+                        compute_grouped(self.library, measure, before, group.grouping())
+                            .map_err(tool_error)?
+                    }
+                    None => Vec::new(),
+                },
+            ),
+            None => (Vec::new(), Vec::new()),
         };
         let mut citations = computed.selection.citations.clone();
         if let Some(comparison) = &computed.comparison {
             citations.extend(comparison.citations.iter().cloned());
         }
-        for part in &split {
+        for part in split.iter().chain(&previous_split) {
             citations.extend(part.value.citations.iter().cloned());
         }
         let (name, unit) = measure_name(measure);
@@ -556,12 +630,25 @@ impl<'a> LibraryTools<'a> {
             .comparison
             .as_ref()
             .map(|value| self.period(measure, swims, value));
-        let by_sport = split
+        let overall_change = computed
+            .comparison
+            .as_ref()
+            .and_then(|before| change(&computed.selection, before))
+            .map(|difference| change_result(measure, swims, difference));
+        let groups = split
             .iter()
-            .map(|part| SportResult {
-                sport: sport_name(part.sport),
-                period: self.period(measure, part.sport == Sport::Swimming, &part.value),
-                share_percent: part.share_percent.map(|percent| round(percent, 1)),
+            .map(|part| {
+                let swims = swims || part.key == GroupKey::Sport(Sport::Swimming);
+                let before = previous_split.iter().find(|other| other.key == part.key);
+                GroupResult {
+                    group: group_label(part.key),
+                    period: self.period(measure, swims, &part.value),
+                    share_percent: part.share_percent.map(|percent| round(percent, 1)),
+                    previous: before.map(|other| self.period(measure, swims, &other.value)),
+                    change: before
+                        .and_then(|other| change(&part.value, &other.value))
+                        .map(|difference| change_result(measure, swims, difference)),
+                }
             })
             .collect();
         outcome(
@@ -571,7 +658,8 @@ impl<'a> LibraryTools<'a> {
                 period,
                 selection: selection_result,
                 comparison: comparison_result,
-                by_sport,
+                change: overall_change,
+                groups,
                 analysis_version: computed.analysis_version,
             },
             citations,
@@ -599,8 +687,8 @@ impl LibraryTools<'_> {
         let mut citations = summary.recent.citations.clone();
         citations.extend(summary.previous.citations.iter().cloned());
         let result = SummaryResult {
-            recent: self.period_summary(&summary.recent),
-            previous: self.period_summary(&summary.previous),
+            recent: self.period_summary(&summary.recent, Some(&summary.previous)),
+            previous: self.period_summary(&summary.previous, None),
             saved_activities: summary.saved_activities,
             first_activity: summary.first_activity_unix_ms.map(date_string),
             analysis_version: summary.analysis_version,
@@ -608,7 +696,11 @@ impl LibraryTools<'_> {
         outcome(&result, citations, true)
     }
 
-    fn period_summary(&mut self, period: &PeriodSummary) -> PeriodSummaryResult {
+    fn period_summary(
+        &mut self,
+        period: &PeriodSummary,
+        before: Option<&PeriodSummary>,
+    ) -> PeriodSummaryResult {
         PeriodSummaryResult {
             from: date_string(period.from_unix_ms),
             to: date_string(period.to_unix_ms - 1),
@@ -631,6 +723,26 @@ impl LibraryTools<'_> {
                         .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
                     median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
                     activities_without_heart_rate: part.median_heart_rate.missing,
+                    change_from_previous: before
+                        .and_then(|before| before.sports.iter().find(|old| old.sport == part.sport))
+                        .map(|old| SportChangeResult {
+                            activities: part.activities as i64 - old.activities as i64,
+                            km: change(&part.distance, &old.distance)
+                                .map(|difference| round(difference.difference / 1000.0, 1)),
+                            minutes: change(&part.duration, &old.duration)
+                                .map(|difference| round(difference.difference / 60.0, 0)),
+                            pace: change(&part.median_pace, &old.median_pace).map(|difference| {
+                                pace_change_text(
+                                    difference.difference,
+                                    part.sport == Sport::Swimming,
+                                )
+                            }),
+                            median_heart_rate: change(
+                                &part.median_heart_rate,
+                                &old.median_heart_rate,
+                            )
+                            .map(|difference| round(difference.difference, 0)),
+                        }),
                 })
                 .collect(),
             weeks: period
@@ -685,6 +797,53 @@ fn device_name(device: effortline_core::library::DeviceId) -> String {
         "manufacturer {}, product {}",
         device.manufacturer, device.product
     )
+}
+
+/// A change in the units the results use.
+fn change_result(measure: Measure, swims: bool, difference: Change) -> ChangeResult {
+    let raw = difference.difference;
+    let shown = match measure {
+        Measure::TotalDistance | Measure::LongestDistance => round(raw / 1000.0, 2),
+        Measure::TotalDuration | Measure::LongestDuration => round(raw / 60.0, 1),
+        Measure::MedianPace | Measure::MedianHeartRate | Measure::TotalElevationGain => {
+            round(raw, 0)
+        }
+        Measure::Count => raw,
+    };
+    ChangeResult {
+        difference: shown,
+        percent: difference.percent.map(|percent| round(percent, 1)),
+        pace: (measure == Measure::MedianPace).then(|| pace_change_text(raw, swims)),
+    }
+}
+
+/// A pace change in words: lower seconds per km is faster.
+fn pace_change_text(seconds_per_km: f64, swims: bool) -> String {
+    let (seconds, per) = if swims {
+        (seconds_per_km / 10.0, "per 100 m")
+    } else {
+        (seconds_per_km, "per km")
+    };
+    if seconds.round() == 0.0 {
+        return "about the same pace".into();
+    }
+    let direction = if seconds < 0.0 { "faster" } else { "slower" };
+    format!("{} {direction}", pace_string(seconds.abs(), per))
+}
+
+/// A group's name for the model.
+fn group_label(key: GroupKey) -> String {
+    match key {
+        GroupKey::Sport(sport) => sport_name(sport).into(),
+        GroupKey::Device(Some(device)) => device_name(device),
+        GroupKey::Device(None) => "device not recorded".into(),
+        GroupKey::Week { from_unix_ms } => format!(
+            "{} to {}",
+            date_string(from_unix_ms),
+            date_string(from_unix_ms + 7 * DAY_MS - 1)
+        ),
+        GroupKey::Month { year, month } => format!("{year:04}-{month:02}"),
+    }
 }
 
 /// Median pace per km and per mile, or per 100 m for swims.
@@ -750,29 +909,61 @@ fn filter(today_start_ms: Option<i64>, args: &FilterArgs<'_>) -> Result<Activity
             })
             .transpose()
     };
-    let (from_unix_ms, to_unix_ms) = match args.last_days {
-        Some(_) if args.from.is_some() => {
-            return Err("Use from or last_days, not both. last_days counts back from to, or from today. For an earlier period, give its from and to dates, or last_days with to as its last day.".into())
+    let today = || today_start_ms.ok_or("Today's date is unavailable; use from and to.");
+    let (from_unix_ms, to_unix_ms) = if let Some(months) = args.months_ago {
+        if args.last_days.is_some()
+            || args.days_ago.is_some()
+            || args.from.is_some()
+            || args.to.is_some()
+        {
+            return Err("Use months_ago alone, without last_days, days_ago, from, or to.".into());
         }
-        Some(days) if !(1..=3650).contains(&days) => {
-            return Err("last_days must be from 1 to 3650.".into())
+        if months > 120 {
+            return Err("months_ago must be from 0 to 120.".into());
         }
-        Some(days) => {
-            let end = match args.to {
-                Some(text) => day(text)?,
-                None => today_start_ms.ok_or("Today's date is unavailable; use from and to.")?,
-            };
-            (
-                Some(end - (i64::from(days) - 1) * DAY_MS),
-                Some(end + DAY_MS),
-            )
+        let today = today()?;
+        let (year, month, _) = civil_from_days(today.div_euclid(DAY_MS));
+        let index = year * 12 + month - 1 - i64::from(months);
+        let month_start = |index: i64| {
+            days_from_civil(index.div_euclid(12), index.rem_euclid(12) + 1, 1) * DAY_MS
+        };
+        (
+            Some(month_start(index)),
+            Some(month_start(index + 1).min(today + DAY_MS)),
+        )
+    } else {
+        match args.last_days {
+            Some(_) if args.from.is_some() => {
+                return Err("Use from or last_days, not both. For an earlier period, add days_ago to last_days; for a calendar month, use months_ago.".into())
+            }
+            Some(days) if !(1..=3650).contains(&days) => {
+                return Err("last_days must be from 1 to 3650.".into())
+            }
+            Some(days) => {
+                let end = match (args.to, args.days_ago) {
+                    (Some(_), Some(_)) => return Err("Use to or days_ago, not both.".into()),
+                    (Some(text), None) => day(text)?,
+                    (None, Some(ago)) if ago > 3650 => {
+                        return Err("days_ago must be from 0 to 3650.".into())
+                    }
+                    (None, Some(ago)) => today()? - i64::from(ago) * DAY_MS,
+                    (None, None) => today()?,
+                };
+                (
+                    Some(end - (i64::from(days) - 1) * DAY_MS),
+                    Some(end + DAY_MS),
+                )
+            }
+            None if args.days_ago.is_some() => {
+                return Err("days_ago moves a last_days period back; give last_days too.".into())
+            }
+            None => (
+                args.from.map(day).transpose()?,
+                args.to
+                    .map(|text| day(text).map(|start| start + DAY_MS))
+                    .transpose()?,
+            ),
         }
-        None => (
-            args.from.map(day).transpose()?,
-            args.to
-                .map(|text| day(text).map(|start| start + DAY_MS))
-                .transpose()?,
-        ),
     };
     Ok(ActivityFilter {
         sport: args.sport.map(SportArg::sport),
@@ -825,9 +1016,11 @@ impl LibraryTools<'_> {
 pub(super) fn tools_json() -> String {
     let filter = serde_json::json!({
         "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Only this sport. Omit it for every sport."},
-        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today, such as 28 for the last four weeks. With to, the N days that end on to instead. Do not combine it with from."},
-        "from": {"type": "string", "description": "The first day to include, YYYY-MM-DD."},
-        "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD."},
+        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today, such as 28 for the last four weeks."},
+        "days_ago": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "Moves the last_days period back this many days, such as 28 for the four weeks before the last four."},
+        "months_ago": {"type": "integer", "minimum": 0, "maximum": 120, "description": "A calendar month: 0 for this month, 1 for last month. Use it alone, without other dates."},
+        "from": {"type": "string", "description": "The first day to include, YYYY-MM-DD. Only for a date the athlete names."},
+        "to": {"type": "string", "description": "The last day to include, YYYY-MM-DD. Only for a date the athlete names."},
         "min_km": {"type": "number", "minimum": 0, "description": "Only activities of at least this distance, in km."},
         "max_km": {"type": "number", "minimum": 0, "description": "Only activities of at most this distance, in km."},
         "min_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at least this many minutes."},
@@ -888,7 +1081,7 @@ pub(super) fn tools_json() -> String {
             with(serde_json::json!({
                 "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
                 "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
-                "by_sport": {"type": "boolean", "description": "Also give the measure for each sport, with its share of the total. Leave sport out."},
+                "group_by": {"type": "string", "enum": GroupArg::NAMES, "description": "Also give the measure for each sport, recording device, week, or calendar month, with each group's share of the total when it adds up. With compare_with_previous, each group also gets its change."},
             })),
             &["measure"],
         ),
@@ -978,6 +1171,8 @@ mod tests {
         let args = FilterArgs {
             sport: None,
             last_days: Some(28),
+            days_ago: None,
+            months_ago: None,
             min_km: None,
             max_km: None,
             min_minutes: None,
@@ -1022,6 +1217,63 @@ mod tests {
             (previous.from_unix_ms, previous.to_unix_ms),
             "last_days counts back from to"
         );
+        let shifted = filter(
+            today,
+            &FilterArgs {
+                days_ago: Some(28),
+                ..args
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (shifted.from_unix_ms, shifted.to_unix_ms),
+            (previous.from_unix_ms, previous.to_unix_ms),
+            "days_ago 28 gives the four weeks before the last four"
+        );
+        let month = |months_ago| {
+            filter(
+                today,
+                &FilterArgs {
+                    last_days: None,
+                    months_ago: Some(months_ago),
+                    ..args
+                },
+            )
+        };
+        let last_month = month(1).unwrap();
+        assert_eq!(
+            (
+                last_month.from_unix_ms.map(date_string),
+                last_month.to_unix_ms.map(|to| date_string(to - 1))
+            ),
+            (Some("2026-02-01".into()), Some("2026-02-28".into())),
+            "last month is February"
+        );
+        let january = month(2).unwrap();
+        assert_eq!(
+            january.from_unix_ms.map(date_string).as_deref(),
+            Some("2026-01-01")
+        );
+        let this_month = month(0).unwrap();
+        assert_eq!(
+            this_month
+                .to_unix_ms
+                .map(|to| date_string(to - 1))
+                .as_deref(),
+            Some("2026-03-01"),
+            "this month runs to today"
+        );
+        assert!(
+            filter(
+                today,
+                &FilterArgs {
+                    months_ago: Some(1),
+                    ..args
+                }
+            )
+            .is_err(),
+            "months_ago stands alone"
+        );
         let both = FilterArgs {
             from: Some("2026-01-01"),
             ..args
@@ -1047,7 +1299,11 @@ mod tests {
             parse::<ComputeArgs>(r#"{"measure":"count","compare_from":"2026-01-01"}"#).is_err(),
             "one way to compare periods"
         );
-        assert!(parse::<ComputeArgs>(r#"{"measure":"total_duration","by_sport":true}"#).is_ok());
+        assert!(parse::<ComputeArgs>(r#"{"measure":"total_duration","group_by":"sport"}"#).is_ok());
+        assert!(parse::<ComputeArgs>(r#"{"measure":"count","group_by":"weekday"}"#).is_err());
+        assert_eq!(pace_change_text(-20.4, false), "0:20 per km faster");
+        assert_eq!(pace_change_text(100.0, true), "0:10 per 100 m slower");
+        assert_eq!(pace_change_text(0.3, false), "about the same pace");
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
         let tools = tools.as_array().unwrap();
         let names: Vec<&str> = tools
