@@ -488,8 +488,6 @@ pub struct PeriodSummary {
     pub sports: Vec<SportSummary>,
     /// Oldest first.
     pub weeks: Vec<WeekVolume>,
-    /// In order of first use.
-    pub devices: Vec<DeviceUse>,
     /// Source IDs of every activity in the period, oldest first.
     pub citations: Vec<String>,
 }
@@ -499,6 +497,9 @@ pub struct PeriodSummary {
 pub struct TrainingSummary {
     pub recent: PeriodSummary,
     pub previous: PeriodSummary,
+    /// Recording devices over both periods and every sport, in order of first use. A device
+    /// change is about the recordings, so a sport filter does not hide it.
+    pub devices: Vec<DeviceUse>,
     pub saved_activities: usize,
     pub first_activity_unix_ms: Option<i64>,
     pub analysis_version: u32,
@@ -517,9 +518,12 @@ pub fn summarize_training(
         return Err(ToolError::InvalidRequest("weeks"));
     }
     let mut overviews = library.activity_overviews()?;
-    overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
     overviews.reverse();
     let span = i64::from(weeks) * WEEK_MS;
+    let devices = device_uses(overviews.iter().filter(|activity| {
+        activity.start_unix_ms >= to_unix_ms - 2 * span && activity.start_unix_ms < to_unix_ms
+    }));
+    overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
     let recent = period_summary(library, &overviews, to_unix_ms - span, to_unix_ms, weeks)?;
     let previous = period_summary(
         library,
@@ -531,10 +535,34 @@ pub fn summarize_training(
     Ok(TrainingSummary {
         recent,
         previous,
+        devices,
         saved_activities: overviews.len(),
         first_activity_unix_ms: overviews.first().map(|activity| activity.start_unix_ms),
         analysis_version: ANALYSIS_VERSION,
     })
+}
+
+/// Each device's first and last use and its number of activities; `activities` are oldest first.
+fn device_uses<'a>(activities: impl Iterator<Item = &'a ActivityOverview>) -> Vec<DeviceUse> {
+    let mut devices: Vec<DeviceUse> = Vec::new();
+    for activity in activities {
+        match devices
+            .iter_mut()
+            .find(|used| used.device == activity.device)
+        {
+            Some(used) => {
+                used.last_unix_ms = activity.start_unix_ms;
+                used.activities += 1;
+            }
+            None => devices.push(DeviceUse {
+                device: activity.device,
+                first_unix_ms: activity.start_unix_ms,
+                last_unix_ms: activity.start_unix_ms,
+                activities: 1,
+            }),
+        }
+    }
+    devices
 }
 
 /// `overviews` are oldest first.
@@ -595,30 +623,11 @@ fn period_summary(
             }
         })
         .collect();
-    let mut devices: Vec<DeviceUse> = Vec::new();
-    for activity in &selected {
-        match devices
-            .iter_mut()
-            .find(|used| used.device == activity.device)
-        {
-            Some(used) => {
-                used.last_unix_ms = activity.start_unix_ms;
-                used.activities += 1;
-            }
-            None => devices.push(DeviceUse {
-                device: activity.device,
-                first_unix_ms: activity.start_unix_ms,
-                last_unix_ms: activity.start_unix_ms,
-                activities: 1,
-            }),
-        }
-    }
     Ok(PeriodSummary {
         from_unix_ms,
         to_unix_ms,
         sports,
         weeks,
-        devices,
         citations: selected
             .iter()
             .map(|activity| source_id(&activity.identity))

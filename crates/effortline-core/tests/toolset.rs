@@ -444,8 +444,8 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
     assert_eq!(summary.recent.weeks.len(), 1);
     assert_eq!(summary.recent.weeks[0].activities, 7);
     assert_eq!(summary.recent.weeks[0].distance_m, 137_000.0);
-    assert_eq!(summary.recent.devices.len(), 1, "one watch throughout");
-    assert_eq!(summary.recent.devices[0].activities, 7);
+    assert_eq!(summary.devices.len(), 1, "one watch throughout");
+    assert_eq!(summary.devices[0].activities, 7);
     assert!(summary.previous.sports.is_empty() && summary.previous.citations.is_empty());
     assert_eq!(summary.previous.to_unix_ms, summary.recent.from_unix_ms);
     assert_eq!(
@@ -459,6 +459,10 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
         (rides.recent.citations.clone(), rides.saved_activities),
         (vec![ids[1].clone(), ids[5].clone()], 2),
         "one sport only"
+    );
+    assert_eq!(
+        rides.devices[0].activities, 7,
+        "devices cover every sport, so a sport filter does not hide a device change"
     );
 
     // Two one-week blocks split the activities by start time.

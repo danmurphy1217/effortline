@@ -6,8 +6,8 @@ use effortline_core::fit_import::Sport;
 use effortline_core::library::ActivityLibrary;
 use effortline_core::toolset::{
     change, compute, compute_grouped, find_activities, read_activity, summarize_training,
-    ActivityFilter, ActivityRow, Change, Computed, DeviceUse, GroupKey, Grouping, Measure,
-    MeasureValue, PeriodSummary, ToolError,
+    ActivityFilter, ActivityRow, Change, Computed, GroupKey, Grouping, Measure, MeasureValue,
+    PeriodSummary, ToolError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -697,23 +697,6 @@ impl LibraryTools<'_> {
         .map_err(tool_error)?;
         let mut citations = summary.recent.citations.clone();
         citations.extend(summary.previous.citations.iter().cloned());
-        // Both periods' devices, merged by device and ordered by first use.
-        let mut devices: Vec<DeviceUse> = Vec::new();
-        for used in summary
-            .previous
-            .devices
-            .iter()
-            .chain(&summary.recent.devices)
-        {
-            match devices.iter_mut().find(|known| known.device == used.device) {
-                Some(known) => {
-                    known.first_unix_ms = known.first_unix_ms.min(used.first_unix_ms);
-                    known.last_unix_ms = known.last_unix_ms.max(used.last_unix_ms);
-                    known.activities += used.activities;
-                }
-                None => devices.push(used.clone()),
-            }
-        }
         let result = SummaryResult {
             recent: self.period_summary(&summary.recent, Some(&summary.previous)),
             previous: PreviousResult {
@@ -721,7 +704,8 @@ impl LibraryTools<'_> {
                 to: date_string(summary.previous.to_unix_ms - 1),
                 activities: summary.previous.citations.len(),
             },
-            devices: devices
+            devices: summary
+                .devices
                 .iter()
                 .map(|used| DeviceResult {
                     device: used
