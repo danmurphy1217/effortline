@@ -63,13 +63,15 @@ The local workspace tests, core tests, live Keychain test, Rust format and lint 
 
 An Apple Development identity is available locally. A copy of the packaged debug app was signed with that identity and hardened runtime. `codesign --verify --deep --strict` passed. The signed app launched and reached the Keychain access prompt when saving the synthetic fixture. The save then completed with the expected duplicate result, confirming that the signed app could retrieve the existing key and unlock the library. The UI automation tool blocks access to macOS SecurityAgent, so it could not select Deny or control the permission dialog. Deny-and-retry behavior remains unverified. This is not a Developer ID distribution or notarization test; no Developer ID Application identity was available in the local signing identity list.
 
-### Manual save check
+### Manual import and chat check
 
-1. Open the signed app. Choose a FIT file kept outside the repository. Confirm that the preview matches the file.
-2. Select **Save to library**. If Keychain asks, select **Deny**. Confirm a key-access error appears and the preview remains available.
-3. Select **Save to library** again. Allow Keychain access. Confirm the app reports a saved activity, or an existing activity if the file was saved before.
-4. Quit and reopen the same signed app. Choose the same file and save it again. Confirm **No duplicate was added**.
-5. Cancel the picker and try an invalid FIT file. Neither action should offer a saved result.
+The app has one chat screen; the single-file preview was removed on 2026-11-12. In the signed app:
+
+1. Open the app. The lock screen should open the Touch ID sheet. Cancel it; the app stays locked and offers **Unlock**. Unlock with Touch ID or the Mac password.
+2. Select **Add FIT files** and choose FIT files kept outside the repository. If Keychain asks, select **Deny** and confirm the import reports a key-access error. Try again and allow access; confirm the summary line counts the added activities.
+3. Quit and reopen the app; unlock again. Add the same files again; confirm they are reported as already saved, with no duplicates.
+4. Cancel the picker, and try an invalid FIT file. Neither should add an activity.
+5. Install the model if needed, then ask "How was my training this week?" and "Tell me about my latest run." Confirm both replies use the saved activities, the second without a follow-up question, and that each reply appears as it is written.
 
 ### Synthetic activity cleanup
 

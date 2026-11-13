@@ -133,6 +133,9 @@ pub struct FoundActivities {
     pub activities: Vec<ActivityRow>,
     /// How many activities matched before the limit.
     pub matching: usize,
+    /// When nothing matches in the period, the newest activity before it that matches the other
+    /// filters, so a search for the latest activity over too short a period still finds it.
+    pub latest_before_period: Option<ActivityRow>,
 }
 
 /// Find saved activities that match a filter, newest first.
@@ -145,14 +148,33 @@ pub fn find_activities(
         return Err(ToolError::InvalidRequest("limit"));
     }
     filter.validate()?;
-    let matching: Vec<ActivityOverview> = library
-        .activity_overviews()?
-        .into_iter()
+    let overviews = library.activity_overviews()?;
+    let matching: Vec<&ActivityOverview> = overviews
+        .iter()
         .filter(|activity| filter.matches(activity))
         .collect();
+    let latest_before_period = match filter.from_unix_ms {
+        Some(from) if matching.is_empty() => {
+            let outside_period = ActivityFilter {
+                from_unix_ms: None,
+                to_unix_ms: None,
+                ..filter.clone()
+            };
+            overviews
+                .iter()
+                .find(|activity| activity.start_unix_ms < from && outside_period.matches(activity))
+                .map(ActivityRow::from)
+        }
+        _ => None,
+    };
     Ok(FoundActivities {
-        activities: matching.iter().take(limit).map(ActivityRow::from).collect(),
+        activities: matching
+            .iter()
+            .take(limit)
+            .map(|activity| ActivityRow::from(*activity))
+            .collect(),
         matching: matching.len(),
+        latest_before_period,
     })
 }
 
@@ -502,6 +524,9 @@ pub struct TrainingSummary {
     pub devices: Vec<DeviceUse>,
     pub saved_activities: usize,
     pub first_activity_unix_ms: Option<i64>,
+    /// The newest saved activity when the recent weeks have none, so an empty period still
+    /// points to the latest training. It is left out otherwise, to keep the result short.
+    pub latest_activity: Option<ActivityRow>,
     pub analysis_version: u32,
 }
 
@@ -532,12 +557,18 @@ pub fn summarize_training(
         to_unix_ms - span,
         weeks,
     )?;
+    let latest_activity = recent
+        .citations
+        .is_empty()
+        .then(|| overviews.last().map(ActivityRow::from))
+        .flatten();
     Ok(TrainingSummary {
         recent,
         previous,
         devices,
         saved_activities: overviews.len(),
         first_activity_unix_ms: overviews.first().map(|activity| activity.start_unix_ms),
+        latest_activity,
         analysis_version: ANALYSIS_VERSION,
     })
 }

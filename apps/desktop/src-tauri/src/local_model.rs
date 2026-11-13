@@ -45,6 +45,8 @@ pub struct LocalModelState {
     cancelled: Arc<AtomicBool>,
     pub(super) operation: Arc<Mutex<()>>,
     verified_artifact: Arc<Mutex<Option<ModelArtifactIdentity>>>,
+    /// Kept loaded after the first use, so later messages do not wait for the model to load.
+    chat_model: Arc<Mutex<Option<ChatModel>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,7 @@ impl Default for LocalModelState {
             cancelled: Arc::new(AtomicBool::new(false)),
             operation: Arc::new(Mutex::new(())),
             verified_artifact: Arc::new(Mutex::new(None)),
+            chat_model: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -325,6 +328,9 @@ pub fn remove_local_model(
         .try_lock()
         .map_err(|_| LocalModelError::InstallInProgress)?;
     let path = model_path(&app)?;
+    if let Ok(mut chat_model) = state.chat_model.lock() {
+        *chat_model = None;
+    }
     if path.exists() {
         std::fs::remove_file(path).map_err(|_| LocalModelError::RemovalFailed)?;
     }
@@ -951,6 +957,7 @@ mod llama_runtime {
             tools_json: &str,
             tool_use: ToolUse,
             on_stage: &mut dyn FnMut(LocalModelStage),
+            on_reply: &mut dyn FnMut(&str),
         ) -> Result<NativeAssistantOutput, NativeChatError> {
             let vocab = self.model.get_vocab();
             let mut context = self
@@ -966,17 +973,27 @@ mod llama_runtime {
                 serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
             let templates = ChatTemplates::from_model(&self.model, None)
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
-            let chat_params = templates
-                .apply(
-                    &ChatApplyParams::new(messages_json)
-                        .with_tools(tools_json)
-                        .with_tool_choice(match tool_use {
-                            ToolUse::Allowed => ToolChoice::Auto,
-                            ToolUse::ReplyOnly => ToolChoice::None,
-                        })
-                        .with_enable_thinking(false),
-                )
-                .map_err(|_| LocalModelError::InferenceFailed)?;
+            let apply = |choice| {
+                templates
+                    .apply(
+                        &ChatApplyParams::new(messages_json.clone())
+                            .with_tools(tools_json)
+                            .with_tool_choice(choice)
+                            .with_enable_thinking(false),
+                    )
+                    .map_err(|_| LocalModelError::InferenceFailed)
+            };
+            let chat_params = apply(match tool_use {
+                ToolUse::Allowed => ToolChoice::Auto,
+                ToolUse::ReplyOnly => ToolChoice::None,
+            })?;
+            // Where the model must reply, it can still write a tool call as text. Reading the
+            // output with the tool-call parser keeps that markup out of the reply and the stream.
+            let tool_reader = match tool_use {
+                ToolUse::Allowed => None,
+                ToolUse::ReplyOnly => Some(apply(ToolChoice::Auto)?),
+            };
+            let reader = tool_reader.as_ref().unwrap_or(&chat_params);
             let tokens = self
                 .model
                 .str_to_token(&chat_params.prompt, AddBos::Always)
@@ -1025,6 +1042,7 @@ mod llama_runtime {
             let mut sampler = CommonSampler::new(&self.model, &mut sampler_params)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut output = Vec::new();
+            let mut reply_so_far = String::new();
             for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
                 let token = sampler
                     .sample(&mut context, batch.n_tokens() - 1, false)
@@ -1038,6 +1056,18 @@ mod llama_runtime {
                         .token_to_bytes(token, Special::Tokenize)
                         .map_err(|_| LocalModelError::InferenceFailed)?,
                 );
+                // The partial parse shows only the reply text, never tool-call markup.
+                if let Some(content) = std::str::from_utf8(&output)
+                    .ok()
+                    .and_then(|text| reader.parse(text, true).ok())
+                    .and_then(|parsed| serde_json::from_str::<NativeAssistantOutput>(&parsed).ok())
+                    .and_then(|partial| partial.content)
+                {
+                    if content != reply_so_far {
+                        on_reply(&content);
+                        reply_so_far = content;
+                    }
+                }
                 batch.clear();
                 batch
                     .add(token, position as i32, &[0], true)
@@ -1058,7 +1088,7 @@ mod llama_runtime {
             {
                 text.truncate(end);
             }
-            let parsed = chat_params
+            let parsed = reader
                 .parse(&text, false)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed.into())
@@ -1139,7 +1169,7 @@ mod llama_runtime {
 #[cfg(target_os = "macos")]
 pub use llama_runtime::LlamaCppRuntime;
 
-/// The local chat model, loaded once for a chat turn so that its tool rounds reuse it.
+/// The local chat model. `LocalModelState` loads it once and keeps it for later turns.
 pub struct ChatModel {
     #[cfg(target_os = "macos")]
     session: llama_runtime::LlamaSession,
@@ -1170,15 +1200,16 @@ impl ChatModel {
         tools_json: &str,
         tool_use: ToolUse,
         on_stage: &mut dyn FnMut(LocalModelStage),
+        on_reply: &mut dyn FnMut(&str),
     ) -> Result<NativeAssistantOutput, NativeChatError> {
         #[cfg(target_os = "macos")]
         {
             self.session
-                .native_chat(messages, tools_json, tool_use, on_stage)
+                .native_chat(messages, tools_json, tool_use, on_stage, on_reply)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (messages, tools_json, tool_use, on_stage);
+            let _ = (messages, tools_json, tool_use, on_stage, on_reply);
             Err(LocalModelError::InferenceFailed.into())
         }
     }
@@ -1214,8 +1245,40 @@ impl LocalModelState {
             cancelled: self.cancelled.clone(),
             operation: self.operation.clone(),
             verified_artifact: self.verified_artifact.clone(),
+            chat_model: self.chat_model.clone(),
         })
     }
+
+    /// The loaded chat model. It loads on the first call. The caller uses it while it holds the guard.
+    pub(super) fn chat_model(
+        &self,
+        model_path: &Path,
+        on_stage: &mut dyn FnMut(LocalModelStage),
+    ) -> Result<std::sync::MutexGuard<'_, Option<ChatModel>>, LocalModelError> {
+        let mut chat_model = self
+            .chat_model
+            .lock()
+            .map_err(|_| LocalModelError::ModelLoadFailed)?;
+        if chat_model.is_none() {
+            *chat_model = Some(ChatModel::load(model_path, on_stage)?);
+        }
+        Ok(chat_model)
+    }
+}
+
+/// Verifies and loads an installed chat model in the background at launch, so the first message
+/// does not wait for it. A message sent before it finishes waits for the same load.
+pub fn warm_chat_model(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let Ok(path) = model_path(&app) else {
+            return;
+        };
+        let state = app.state::<LocalModelState>();
+        if path.exists() && state.is_verified(&path) {
+            // Only the load matters here; the guard is released at once.
+            drop(state.chat_model(&path, &mut |_| {}));
+        }
+    });
 }
 
 #[cfg(test)]

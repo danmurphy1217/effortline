@@ -17,6 +17,33 @@ This guide keeps a small change complete without adding work that the product do
 
 Before any tester release, audit the on-device diagnostic logs and traces so that support can investigate failures without data leaving the device. Keep diagnostics bounded and structured. Exclude activity contents, routes, notes, credentials, raw prompts, model outputs, and full file paths. Verify the safe fields, retention, deletion, and failure behavior. If users can export diagnostics, make export explicit and let them inspect the bundle before they share it. Do not release until the privacy audit and its tests pass.
 
+**Audit for the chat MVP (2026-11-12):** the paths the app's single screen can reach (batch import and chat) log fixed stage names, counts, durations, statuses, and error codes; no file names, paths, activity contents, prompts, or model output. Logs stay on the device in two rotating files of up to 1 MiB, mode 0600 in a 0700 directory, and a disk error stops logging without failing the app. The single-file save events (`SaveFinished`, `LibraryCheckFinished`) record full results; the UI no longer reaches them, and they go with the follow-up that removes those commands. Users cannot yet view or delete the logs from the app.
+
+## macOS release build
+
+Testers get a signed and notarized Apple Silicon disk image, so it opens without a Gatekeeper warning. `scripts/release-macos.sh` builds it, checks the signature, notarizes and staples the app and the disk image, and confirms that macOS accepts both. The founder's account holds the credentials; they never enter the repository.
+
+One-time setup:
+
+1. Join the Apple Developer Program.
+2. In Xcode, open Settings → Accounts → Manage Certificates and add a **Developer ID Application** certificate. An "Apple Development" certificate only signs development builds.
+3. For notarization, create an App Store Connect API key with the Developer role and download its `.p8` file, or create an app-specific password for your Apple ID.
+
+Each release:
+
+```sh
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<team id>)"
+export APPLE_API_ISSUER=<issuer id> APPLE_API_KEY=<key id> APPLE_API_KEY_PATH=<path to .p8>
+# or: export APPLE_ID=<apple id> APPLE_PASSWORD=<app-specific password> APPLE_TEAM_ID=<team id>
+scripts/release-macos.sh
+```
+
+The script refuses to run with a development certificate or missing notarization credentials. The pre-release gate above still applies.
+
+### Development builds
+
+Cargo runs binaries through `scripts/dev-run.sh` on Apple Silicon (`.cargo/config.toml`). It signs the development desktop app with the first Apple Development identity in your keychain, so a Keychain **Always Allow** lasts across rebuilds; an ad-hoc signature changes with every build, and macOS then asks again. Tests and other binaries run unchanged. Set `EFFORTLINE_DEV_SIGNING_IDENTITY` to choose an identity, or to `-` to skip signing.
+
 ## Verification
 
 For the current foundation, run the commands in [Testing strategy](testing.md). The founder does not pay for GitHub Actions: the account has a $0 Actions budget. When the monthly included minutes run out, CI jobs do not start until the quota resets, and GitHub marks them failed. Until then, the local checks are the only verification, so list them in the PR. A product feature is not complete because the scaffold builds. Its own behavior, failure path, and user message must pass the relevant checks.

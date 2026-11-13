@@ -1020,6 +1020,7 @@ mod tests {
     #[ignore = "uses the macOS login Keychain; run explicitly on a development Mac"]
     fn live_keychain_preview_save_reopen_and_missing_key() {
         use security_framework::os::macos::keychain::SecKeychain;
+        crate::app_lock::unlock_for_tests();
         let directory = tempfile::tempdir().unwrap();
         let service = format!(
             "com.danmurphy.effortline.test.{}",

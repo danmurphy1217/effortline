@@ -1,5 +1,6 @@
 mod diagnostics;
 use tauri::Manager;
+mod app_lock;
 mod batch_import;
 mod chat_tools;
 mod fit_preview;
@@ -23,6 +24,7 @@ pub fn run() {
                 },
             );
             app.manage(diagnostics);
+            local_model::warm_chat_model(app.handle().clone());
             Ok(())
         })
         .manage(fit_preview::PreviewState::default())
@@ -31,6 +33,7 @@ pub fn run() {
         .manage(local_model::LocalModelState::default())
         .manage(investigation::TrainingChatState::default())
         .invoke_handler(tauri::generate_handler![
+            app_lock::unlock_app,
             fit_preview::preview_fit_activity,
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,

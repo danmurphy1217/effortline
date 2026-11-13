@@ -8,18 +8,18 @@ The direction is in the [product vision](docs/product/vision.md), the order of w
 
 Effortline has no tester release yet. On `main`, the desktop app can:
 
-- Preview one FIT file and save it, or import up to 32 FIT files at once.
-- Store activities in an encrypted local library. The library key stays in the macOS Keychain.
-- Download an optional local model after the user asks, verify it, and remove it.
-- Chat about health and training. The model can reply or call three Rust tools over the saved activities of any sport: find activities, read one activity, and compute a measure such as a total, a longest effort, a median pace, or a two-period comparison. Rust calculates every number and cites the source activities. Missing data stays missing.
+- Unlock with Touch ID or your Mac password when the app opens (D12).
+- Open on one chat screen. **Add FIT files** imports up to 32 files at once into an encrypted local library; the key stays in the macOS Keychain.
+- Download the local model (about 2.5 GB) after the user asks, and verify it. Chat runs on this Mac.
+- Chat about health and training. The model reads the saved activities of any sport through Rust tools: find activities, read one, summarize recent training, and compute measures and comparisons. Rust calculates every number and cites the source activities. Missing data stays missing. One line under the chat box says the guidance is not medical advice.
 
 Known limits:
 
 - Measured answers are reachable only through chat, and chat needs the local model.
-- In the latest synthetic chat-only check, the model passed code checks in 29 of 38 scenarios and often picks the wrong window for phrases such as "last month". The judge has not graded it. Flexible chat is not validated. See [local model checks](docs/engineering/local-model.md#checks).
+- On the synthetic evaluation, the chat fully passes 29 of 34 M1 scenarios in one run with the calibrated judge (31 of 34 in all 3 runs before the latest-activity change, [D10](docs/decisions/README.md#d10-evaluation-grading)) ([roadmap](docs/product/roadmap.md#m1-8-ship-reliable-tool-use-in-chat)). Real-world use is not validated yet.
 - FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
-- The current chat does not coach: its prompts and checks block training prescriptions. Coaching arrives in M1.
+- The no-liability line under the chat box still needs a lawyer's review before testers use the app (D3).
 
 ## First product slice
 

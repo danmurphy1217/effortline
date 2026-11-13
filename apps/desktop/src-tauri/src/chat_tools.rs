@@ -123,7 +123,9 @@ struct FindArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
-    activity_id: String,
+    /// Without an id, the tool reads the latest activity, of `sport` when given.
+    activity_id: Option<String>,
+    sport: Option<SportArg>,
     max_samples: Option<usize>,
 }
 
@@ -226,6 +228,9 @@ struct SummaryResult {
     saved_activities: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_activity: Option<String>,
+    /// The newest saved activity, when the summarized weeks have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_activity: Option<ActivityResult>,
     analysis_version: u32,
 }
 
@@ -301,6 +306,9 @@ struct ActivityResult {
     minutes: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     km: Option<f64>,
+    /// Average pace for every sport but cycling, so the model does not divide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pace: Option<String>,
     heart_rate_coverage: f64,
     altitude_coverage: f64,
     /// The recording device as the FIT file numbers it, when known.
@@ -315,6 +323,9 @@ struct FindResult {
     /// Set when more activities match than are listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+    /// Set when none match in the period: the newest match before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_before_period: Option<ActivityResult>,
 }
 
 #[derive(Serialize)]
@@ -494,6 +505,15 @@ impl<'a> LibraryTools<'a> {
             date: date_string(row.start_unix_ms),
             minutes: round(row.duration_seconds as f64 / 60.0, 1),
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
+            pace: row
+                .distance_m
+                .filter(|meters| *meters > 0.0 && row.sport != Sport::Cycling)
+                .map(|meters| {
+                    pace_text(
+                        row.duration_seconds as f64 / (meters / 1000.0),
+                        row.sport == Sport::Swimming,
+                    )
+                }),
             heart_rate_coverage: round(row.heart_rate_coverage, 2),
             altitude_coverage: round(row.altitude_coverage, 2),
             device: row.device.map(device_name),
@@ -525,6 +545,7 @@ impl<'a> LibraryTools<'a> {
         let citations = found
             .activities
             .iter()
+            .chain(&found.latest_before_period)
             .map(|row| row.source_id.clone())
             .collect();
         let activities: Vec<ActivityResult> =
@@ -542,6 +563,7 @@ impl<'a> LibraryTools<'a> {
                 matching: found.matching,
                 activities,
                 note,
+                latest_before_period: found.latest_before_period.as_ref().map(|row| self.row(row)),
             },
             citations,
             false,
@@ -549,15 +571,40 @@ impl<'a> LibraryTools<'a> {
     }
 
     fn read(&mut self, args: ReadArgs) -> Result<ToolCallOutcome, String> {
-        let source_id = self
-            .source_id(&args.activity_id)
-            .ok_or_else(|| {
-                format!(
-                    "Unknown activity_id {}. Use an id such as A1 from find_activities.",
-                    args.activity_id
-                )
-            })?
-            .to_owned();
+        let source_id = match &args.activity_id {
+            Some(alias) => self
+                .source_id(alias)
+                .ok_or_else(|| {
+                    format!(
+                        "Unknown activity_id {alias}. Use an id such as A1 from find_activities."
+                    )
+                })?
+                .to_owned(),
+            None => {
+                let latest = filter(
+                    self.today_start_ms,
+                    &FilterArgs {
+                        sport: args.sport,
+                        last_days: None,
+                        days_ago: None,
+                        months_ago: None,
+                        min_km: None,
+                        max_km: None,
+                        min_minutes: None,
+                        max_minutes: None,
+                        from: None,
+                        to: None,
+                    },
+                )?;
+                find_activities(self.library, &latest, 1)
+                    .map_err(tool_error)?
+                    .activities
+                    .into_iter()
+                    .next()
+                    .map(|row| row.source_id)
+                    .ok_or("No saved activities match.")?
+            }
+        };
         let detail = read_activity(
             self.library,
             &source_id,
@@ -719,6 +766,7 @@ impl LibraryTools<'_> {
                 .collect(),
             saved_activities: summary.saved_activities,
             first_activity: summary.first_activity_unix_ms.map(date_string),
+            latest_activity: summary.latest_activity.as_ref().map(|row| self.row(row)),
             analysis_version: summary.analysis_version,
         };
         outcome(&result, citations, true)
@@ -861,7 +909,7 @@ fn group_label(key: GroupKey) -> String {
     }
 }
 
-/// Median pace per km and per mile, or per 100 m for swims.
+/// A pace per km and per mile, or per 100 m for swims.
 fn pace_text(seconds_per_km: f64, swims: bool) -> String {
     if swims {
         pace_string(seconds_per_km / 10.0, "per 100 m")
@@ -1091,10 +1139,11 @@ pub(super) fn tools_json() -> String {
             READ_ACTIVITY,
             READ_DESCRIPTION,
             serde_json::json!({
-                "activity_id": {"type": "string", "description": "An activity id such as A1, from find_activities or compute_measure."},
+                "activity_id": {"type": "string", "description": "An activity id such as A1, from find_activities or compute_measure. Omit it to read the latest activity."},
+                "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Without activity_id, read the latest activity of this sport."},
                 "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 20."},
             }),
-            &["activity_id"],
+            &[],
         ),
         tool(
             SUMMARIZE_TRAINING,
@@ -1326,11 +1375,12 @@ mod tests {
         assert!(parse::<FindArgs>(r#"{"sport":"cycling","limit":5}"#).is_ok());
         assert!(parse::<FindArgs>(r#"{"sport":"curling"}"#).is_err());
         assert!(parse::<FindArgs>(r#"{"surprise":true}"#).is_err());
-        assert!(
-            parse::<ReadArgs>(r#"{"max_samples":5}"#).is_err(),
-            "activity_id is required"
-        );
         assert!(parse::<ReadArgs>(r#"{"activity_id":"A1"}"#).is_ok());
+        assert!(
+            parse::<ReadArgs>(r#"{"sport":"running","max_samples":5}"#).is_ok(),
+            "without an id, it reads the latest activity"
+        );
+        assert!(parse::<ReadArgs>(r#"{"sport":"curling"}"#).is_err());
         assert!(
             parse::<ComputeArgs>(r#"{"measure":"total_distance","from":"2026-02-01"}"#).is_ok()
         );
