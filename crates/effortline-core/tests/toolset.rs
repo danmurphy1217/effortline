@@ -6,9 +6,9 @@ use effortline_core::library::{
     ActivityLibrary, DeviceId, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
 use effortline_core::toolset::{
-    change, compute, compute_grouped, find_activities, read_activity, summarize_training,
-    ActivityFilter, GroupKey, Grouping, Measure, ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS,
-    MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
+    change, compute, compute_grouped, find_activities, read_activities, read_activity,
+    summarize_training, ActivityFilter, GroupKey, Grouping, Measure, ToolError, ANALYSIS_VERSION,
+    MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -166,9 +166,9 @@ fn find_filters_by_sport_dates_and_ranges_newest_first() {
         [Sport::Hiking, Sport::Running],
         "the 2 km swim is below the minimum"
     );
-    assert_eq!(
-        middle.latest_before_period, None,
-        "only an empty period has one"
+    assert!(
+        middle.before_period.is_empty(),
+        "only an empty period has them"
     );
 
     let later_rides = find_activities(
@@ -181,13 +181,15 @@ fn find_filters_by_sport_dates_and_ranges_newest_first() {
         10,
     )
     .unwrap();
+    let before: Vec<&str> = later_rides
+        .before_period
+        .iter()
+        .map(|row| row.source_id.as_str())
+        .collect();
     assert_eq!(
-        (
-            later_rides.matching,
-            later_rides.latest_before_period.map(|row| row.source_id)
-        ),
-        (0, Some(ids[5].clone())),
-        "an empty period points to the newest ride before it"
+        (later_rides.matching, before),
+        (0, vec![ids[5].as_str(), ids[1].as_str()]),
+        "an empty period points to the newest rides before it"
     );
 
     let swim = &find_activities(
@@ -207,6 +209,63 @@ fn find_filters_by_sport_dates_and_ranges_newest_first() {
 
     let limited = find_activities(&library, &ActivityFilter::default(), 3).unwrap();
     assert_eq!((limited.activities.len(), limited.matching), (3, 7));
+}
+
+#[test]
+fn read_activities_totals_every_match_and_points_past_an_empty_range() {
+    let directory = tempdir().unwrap();
+    let (library, ids) = library(directory.path());
+
+    let week = read_activities(&library, START_MS, START_MS + 7 * DAY_MS, None, false).unwrap();
+    assert_eq!(week.range.citations.len(), 7, "totals cover every match");
+    let newest: Vec<&str> = week
+        .activities
+        .iter()
+        .map(|row| row.source_id.as_str())
+        .collect();
+    let mut oldest_first: Vec<&str> = ids.iter().map(String::as_str).collect();
+    oldest_first.reverse();
+    assert_eq!(newest, oldest_first, "every match, newest first");
+    assert_eq!(week.range.weeks.len(), 1);
+    assert!(week.previous.is_none() && week.before_range.is_empty());
+
+    let later = read_activities(
+        &library,
+        START_MS + 3 * DAY_MS,
+        START_MS + 7 * DAY_MS,
+        None,
+        true,
+    )
+    .unwrap();
+    let previous = later.previous.unwrap();
+    assert_eq!(
+        (later.range.citations.len(), previous.citations.len()),
+        (4, 3),
+        "the range before has the same length"
+    );
+
+    let empty = read_activities(
+        &library,
+        START_MS + 30 * DAY_MS,
+        START_MS + 37 * DAY_MS,
+        Some(Sport::Cycling),
+        false,
+    )
+    .unwrap();
+    let before: Vec<&str> = empty
+        .before_range
+        .iter()
+        .map(|row| row.source_id.as_str())
+        .collect();
+    assert_eq!(
+        before,
+        [ids[5].as_str(), ids[1].as_str()],
+        "the newest rides before it"
+    );
+    assert_eq!(
+        invalid(read_activities(&library, START_MS, START_MS, None, false)),
+        "date range"
+    );
 }
 
 fn invalid<T: std::fmt::Debug>(result: Result<T, ToolError>) -> &'static str {
@@ -334,7 +393,14 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     let count = compute(&library, Measure::Count, &nothing, None).unwrap();
     assert_eq!(count.selection.value, Some(0.0));
 
-    let split = compute_grouped(&library, Measure::TotalDuration, &all, Grouping::Sport).unwrap();
+    let split = compute_grouped(
+        &library,
+        Measure::TotalDuration,
+        &all,
+        Grouping::Sport,
+        &|ms| ms,
+    )
+    .unwrap();
     let sports: Vec<GroupKey> = split.iter().map(|part| part.key).collect();
     assert_eq!(
         sports,
@@ -352,12 +418,20 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
     assert_eq!(split[1].value.citations, [ids[1].clone(), ids[5].clone()]);
     let shares: f64 = split.iter().filter_map(|part| part.share_percent).sum();
     assert!((shares - 100.0).abs() < 1e-9, "shares add up to 100");
-    let pace_split = compute_grouped(&library, Measure::MedianPace, &all, Grouping::Sport).unwrap();
+    let pace_split = compute_grouped(
+        &library,
+        Measure::MedianPace,
+        &all,
+        Grouping::Sport,
+        &|ms| ms,
+    )
+    .unwrap();
     assert!(
         pace_split.iter().all(|part| part.share_percent.is_none()),
         "a median has no share"
     );
-    let devices = compute_grouped(&library, Measure::Count, &all, Grouping::Device).unwrap();
+    let devices =
+        compute_grouped(&library, Measure::Count, &all, Grouping::Device, &|ms| ms).unwrap();
     assert_eq!(
         devices.iter().map(|part| part.key).collect::<Vec<_>>(),
         [GroupKey::Device(Some(DeviceId {
@@ -366,7 +440,7 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
         }))],
         "one watch throughout"
     );
-    let weeks = compute_grouped(&library, Measure::Count, &all, Grouping::Week).unwrap();
+    let weeks = compute_grouped(&library, Measure::Count, &all, Grouping::Week, &|ms| ms).unwrap();
     assert_eq!(
         weeks.iter().map(|part| part.key).collect::<Vec<_>>(),
         [GroupKey::Week {
@@ -379,23 +453,54 @@ fn compute_cites_what_it_used_and_counts_what_was_missing() {
         ..ActivityFilter::default()
     };
     let counts: Vec<Option<f64>> =
-        compute_grouped(&library, Measure::Count, &ten_days, Grouping::Week)
-            .unwrap()
-            .iter()
-            .map(|part| part.value.value)
-            .collect();
+        compute_grouped(&library, Measure::Count, &ten_days, Grouping::Week, &|ms| {
+            ms
+        })
+        .unwrap()
+        .iter()
+        .map(|part| part.value.value)
+        .collect();
     assert_eq!(
         counts,
         [Some(3.0), Some(4.0)],
         "oldest first; the last block ends at the selection's end"
     );
-    let months = compute_grouped(&library, Measure::Count, &all, Grouping::Month).unwrap();
+    let months =
+        compute_grouped(&library, Measure::Count, &all, Grouping::Month, &|ms| ms).unwrap();
     assert_eq!(
         months
             .iter()
             .map(|part| part.value.value)
             .collect::<Vec<_>>(),
         [Some(7.0)]
+    );
+    // A local clock 14 days behind UTC puts the first activity, on 14 November, in October.
+    let local_months = compute_grouped(&library, Measure::Count, &all, Grouping::Month, &|ms| {
+        ms - 14 * DAY_MS
+    })
+    .unwrap();
+    assert_eq!(
+        local_months
+            .iter()
+            .map(|part| (part.key, part.value.value))
+            .collect::<Vec<_>>(),
+        [
+            (
+                GroupKey::Month {
+                    year: 2023,
+                    month: 10
+                },
+                Some(1.0)
+            ),
+            (
+                GroupKey::Month {
+                    year: 2023,
+                    month: 11
+                },
+                Some(6.0)
+            ),
+        ],
+        "months follow the athlete's local clock"
     );
 
     let first_half = ActivityFilter {
@@ -551,9 +656,15 @@ fn measure_rules_match_their_analysis_version() {
     // Rides climb 200 m and 400 m, and the hike 600 m; each comes back down.
     assert_eq!(value(Measure::TotalElevationGain, &all), 1_200.0);
     // Rides cover 100 of the 137 km.
-    let rides = compute_grouped(&library, Measure::TotalDistance, &all, Grouping::Sport).unwrap()
-        [1]
-    .clone();
+    let rides = compute_grouped(
+        &library,
+        Measure::TotalDistance,
+        &all,
+        Grouping::Sport,
+        &|ms| ms,
+    )
+    .unwrap()[1]
+        .clone();
     assert_eq!(rides.key, GroupKey::Sport(Sport::Cycling));
     assert_eq!(rides.share_percent, Some(100_000.0 / 137_000.0 * 100.0));
 }

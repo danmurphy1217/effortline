@@ -6,7 +6,7 @@
 //! owns all athlete data, and attaches citations the way the app's chat turn does.
 
 use super::harness::{eval_today, native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
-use crate::chat_tools::{tools_json, LibraryTools};
+use crate::chat_tools::{tools_json, Calendar, LibraryTools};
 use crate::investigation::{
     dated_message, free_text_chat_response, CHAT_SYSTEM_PROMPT, MAX_TOOL_CALLS,
 };
@@ -196,7 +196,7 @@ impl PiHarness {
             max_tokens: crate::local_model::MAX_OUTPUT_TOKENS,
         })?;
         // The same citation rule as the app's chat turn: measures first, else the listing.
-        let mut tools = LibraryTools::new(library, Default::default(), &eval_today());
+        let tools = LibraryTools::new(library, Calendar::Utc);
         let (mut measured, mut listed) = (Vec::new(), Vec::new());
         loop {
             match runner.receive()? {

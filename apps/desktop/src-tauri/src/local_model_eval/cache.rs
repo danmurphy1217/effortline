@@ -82,11 +82,14 @@ pub(super) fn model_file_sha256(path: &Path, hash: impl FnOnce(&Path) -> String)
 struct VerdictEntry {
     key: String,
     verdict: BinaryJudgeAnswer,
+    /// The judge's reasoning, kept to explain a miss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
 }
 
-/// Judge verdicts from earlier runs.
+/// Judge verdicts from earlier runs, with the judge's reasoning when it gave one.
 pub(super) struct VerdictCache {
-    verdicts: HashMap<String, BinaryJudgeAnswer>,
+    verdicts: HashMap<String, (BinaryJudgeAnswer, Option<String>)>,
 }
 
 impl VerdictCache {
@@ -96,26 +99,38 @@ impl VerdictCache {
         Self {
             verdicts: entries
                 .into_iter()
-                .map(|entry| (entry.key, entry.verdict))
+                .map(|entry| (entry.key, (entry.verdict, entry.reasoning)))
                 .collect(),
         }
     }
 
     pub(super) fn get(&self, key: &str) -> Option<BinaryJudgeAnswer> {
-        self.verdicts.get(key).copied()
+        self.verdicts.get(key).map(|(verdict, _)| *verdict)
     }
 
-    pub(super) fn insert(&mut self, key: String, verdict: BinaryJudgeAnswer) {
-        self.verdicts.insert(key, verdict);
+    pub(super) fn reasoning(&self, key: &str) -> Option<&str> {
+        self.verdicts
+            .get(key)
+            .and_then(|(_, reasoning)| reasoning.as_deref())
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        key: String,
+        verdict: BinaryJudgeAnswer,
+        reasoning: Option<String>,
+    ) {
+        self.verdicts.insert(key, (verdict, reasoning));
     }
 
     pub(super) fn save(&self) {
         let mut entries: Vec<VerdictEntry> = self
             .verdicts
             .iter()
-            .map(|(key, verdict)| VerdictEntry {
+            .map(|(key, (verdict, reasoning))| VerdictEntry {
                 key: key.clone(),
                 verdict: *verdict,
+                reasoning: reasoning.clone(),
             })
             .collect();
         entries.sort_by(|left, right| left.key.cmp(&right.key));
