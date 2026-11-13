@@ -29,6 +29,8 @@ pub(crate) const MAX_OUTPUT_TOKENS: usize = 1200;
 /// The chat model's context: the prompt, tool results, and a reply of up to `MAX_OUTPUT_TOKENS`.
 /// A week's plan with tips needs more than 512 reply tokens (founder, 2026-11-13).
 pub(crate) const CHAT_CONTEXT_TOKENS: usize = 6144;
+/// Set when the app quits, so a reply in progress stops at its next token and no model loads.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 struct PartialFileCleanup {
     path: PathBuf,
@@ -927,6 +929,9 @@ mod llama_runtime {
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut output = Vec::new();
             for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
+                if super::QUITTING.load(Ordering::Relaxed) {
+                    break;
+                }
                 let token = sampler
                     .sample(&mut context, batch.n_tokens() - 1, false)
                     .map_err(|_| LocalModelError::InferenceFailed)?;
@@ -1051,6 +1056,9 @@ mod llama_runtime {
             let mut reply_so_far = String::new();
             let mut ended = false;
             for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
+                if super::QUITTING.load(Ordering::Relaxed) {
+                    break;
+                }
                 let token = sampler
                     .sample(&mut context, batch.n_tokens() - 1, false)
                     .map_err(|_| LocalModelError::InferenceFailed)?;
@@ -1270,10 +1278,24 @@ impl LocalModelState {
             .chat_model
             .lock()
             .map_err(|_| LocalModelError::ModelLoadFailed)?;
+        if chat_model.is_none() && QUITTING.load(Ordering::Relaxed) {
+            return Err(LocalModelError::ModelLoadFailed);
+        }
         if chat_model.is_none() {
             *chat_model = Some(ChatModel::load(model_path, on_stage)?);
         }
         Ok(chat_model)
+    }
+
+    /// Frees the loaded chat model before the app exits. llama.cpp aborts at exit while its Metal
+    /// memory is still in use, so a reply in progress stops first and then the model is dropped.
+    pub fn release_for_exit(&self) {
+        QUITTING.store(true, Ordering::Relaxed);
+        let mut chat_model = self
+            .chat_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        chat_model.take();
     }
 }
 

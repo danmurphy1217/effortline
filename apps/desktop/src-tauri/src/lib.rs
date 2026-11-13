@@ -52,6 +52,12 @@ pub fn run() {
             batch_import::import_fit_files,
             batch_import::cancel_fit_import
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<local_model::LocalModelState>()
+                    .release_for_exit();
+            }
+        });
 }
