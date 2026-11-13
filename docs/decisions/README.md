@@ -16,11 +16,12 @@ This log records product decisions that set guarantees, scope, or milestone gate
 | [D10](#d10-evaluation-grading) | Code checks for state; a calibrated judge with database evidence for content | Approved 2026-10-29; judge and evidence 2026-11-13 |
 | [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Decided 2026-11-09: native tool calling in Rust |
 | [D12](#d12-app-lock) | Lock the app at launch with Touch ID or the Mac password | Approved 2026-11-12 |
+| [D13](#d13-optional-remote-model-with-the-athletes-own-key) | Optional remote model with the athlete's own API key; the local model stays the free default | Approved 2026-11-13 |
 
 ## D1. Local-first floor
 
 - **Decision:** Effortline always works offline, with no account, and never sends athlete data for remote inference. This floor is permanent. Later optional features may respond to user feedback. Each one needs its own approved decision, is off by default, and states what leaves the device.
-- **Now:** no remote models and no bring-your-own API key. The local model needs no key.
+- **Now:** the local model is the default and needs no key. An athlete may opt in to a remote model with their own API key (D13); nothing is sent before they do.
 - **Blocks:** any network data flow, including M5 and M6, until a decision approves it.
 
 ## D2. Every endurance athlete
@@ -142,3 +143,12 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **Decision (founder, 2026-11-12):** Effortline locks at launch. Its own lock screen asks macOS for Touch ID, with the Mac password as the fallback, before the app reads the library key. The founder chose this over an Effortline password, which would lose the library if forgotten, and over no lock.
 - **Scope:** the lock guards the app on an unlocked Mac. It adds no encryption: the random library key stays in the login Keychain, and the Keychain adapter refuses to read it until the person unlocks. A Mac without a login password opens without the sheet. The app stays unlocked until it quits.
 - **Why:** development builds made macOS ask for the login keychain password after each rebuild, because each build has a new ad-hoc signature. The founder asked for Effortline's own lock in place of that dialog. Release validation must confirm that the signed app then reads its key without a Keychain prompt.
+
+## D13. Optional remote model with the athlete's own key
+
+- **Decision (founder, 2026-11-13):** the local model stays the free default. An opt-in setting uses a remote model with the athlete's own API key. It is one system: the same prompt, tool, Rust, and evaluation; only the model differs. On the evaluation, GPT-5.5 passed 30 of 34 M1 scenarios and the local Qwen3-4B-Instruct-2507 21 of 34 (D11), and the founder did not want a separate design for local and remote models.
+- **What is sent:** only when the athlete turns it on, each chat turn sends the conversation and the tool results it reads (dates, sports, distances, times, paces, heart rate, and elevation) to the provider they chose. Original FIT files and the library never leave the Mac. Nothing is sent before the setting is on.
+- **Key:** stored in the macOS Keychain and read only after the app is unlocked (D12). It is never logged, shown again, or written to diagnostics.
+- **Provider:** OpenAI first. Each other provider needs its own decision.
+- **Notice:** the setting says plainly what is sent and to whom before the athlete can turn it on.
+- **Evaluation:** the local model and the default remote model are both scored on the same evaluation.

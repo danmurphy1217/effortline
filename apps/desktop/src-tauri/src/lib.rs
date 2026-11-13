@@ -8,8 +8,8 @@ mod investigation;
 mod library_save;
 mod library_secret;
 mod local_model;
-#[cfg(test)]
 mod remote_model;
+mod remote_settings;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -36,6 +36,9 @@ pub fn run() {
         .manage(investigation::TrainingChatState::default())
         .invoke_handler(tauri::generate_handler![
             app_lock::unlock_app,
+            remote_settings::remote_model_status,
+            remote_settings::save_remote_api_key,
+            remote_settings::use_local_model,
             fit_preview::preview_fit_activity,
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,

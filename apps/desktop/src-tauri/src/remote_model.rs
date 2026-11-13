@@ -1,15 +1,17 @@
 //! A chat model behind an OpenAI-compatible HTTPS API: one model turn with the chat's tools, in
 //! the same messages and tool calls the local model uses, or one answer in a typed JSON shape.
-//! Only the evaluation uses it today, as a ceiling for the local model and as its judge. Letting
-//! athletes use their own API key in the app needs its own decision first (D1).
+//! The app uses it when the athlete opts in with their own API key (D13); the evaluation uses it
+//! as a ceiling for the local model and as its judge.
 
 use crate::local_model::{NativeAssistantOutput, NativeChatMessage, NativeToolCall, ToolUse};
+#[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::time::Duration;
 
 const CHAT_COMPLETIONS_URL: &str = "https://api.openai.com/v1/chat/completions";
+const MODELS_URL: &str = "https://api.openai.com/v1/models";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A remote chat model. The API key stays in memory and is never logged or returned.
@@ -50,7 +52,9 @@ struct CompletionRequest<'a> {
     tool_choice: ToolChoice,
 }
 
-/// A request for one answer in a JSON shape that the provider enforces.
+/// A request for one answer in a JSON shape that the provider enforces. The evaluation judge
+/// uses it.
+#[cfg(test)]
 #[derive(Serialize)]
 struct StructuredRequest<'a> {
     model: &'a str,
@@ -58,12 +62,14 @@ struct StructuredRequest<'a> {
     response_format: ResponseFormat<'a>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct PlainMessage<'a> {
     role: &'static str,
     content: &'a str,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct ResponseFormat<'a> {
     #[serde(rename = "type")]
@@ -71,6 +77,7 @@ struct ResponseFormat<'a> {
     json_schema: JsonSchemaFormat<'a>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct JsonSchemaFormat<'a> {
     name: &'a str,
@@ -122,6 +129,20 @@ impl RemoteChatModel {
         }
     }
 
+    /// Check that the provider accepts the key, with a request that sends no athlete data.
+    pub(crate) fn check_key(&self) -> Result<(), RemoteModelError> {
+        match self
+            .agent
+            .get(MODELS_URL)
+            .set("Authorization", &format!("Bearer {}", self.api_key))
+            .call()
+        {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, _)) => Err(RemoteModelError::Status(code, String::new())),
+            Err(ureq::Error::Transport(_)) => Err(RemoteModelError::Transport),
+        }
+    }
+
     /// One model turn. Like the local model, it may call a tool only when `tool_use` allows it.
     pub(crate) fn respond(
         &self,
@@ -148,6 +169,7 @@ impl RemoteChatModel {
         })
     }
 
+    #[cfg(test)]
     /// One answer to `user` that follows `schema`, a strict JSON schema the provider enforces.
     pub(crate) fn structured<T: DeserializeOwned>(
         &self,
@@ -222,6 +244,20 @@ impl RemoteChatModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks a real key and a bad one with the provider. It sends no athlete data.
+    #[test]
+    #[ignore = "opt-in: set OPENAI_API_KEY; calls the OpenAI models endpoint"]
+    fn a_real_key_passes_the_check_and_a_bad_one_is_rejected() {
+        let key = std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY");
+        assert!(RemoteChatModel::new(key, "unused".into())
+            .check_key()
+            .is_ok());
+        assert!(matches!(
+            RemoteChatModel::new("sk-not-a-real-key".into(), "unused".into()).check_key(),
+            Err(RemoteModelError::Status(401, _))
+        ));
+    }
     use crate::local_model::{NativeFunctionCall, NativeToolCallKind};
 
     #[test]
