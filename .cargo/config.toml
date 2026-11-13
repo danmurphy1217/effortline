@@ -1,0 +1,4 @@
+# On Apple Silicon Macs, run binaries through scripts/dev-run.sh. It signs the development
+# desktop app with a stable identity, so a Keychain "Always Allow" lasts across rebuilds.
+[target.aarch64-apple-darwin]
+runner = "scripts/dev-run.sh"

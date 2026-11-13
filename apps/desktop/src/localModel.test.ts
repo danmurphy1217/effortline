@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { modelErrorMessage } from "./localModel.ts";
 
-void test("local model failures preserve the deterministic result and offer retry", () => {
-  assert.match(
-    modelErrorMessage("inference_failed"),
-    /measured result is still available/,
-  );
-  assert.match(modelErrorMessage("verification_failed"), /install it again/);
+void test("model install failures offer a retry and no removed actions", () => {
+  assert.match(modelErrorMessage("verification_failed"), /Try again/);
   assert.match(modelErrorMessage("download_failed"), /try again/);
   assert.match(modelErrorMessage("cancelled"), /cancelled/);
+  for (const code of ["verification_failed", "download_failed", "unknown"]) {
+    assert.doesNotMatch(modelErrorMessage(code), /Remove|reinstall/);
+  }
 });

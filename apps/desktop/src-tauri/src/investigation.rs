@@ -42,6 +42,20 @@ pub(super) struct InvestigationProgress {
     elapsed_ms: f64,
 }
 
+/// A training chat update: a stage, or the reply so far while the model writes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum TrainingChatProgress {
+    Stage(InvestigationProgress),
+    Reply { version: u8, text: String },
+}
+
+impl From<InvestigationProgress> for TrainingChatProgress {
+    fn from(progress: InvestigationProgress) -> Self {
+        Self::Stage(progress)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum InvestigationOutcome {
@@ -50,11 +64,11 @@ pub(super) enum InvestigationOutcome {
     Error,
 }
 
-fn report_stage(
+fn report_stage<T: From<InvestigationProgress> + tauri::ipc::IpcResponse>(
     app: &tauri::AppHandle,
     operation: u64,
     started: Instant,
-    progress: &Channel<InvestigationProgress>,
+    progress: &Channel<T>,
     stage: InvestigationStage,
 ) {
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -63,7 +77,7 @@ fn report_stage(
         stage,
         elapsed_ms,
     };
-    let _ = progress.send(update);
+    let _ = progress.send(update.into());
     app.state::<Diagnostics>()
         .record(operation, Event::InvestigationStage { stage, elapsed_ms });
 }
@@ -532,8 +546,12 @@ pub(super) fn run_training_chat_turn(
                 | ChatModelFailure::ContextFull,
             ) => return error(TrainingChatError::ModelUnavailable),
         };
+        // The model wrote a tool call where it had to reply; its text is not an answer.
+        if tool_use == ToolUse::ReplyOnly && !output.tool_calls.is_empty() {
+            return error(TrainingChatError::ModelUnavailable);
+        }
         let content = output.content.unwrap_or_default();
-        if output.tool_calls.is_empty() || tool_use == ToolUse::ReplyOnly {
+        if output.tool_calls.is_empty() {
             let mut citations = if measured_citations.is_empty() {
                 listed_citations
             } else {
@@ -591,7 +609,7 @@ struct AppToolbox<'a> {
     directory: &'a Path,
     operation: u64,
     started: Instant,
-    progress: &'a Channel<InvestigationProgress>,
+    progress: &'a Channel<TrainingChatProgress>,
     aliases: crate::chat_tools::Aliases,
     today: &'a str,
 }
@@ -644,7 +662,7 @@ impl ChatToolbox for AppToolbox<'_> {
 pub(super) async fn training_chat(
     app: tauri::AppHandle,
     request: TrainingChatRequest,
-    progress: Channel<InvestigationProgress>,
+    progress: Channel<TrainingChatProgress>,
 ) -> TrainingChatResponse {
     if request.version != VERSION
         || request.message.trim().is_empty()
@@ -700,8 +718,6 @@ pub(super) async fn training_chat(
             report_stage(&app, operation, started, &progress, stage);
         };
         let tools_json = crate::chat_tools::tools_json();
-        // Loaded on the first model call and reused for this turn's tool rounds.
-        let mut chat_model: Option<crate::local_model::ChatModel> = None;
         let mut model_turn = |messages: &[NativeChatMessage], tool_use| {
             let Ok(_model_guard) = model_state.operation.try_lock() else {
                 return Err(ChatModelFailure::Busy);
@@ -709,17 +725,28 @@ pub(super) async fn training_chat(
             if !model_state.is_verified(&model_path) {
                 return Err(ChatModelFailure::Unverified);
             }
-            if chat_model.is_none() {
-                chat_model = Some(
-                    crate::local_model::ChatModel::load(&model_path, &mut on_stage)
-                        .map_err(|_| ChatModelFailure::Failed)?,
-                );
-            }
+            let chat_model = model_state
+                .chat_model(&model_path, &mut on_stage)
+                .map_err(|_| ChatModelFailure::Failed)?;
             let Some(model) = chat_model.as_ref() else {
                 return Err(ChatModelFailure::Failed);
             };
+            let mut on_reply = |text: &str| {
+                let _ = progress.send(TrainingChatProgress::Reply {
+                    version: VERSION,
+                    text: text.to_owned(),
+                });
+            };
+            // Each model call starts a new draft; a call can end in a tool call instead.
+            on_reply("");
             model
-                .respond(messages, &tools_json, tool_use, &mut on_stage)
+                .respond(
+                    messages,
+                    &tools_json,
+                    tool_use,
+                    &mut on_stage,
+                    &mut on_reply,
+                )
                 .map_err(|error| match error {
                     crate::local_model::NativeChatError::ContextFull => {
                         ChatModelFailure::ContextFull
@@ -1108,6 +1135,29 @@ mod tests {
     }
 
     #[test]
+    fn chat_progress_tells_a_stage_from_the_reply_so_far() {
+        let stage = serde_json::to_value(TrainingChatProgress::from(InvestigationProgress {
+            version: VERSION,
+            stage: InvestigationStage::LoadingModel,
+            elapsed_ms: 12.0,
+        }))
+        .unwrap();
+        assert_eq!(
+            stage,
+            serde_json::json!({"kind": "stage", "version": 1, "stage": "loading_model", "elapsed_ms": 12.0})
+        );
+        let reply = serde_json::to_value(TrainingChatProgress::Reply {
+            version: VERSION,
+            text: "You ran".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            reply,
+            serde_json::json!({"kind": "reply", "version": 1, "text": "You ran"})
+        );
+    }
+
+    #[test]
     fn failed_turn_is_not_added_to_chat_history_until_a_reply_is_ready() {
         let mut session = TrainingChatSession::default();
         let pending = session.messages_for_pending_turn("Can you compare my recent runs?");
@@ -1434,6 +1484,28 @@ mod tests {
             panic!("after the tool limit the model's text is the reply");
         };
         assert_eq!(reply.text, "Here is what I found.");
+
+        let (response, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Compare my rides.",
+            vec![
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+            ],
+        );
+        assert!(
+            matches!(
+                response,
+                TrainingChatResponse::Error {
+                    code: TrainingChatError::ModelUnavailable,
+                    ..
+                }
+            ),
+            "a tool call after the limit is never shown as the reply"
+        );
 
         let (response, seen, _) = scripted_turn(
             &mut session,

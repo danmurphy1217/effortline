@@ -127,37 +127,6 @@ export async function cancelFitImport(
   });
 }
 
-export type SaveResponse =
-  | { version: 1; status: "saved" | "already_present" }
-  | { version: 1; status: "error"; code: SaveErrorCode };
-
-export type LibraryCheckResponse =
-  | { version: 1; status: "already_present" | "not_present" }
-  | { version: 1; status: "error"; code: SaveErrorCode };
-
-export type LibraryCheckState =
-  LibraryCheckResponse | { status: "checking" | "unavailable" };
-
-export async function checkFitPreview(
-  previewId: string,
-  onProgress: (progress: SaveProgress) => void,
-): Promise<LibraryCheckResponse> {
-  const channel = new Channel<SaveProgress>();
-  channel.onmessage = (progress) => {
-    if (progress.version === 1) onProgress(progress);
-  };
-  const response = await invoke<LibraryCheckResponse>(
-    "check_preview_in_library",
-    {
-      request: { version: 1, preview_id: previewId },
-      onProgress: channel,
-    },
-  );
-  if (response.version !== 1)
-    throw new Error("Unsupported library check response version");
-  return response;
-}
-
 export type SaveStage =
   | "keychain_access"
   | "open_recovery"
@@ -185,98 +154,72 @@ export type SaveProgress =
       succeeded: boolean;
     };
 
-const stageMessages: Record<SaveStage, string> = {
-  keychain_access: "Accessing the library key in macOS Keychain",
-  open_recovery: "Opening the encrypted library and checking stored files",
-  fit_parsing: "Reading the FIT activity",
-  duplicate_check: "Checking for an existing activity",
-  encryption: "Encrypting the original FIT file",
-  file_write_sync: "Writing and syncing the encrypted file",
-  sample_inserts: "Saving activity samples",
-  database_commit: "Committing the activity to the library",
-};
+export function importProgressMessage(progress: BatchProgress | null): string {
+  if (!progress) return "Choose FIT files in the file window.";
+  if (progress.status === "started") {
+    return `Adding ${progress.total} FIT ${progress.total === 1 ? "file" : "files"}…`;
+  }
+  const index =
+    progress.status === "file_finished"
+      ? progress.outcome.index
+      : progress.index;
+  const message = `Adding file ${index} of ${progress.total}…`;
+  // The first save may wait on a Keychain prompt that can open behind the app.
+  if (
+    progress.status === "save_stage" &&
+    progress.progress.status === "started" &&
+    progress.progress.stage === "keychain_access"
+  ) {
+    return `${message} If macOS asks for Keychain access, allow it.`;
+  }
+  return message;
+}
 
-export function saveProgressMessage(
-  progress: SaveProgress | null,
-  elapsedSeconds: number,
-): string {
-  if (!progress) return "Starting the save…";
-  if (progress.status === "samples_written") {
-    const elapsed = Math.floor(
-      progress.elapsed_ms / 1000 + Math.max(0, elapsedSeconds),
+export type ImportResultMessages = { summary: string; problems: string[] };
+
+export function importResultMessages(
+  files: BatchFileOutcome[],
+  cancelled: boolean,
+): ImportResultMessages {
+  const count = (status: BatchFileOutcome["status"]) =>
+    files.filter((file) => file.status === status).length;
+  const saved = count("saved");
+  const present = count("already_present");
+  const failed = count("failed");
+  const notImported = count("not_imported");
+  const parts = [
+    saved === 1 ? "Added 1 activity." : `Added ${saved} activities.`,
+  ];
+  if (present > 0) {
+    parts.push(`${present} ${present === 1 ? "was" : "were"} already saved.`);
+  }
+  if (failed > 0) parts.push(`${failed} failed.`);
+  if (notImported > 0) {
+    parts.push(
+      `${notImported} ${notImported === 1 ? "was" : "were"} not added${cancelled ? " because you cancelled" : ""}.`,
     );
-    return `Saving activity samples — ${progress.completed.toLocaleString()} of ${progress.total.toLocaleString()} written (${elapsed} s). Not yet committed to your library.`;
   }
-  if (progress.status === "finished") {
-    return progress.succeeded
-      ? `${stageMessages[progress.stage]} completed. Waiting for the result.`
-      : `${stageMessages[progress.stage]} failed. Waiting for error details.`;
+  // A library failure stops the import and gives every remaining file the same
+  // code, so group files by reason instead of repeating it once per file.
+  const failedNamesByReason = new Map<string, string[]>();
+  for (const file of [...files].sort((a, b) => a.index - b.index)) {
+    if (
+      file.status !== "failed" &&
+      !(file.status === "not_imported" && file.code)
+    ) {
+      continue;
+    }
+    const reason = file.code
+      ? batchFileErrorMessage(file.code)
+      : "Effortline could not save this file. Try again.";
+    const names = failedNamesByReason.get(reason) ?? [];
+    if (file.status === "failed") names.push(file.name);
+    failedNamesByReason.set(reason, names);
   }
-  const elapsed = Math.max(0, Math.floor(elapsedSeconds));
-  const action =
-    progress.stage === "keychain_access"
-      ? " Check for a macOS Keychain permission window. The library has not been opened yet."
-      : elapsed >= 10
-        ? " This stage is taking longer than expected. Completion is not yet confirmed."
-        : "";
-  return `${stageMessages[progress.stage]} — ${elapsed} s.${action}`;
-}
-
-export function saveButtonState(
-  saving: boolean,
-  response: SaveResponse | null,
-) {
-  const complete =
-    response?.status === "saved" || response?.status === "already_present";
-  return {
-    disabled: saving || complete,
-    cursor: saving ? "progress" : "default",
-    label: saving
-      ? "Saving…"
-      : response?.status === "saved"
-        ? "Saved"
-        : response?.status === "already_present"
-          ? "Already saved"
-          : "Save to library",
-  };
-}
-
-export async function saveFitPreview(
-  previewId: string,
-  onProgress: (progress: SaveProgress) => void,
-): Promise<SaveResponse> {
-  const channel = new Channel<SaveProgress>();
-  channel.onmessage = (progress) => {
-    if (progress.version === 1) onProgress(progress);
-  };
-  const response = await invoke<SaveResponse>("save_preview_to_library", {
-    request: { version: 1, preview_id: previewId },
-    onProgress: channel,
-  });
-  if (response.version !== 1) {
-    throw new Error("Unsupported save response version");
-  }
-  return response;
-}
-
-export function saveErrorMessage(code: SaveErrorCode): string {
-  switch (code) {
-    case "preview_expired":
-      return "This preview is no longer available. Choose the FIT file again.";
-    case "library_secret_unavailable":
-      return "Effortline could not access the library key in macOS Keychain. Allow Keychain access and try again. An existing library needs its original key.";
-    case "library_busy":
-      return "The library is busy. Wait for the other operation to finish, then try again.";
-    case "library_cannot_unlock":
-      return "Effortline could not unlock the library with its stored key.";
-    case "library_unsupported_schema":
-      return "This library uses an unsupported format. Open it with the version of Effortline that created it.";
-    case "library_incomplete":
-    case "library_corrupt_original":
-      return "The library has a missing or damaged file. Effortline could not save this activity.";
-    default:
-      return "Effortline could not confirm the save. Check disk space and access, then try again. Retrying the same file will not create a duplicate.";
-  }
+  const problems = [...failedNamesByReason].map(([reason, names]) =>
+    names.length > 0 ? `${names.join(", ")}: ${reason}` : reason,
+  );
+  return { summary: parts.join(" "), problems };
 }
 
 export function batchFileErrorMessage(code: BatchFileErrorCode): string {
@@ -298,7 +241,7 @@ export function batchFileErrorMessage(code: BatchFileErrorCode): string {
     case "fit_not_activity":
       return "This FIT file does not contain an activity with samples.";
     case "library_secret_unavailable":
-      return "Effortline could not access the library key in macOS Keychain. If macOS asks, choose Always Allow, then select the files again with “Choose files to retry.”";
+      return "Effortline could not access the library key in macOS Keychain. If macOS asks, choose Always Allow, then add the files again.";
     case "library_cannot_unlock":
     case "library_encryption_unavailable":
       return "Effortline could not unlock the encrypted library.";
@@ -308,7 +251,7 @@ export function batchFileErrorMessage(code: BatchFileErrorCode): string {
       return "This library uses an unsupported format. Open it with the version of Effortline that created it.";
     case "library_incomplete":
     case "library_corrupt_original":
-      return "The library has a missing or damaged file. Effortline stopped this batch.";
+      return "The library has a missing or damaged file. Effortline stopped this import.";
     case "library_location_unavailable":
       return "Effortline could not locate the library. Check disk access and retry.";
     case "library_randomness_unavailable":

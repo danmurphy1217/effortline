@@ -54,7 +54,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 
 | Capability | Status | Evidence | Gap |
 | --- | --- | --- | --- |
-| Preview and save one FIT file | Shipped | `fit_preview.rs`, `library_save.rs`; synthetic tests; signed debug app checks in [testing](../engineering/testing.md) | Developer builds only |
+| Preview and save one FIT file | Removed from the UI (2026-11-12) | `fit_preview.rs`, `library_save.rs`; synthetic tests; signed debug app checks in [testing](../engineering/testing.md) | Developer builds only |
 | Batch import, up to 32 files | Shipped | `batch_import.rs` and its tests | None for M1 |
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
 | Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | Only running is analyzed until the M1-6 toolset. No cadence or power yet |

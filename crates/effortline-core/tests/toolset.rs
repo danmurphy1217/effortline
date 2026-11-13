@@ -166,6 +166,29 @@ fn find_filters_by_sport_dates_and_ranges_newest_first() {
         [Sport::Hiking, Sport::Running],
         "the 2 km swim is below the minimum"
     );
+    assert_eq!(
+        middle.latest_before_period, None,
+        "only an empty period has one"
+    );
+
+    let later_rides = find_activities(
+        &library,
+        &ActivityFilter {
+            sport: Some(Sport::Cycling),
+            from_unix_ms: Some(START_MS + 30 * DAY_MS),
+            ..ActivityFilter::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            later_rides.matching,
+            later_rides.latest_before_period.map(|row| row.source_id)
+        ),
+        (0, Some(ids[5].clone())),
+        "an empty period points to the newest ride before it"
+    );
 
     let swim = &find_activities(
         &library,
@@ -451,6 +474,16 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
     assert_eq!(
         (summary.saved_activities, summary.first_activity_unix_ms),
         (7, Some(START_MS))
+    );
+    assert_eq!(
+        summary.latest_activity, None,
+        "the recent week has activities"
+    );
+    let later = summarize_training(&library, START_MS + 30 * DAY_MS, 1, None).unwrap();
+    assert_eq!(
+        later.latest_activity.map(|row| row.source_id),
+        Some(ids[6].clone()),
+        "an empty week points to the newest saved activity"
     );
 
     let rides =

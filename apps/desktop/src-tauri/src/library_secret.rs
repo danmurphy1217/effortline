@@ -10,6 +10,10 @@ pub(super) struct KeychainSecret<'a> {
 
 impl LibrarySecretProvider for KeychainSecret<'_> {
     fn load_secret(&self) -> Result<LibrarySecret, SecretUnavailable> {
+        // The library key stays unread until the person unlocks the app.
+        if !crate::app_lock::is_unlocked() {
+            return Err(SecretUnavailable);
+        }
         #[cfg(target_os = "macos")]
         {
             use security_framework::os::macos::keychain::SecKeychain;

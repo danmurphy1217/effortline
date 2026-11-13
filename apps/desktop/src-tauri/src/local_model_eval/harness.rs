@@ -51,6 +51,8 @@ pub(super) struct HarnessTurn {
 pub(super) enum HarnessError {
     /// The model could not produce a reply, such as an inference failure.
     ModelFailed,
+    /// The text streamed to the app did not match the final reply, such as tool-call markup.
+    StreamMismatch,
 }
 
 pub(super) trait ChatHarness: Sync {
@@ -123,11 +125,26 @@ impl ChatHarness for RustNativeTools<'_> {
             &eval_today(),
             &mut |messages, tool_use| {
                 let mut on_stage = |stage| stages.push(stage);
-                match self
-                    .session
-                    .native_chat(messages, &tools_json, tool_use, &mut on_stage)
-                {
+                let mut drafts: Vec<String> = Vec::new();
+                match self.session.native_chat(
+                    messages,
+                    &tools_json,
+                    tool_use,
+                    &mut on_stage,
+                    &mut |draft| drafts.push(draft.to_owned()),
+                ) {
                     Ok(output) => {
+                        // Each streamed draft leads up to the final text; a reply streams in full.
+                        let content = output.content.as_deref().unwrap_or_default().trim();
+                        let streamed_in_full = output.tool_calls.is_empty() && !content.is_empty();
+                        if drafts
+                            .iter()
+                            .any(|draft| !content.starts_with(draft.trim()))
+                            || (streamed_in_full
+                                && drafts.last().map(|draft| draft.trim()) != Some(content))
+                        {
+                            error = Some(HarnessError::StreamMismatch);
+                        }
                         tool_calls.extend(output.tool_calls.iter().map(|call| {
                             format!("{} {}", call.function.name, call.function.arguments)
                         }));

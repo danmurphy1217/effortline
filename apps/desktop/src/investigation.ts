@@ -3,7 +3,7 @@ import { type SaveErrorCode } from "./librarySave.ts";
 
 export const MAX_CHAT_MESSAGE_CHARS = 800;
 
-export type RunningEvidence = {
+type RunningEvidence = {
   source_id: string;
   started_at_unix_ms: number;
   duration_seconds: number;
@@ -14,7 +14,7 @@ export type RunningEvidence = {
   median_heart_rate_bpm: number | null;
 };
 
-export type GeneratedExplanation = { text: string; citations: string[] };
+type GeneratedExplanation = { text: string; citations: string[] };
 
 export type InvestigationStage =
   | "opening_library"
@@ -29,7 +29,10 @@ export type InvestigationProgress = {
   elapsed_ms: number;
 };
 
-export type InvestigationRequest = { version: 1 };
+// A stage, or the reply so far while the model writes it.
+type TrainingChatProgress =
+  | ({ kind: "stage" } & InvestigationProgress)
+  | { kind: "reply"; version: 1; text: string };
 
 export type TrainingChatReply = {
   text: string;
@@ -57,27 +60,26 @@ export type TrainingChatResponse =
   | { version: 1; status: "error"; code: TrainingChatError };
 
 const stageMessages: Record<InvestigationStage, string> = {
-  opening_library: "Opening your encrypted activity library",
-  analyzing_activities: "Comparing your saved running activities",
-  verifying_model: "Verifying the installed model on this Mac",
-  loading_model: "Loading the local model into memory",
-  generating_explanation: "Generating a local explanation from the evidence",
+  opening_library: "Opening your library…",
+  analyzing_activities: "Looking at your activities…",
+  verifying_model: "Getting ready…",
+  loading_model: "Waking up the model…",
+  generating_explanation: "Writing a reply…",
 };
 
 export function investigationProgressMessage(
   progress: InvestigationProgress | null,
   elapsedSeconds: number,
 ): string {
-  if (!progress) return "Preparing a private response…";
-  const elapsed = Math.max(0, Math.floor(elapsedSeconds));
-  const keychainHint =
-    progress.stage === "opening_library" && elapsed >= 10
-      ? " Check for a macOS Keychain permission window."
-      : "";
-  return `${stageMessages[progress.stage]} — ${elapsed} s.${keychainHint}`;
+  if (!progress) return "Thinking…";
+  // A Keychain prompt can open behind the app and stall the library open.
+  if (progress.stage === "opening_library" && elapsedSeconds >= 10) {
+    return `${stageMessages.opening_library} If macOS asks for Keychain access, allow it.`;
+  }
+  return stageMessages[progress.stage];
 }
 
-export type HeartRateResult =
+type HeartRateResult =
   | {
       status: "available";
       previous_median_bpm: number;
@@ -92,7 +94,7 @@ export type HeartRateResult =
       minimum_coverage_percent: number;
     };
 
-export type RunningInvestigationResponse =
+type RunningInvestigationResponse =
   | {
       version: 1;
       status: "compared";
@@ -123,30 +125,16 @@ export type RunningInvestigationResponse =
     }
   | { version: 1; status: "error"; code: SaveErrorCode };
 
-export async function askRunningChange(
-  onProgress: (progress: InvestigationProgress) => void,
-): Promise<RunningInvestigationResponse> {
-  const request: InvestigationRequest = { version: 1 };
-  const channel = new Channel<InvestigationProgress>();
-  channel.onmessage = (progress) => {
-    if (progress.version === 1) onProgress(progress);
-  };
-  const response = await invoke<RunningInvestigationResponse>(
-    "investigate_recent_running",
-    { request, progress: channel },
-  );
-  if (response.version !== 1)
-    throw new Error("Unsupported investigation response version");
-  return response;
-}
-
 export async function sendTrainingChatMessage(
   message: string,
   onProgress: (progress: InvestigationProgress) => void,
+  onReply: (textSoFar: string) => void,
 ): Promise<TrainingChatResponse> {
-  const channel = new Channel<InvestigationProgress>();
-  channel.onmessage = (progress) => {
-    if (progress.version === 1) onProgress(progress);
+  const channel = new Channel<TrainingChatProgress>();
+  channel.onmessage = (update) => {
+    if (update.version !== 1) return;
+    if (update.kind === "reply") onReply(update.text);
+    else onProgress(update);
   };
   const response = await invoke<TrainingChatResponse>("training_chat", {
     request: { version: 1, message },
@@ -169,9 +157,9 @@ export function trainingChatErrorMessage(error: TrainingChatError): string {
     case "busy":
       return "Effortline is still working on the previous message.";
     case "model_not_installed":
-      return "Install the local model above to start a private training chat.";
+      return "Install the local model to chat.";
     case "model_unavailable":
-      return "The local model could not answer. Try again or reinstall it.";
+      return "The local model could not answer. Try again.";
     case "unsafe_model_response":
       return "Effortline could not verify that reply. Try asking in another way.";
   }
