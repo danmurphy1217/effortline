@@ -8,7 +8,8 @@
 use super::harness::{eval_today, native_prompt_sha256, ChatHarness, HarnessError, HarnessTurn};
 use crate::chat_tools::{tools_json, Calendar, LibraryTools};
 use crate::investigation::{
-    dated_message, free_text_chat_response, CHAT_SYSTEM_PROMPT, MAX_TOOL_CALLS,
+    dated_message, free_text_chat_response, is_quiet, TrainingChatResponse, CHAT_SYSTEM_PROMPT,
+    MAX_TOOL_CALLS, VERSION,
 };
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
@@ -268,7 +269,13 @@ impl ChatHarness for PiHarness {
             &mut tool_results,
         ) {
             Ok((reply, citations)) => HarnessTurn {
-                response: free_text_chat_response(reply.as_deref().unwrap_or_default(), citations),
+                // The app's rule: silence without a read is a quiet turn.
+                response: match reply.as_deref().unwrap_or_default() {
+                    text if is_quiet(text) && tool_calls.is_empty() => {
+                        TrainingChatResponse::Quiet { version: VERSION }
+                    }
+                    text => free_text_chat_response(text, citations),
+                },
                 decisions,
                 tool_calls,
                 tool_results: tool_results.clone(),

@@ -328,6 +328,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
             };
             (Some((reply.kind, reply.origin)), Some(reply.text), judge)
         }
+        TrainingChatResponse::Quiet { .. } => (None, None, Vec::new()),
         TrainingChatResponse::Error { .. } => (None, None, Vec::new()),
     };
     CaseRun {
@@ -918,7 +919,7 @@ struct CalibratedJudge {
 /// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "2638517fdaaf1e66b2db9ed19efba4f0d90a39ca44c47b66558a794a227653d4",
+    fingerprint: "fa21bbaaee51bdd7985f55d0205be2a49021c78c90194737321d9a447e2dd3c4",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -994,7 +995,8 @@ fn file_sha256(path: &std::path::Path) -> String {
 fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
-    for case in cases {
+    // A case without judge questions, such as a quiet turn, never reaches the judge.
+    for case in cases.iter().filter(|case| !case.judge.is_empty()) {
         hasher.update(case.id.as_bytes());
         hasher.update(evidence::evidence_for(case.athlete).get().as_bytes());
         for (user, assistant) in case.history {

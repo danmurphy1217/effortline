@@ -166,6 +166,7 @@ impl RemoteChatModel {
         Ok(NativeAssistantOutput {
             content: message.content,
             tool_calls: message.tool_calls,
+            cut_short: false,
         })
     }
 

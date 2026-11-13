@@ -25,7 +25,10 @@ const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct
 const MODEL_VERSION: u8 = 1;
 /// Greedy sampling, so a reply is repeatable for the same input.
 pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
-pub(crate) const MAX_OUTPUT_TOKENS: usize = 512;
+pub(crate) const MAX_OUTPUT_TOKENS: usize = 1200;
+/// The chat model's context: the prompt, tool results, and a reply of up to `MAX_OUTPUT_TOKENS`.
+/// A week's plan with tips needs more than 512 reply tokens (founder, 2026-11-13).
+pub(crate) const CHAT_CONTEXT_TOKENS: usize = 6144;
 
 struct PartialFileCleanup {
     path: PathBuf,
@@ -811,6 +814,9 @@ pub(crate) struct NativeAssistantOutput {
     pub(crate) content: Option<String>,
     #[serde(default)]
     pub(crate) tool_calls: Vec<NativeToolCall>,
+    /// True when the reply reached `MAX_OUTPUT_TOKENS` before the model ended it.
+    #[serde(skip)]
+    pub(crate) cut_short: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -965,8 +971,8 @@ mod llama_runtime {
                 .new_context(
                     &self.backend,
                     LlamaContextParams::default()
-                        .with_n_ctx(NonZeroU32::new(4096))
-                        .with_n_batch(4096),
+                        .with_n_ctx(NonZeroU32::new(super::CHAT_CONTEXT_TOKENS as u32))
+                        .with_n_batch(super::CHAT_CONTEXT_TOKENS as u32),
                 )
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
             let messages_json =
@@ -1001,10 +1007,10 @@ mod llama_runtime {
             if tokens.is_empty() {
                 return Err(LocalModelError::InferenceFailed.into());
             }
-            if tokens.len() > 3500 {
+            if tokens.len() > super::CHAT_CONTEXT_TOKENS - super::MAX_OUTPUT_TOKENS {
                 return Err(NativeChatError::ContextFull);
             }
-            let mut batch = LlamaBatch::new(4096, 1);
+            let mut batch = LlamaBatch::new(super::CHAT_CONTEXT_TOKENS, 1);
             for (index, token) in tokens.iter().copied().enumerate() {
                 batch
                     .add(token, index as i32, &[0], index + 1 == tokens.len())
@@ -1043,12 +1049,14 @@ mod llama_runtime {
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut output = Vec::new();
             let mut reply_so_far = String::new();
+            let mut ended = false;
             for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
                 let token = sampler
                     .sample(&mut context, batch.n_tokens() - 1, false)
                     .map_err(|_| LocalModelError::InferenceFailed)?;
                 sampler.accept(token, true);
                 if vocab.is_eog(token) {
+                    ended = true;
                     break;
                 }
                 output.extend(
@@ -1091,7 +1099,10 @@ mod llama_runtime {
             let parsed = reader
                 .parse(&text, false)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
-            serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed.into())
+            let mut reply: NativeAssistantOutput =
+                serde_json::from_str(&parsed).map_err(|_| LocalModelError::InferenceFailed)?;
+            reply.cut_short = !ended;
+            Ok(reply)
         }
 
         #[cfg(test)]

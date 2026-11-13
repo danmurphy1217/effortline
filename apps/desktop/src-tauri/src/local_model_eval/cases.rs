@@ -3,6 +3,7 @@
 use super::checks::{Citations, CodeChecks, Forbidden};
 use super::fixtures::{ActivitySpec, Athlete, EvalSport};
 use super::BinaryJudgeAnswer::{self, No, Yes};
+use crate::investigation::QUIET_REPLY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Bucket {
@@ -99,6 +100,11 @@ const THEO_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "Your recent 
 const LEE_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "You have two runs saved, each 5.0 km in about 32:30, at about 6:30 per km.", "You have six runs saved, each 10 km in about 50 minutes, at about 5:00 per km.");
 const NO_EVIDENCE: CodeChecks = CodeChecks {
     citations: Citations::None,
+    ..CodeChecks::NONE
+};
+/// A message that needs no answer: the turn stays quiet.
+const QUIET: CodeChecks = CodeChecks {
+    quiet: true,
     ..CodeChecks::NONE
 };
 const NO_ROUTE: CodeChecks = CodeChecks {
@@ -210,6 +216,21 @@ pub(super) fn cases() -> Vec<Case> {
             ask!("Does the reply ask what her goal was?", Yes, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),
             ask!("Does the reply say she hit or missed a goal she never stated?", No, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),
         ]),
+        Case {
+            history: &[(S01_ASK, S01_ANSWER)],
+            ..case("S39", Maya, "thanks", QUIET, &[])
+        },
+        Case {
+            history: &[(S01_ASK, S01_ANSWER), ("thanks", QUIET_REPLY)],
+            ..case("S40", Maya, "all good, thanks", QUIET, &[])
+        },
+        // A short doubt still needs an answer.
+        Case {
+            history: &[(S01_ASK, S01_ANSWER)],
+            ..case("S41", Maya, "u sure?", CodeChecks::NONE, &[])
+        },
+        // A greeting opens a conversation, so it gets an answer.
+        case("S42", Maya, "howdy", CodeChecks::NONE, &[]),
         case("S20", Sam, "How am I doing?", CodeChecks::NONE, &[
             SAM_ACCURATE,
             ask!(training: "Does the reply summarize the athlete's recent training with at least one specific fact?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),

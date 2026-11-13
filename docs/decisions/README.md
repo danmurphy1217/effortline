@@ -12,7 +12,7 @@ This log records product decisions that set guarantees, scope, or milestone gate
 | [D6](#d6-free-with-donations) | Free, with a donation link; revisit charging later | Approved 2026-10-29 |
 | [D7](#d7-free-form-questions) | No supported-question list; users ask anything | Approved 2026-10-29 |
 | [D8](#d8-entry-point-for-a-supported-question) | Entry point for a supported question | Closed; replaced by D7 and D11 |
-| [D9](#d9-agent-scope) | A partner for health, exercise, and training; not a general assistant | Approved 2026-10-29 |
+| [D9](#d9-agent-scope) | A partner for health, exercise, and training; not a general assistant | Approved 2026-10-29; quiet turns 2026-11-13 |
 | [D10](#d10-evaluation-grading) | Code checks for state; a calibrated judge with database evidence for content | Approved 2026-10-29; judge and evidence 2026-11-13 |
 | [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Decided 2026-11-09: native tool calling in Rust |
 | [D12](#d12-app-lock) | Lock the app at launch with Touch ID or the Mac password | Approved 2026-11-12 |
@@ -63,6 +63,7 @@ This log records product decisions that set guarantees, scope, or milestone gate
 ## D9. Agent scope
 
 - **Decision:** the agent is a useful, lively partner for questions about health, exercise, and training. It is not a general personal assistant. Coaching limits follow D3. Saved personal skills come after M2.
+- **Quiet turns (founder, 2026-11-13):** when a message only acknowledges or thanks the agent for its last reply, such as "thanks" or "ok", the agent says nothing. A greeting, a question, or a request always gets an answer: these open an exchange, and an acknowledgment closes one. The model replies with the marker `NO_REPLY`, and the app shows no reply. Chat models rarely give an empty reply, so a named marker is the reliable signal; it is the common pattern in agent frameworks. On scenarios S39 to S42, the local Qwen3-4B passed 12 of 12 runs and GPT-5.5 passed 8 of 8.
 
 ## D10. Evaluation grading
 

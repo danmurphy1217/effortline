@@ -412,6 +412,8 @@ function Chat() {
         setChatProgress,
         setReplyDraft,
       );
+      // Nothing needed saying: the message stays, with no reply under it.
+      if (result.status === "quiet") return;
       const reply: ChatItem =
         result.status === "turn"
           ? {

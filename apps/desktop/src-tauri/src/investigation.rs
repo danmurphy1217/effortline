@@ -20,7 +20,7 @@ use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::Manager;
 
-const VERSION: u8 = 1;
+pub(super) const VERSION: u8 = 1;
 
 const MAX_CHAT_MESSAGE_CHARS: usize = 800;
 const MAX_CHAT_HISTORY_MESSAGES: usize = 12;
@@ -128,6 +128,8 @@ pub(super) enum TrainingChatResponse {
         version: u8,
         code: TrainingChatError,
     },
+    /// The model chose to say nothing, as for "thanks" (founder, 2026-11-13).
+    Quiet { version: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -506,10 +508,26 @@ pub(super) const CHAT_SYSTEM_PROMPT: &str = include_str!("../prompts/chat-native
 /// A guard against loops, not a budget: the context limit and the repeat check bound real work.
 pub(super) const MAX_TOOL_CALLS: usize = 8;
 
-/// The newest message as the model sees it: with today's date, so that "last week" has a
-/// meaning, placed after the history where a small model reads it reliably.
+/// What the model replies when a message needs no answer, such as "thanks". The app shows nothing
+/// for it (founder, 2026-11-13). Chat models rarely reply with nothing at all, so the prompt names
+/// this marker instead.
+pub(super) const QUIET_REPLY: &str = "NO_REPLY";
+
+/// True when the model chose to say nothing: the marker alone, or no text.
+pub(super) fn is_quiet(content: &str) -> bool {
+    let text = content.trim();
+    text.is_empty() || text == QUIET_REPLY
+}
+
+/// The newest message as the model sees it: an app note with today's date and weekday, which Rust
+/// works out so the model does not, placed after the history where a small model reads it
+/// reliably. The note is marked as the app's, so the model does not answer it (founder,
+/// 2026-11-13).
 pub(super) fn dated_message(today: &str, message: &str) -> String {
-    format!("Today is {today}.\n\n{message}")
+    match crate::chat_tools::weekday(today) {
+        Some(weekday) => format!("[App note: today is {weekday}, {today}.]\n\n{message}"),
+        None => format!("[App note: today is {today}.]\n\n{message}"),
+    }
 }
 
 /// Runs the chat's tools for one turn. The app and the evaluation each supply the library.
@@ -577,8 +595,25 @@ pub(super) fn run_training_chat_turn(
         if tool_use == ToolUse::ReplyOnly && !output.tool_calls.is_empty() {
             return error(TrainingChatError::ModelUnavailable);
         }
-        let content = output.content.unwrap_or_default();
+        let cut_short = output.cut_short;
+        let mut content = output.content.unwrap_or_default();
         if output.tool_calls.is_empty() {
+            // Nothing to say, and nothing read: the turn stays quiet. Silence after a read is a
+            // failure, not a choice.
+            if is_quiet(&content) {
+                if tool_calls > 0 {
+                    return error(TrainingChatError::UnsafeModelResponse);
+                }
+                session.commit_turn(message, QUIET_REPLY.to_owned());
+                return TrainingChatResponse::Quiet { version: VERSION };
+            }
+            // A reply that ran out of room says so, rather than ending mid-sentence.
+            if cut_short && !content.trim().is_empty() {
+                content = format!(
+                    "{}\n\n(This reply was cut short. Ask me to continue.)",
+                    content.trim_end()
+                );
+            }
             let mut citations = if measured_citations.is_empty() {
                 listed_citations
             } else {
@@ -801,6 +836,12 @@ pub(super) async fn training_chat(
                 return Err(ChatModelFailure::Failed);
             };
             let mut on_reply = |text: &str| {
+                // A draft that may still become the quiet marker is not shown.
+                let text = if QUIET_REPLY.starts_with(text.trim()) {
+                    ""
+                } else {
+                    text
+                };
                 let _ = progress.send(TrainingChatProgress::Reply {
                     version: VERSION,
                     text: text.to_owned(),
@@ -1288,6 +1329,7 @@ mod tests {
         NativeAssistantOutput {
             content: Some(text.into()),
             tool_calls: Vec::new(),
+            cut_short: false,
         }
     }
 
@@ -1302,6 +1344,7 @@ mod tests {
                     arguments: "{}".into(),
                 },
             }],
+            cut_short: false,
         }
     }
 
@@ -1400,7 +1443,10 @@ mod tests {
         let Some(NativeChatMessage::User { content: message }) = seen[0].last() else {
             panic!("the newest message is the user's");
         };
-        assert_eq!(message, "Today is 2026-03-01.\n\nHow was my last run?");
+        assert_eq!(
+            message,
+            "[App note: today is Sunday, 2026-03-01.]\n\nHow was my last run?"
+        );
         let Some(NativeChatMessage::Tool {
             content: detail, ..
         }) = seen[1].last()
@@ -1529,6 +1575,26 @@ mod tests {
         assert!(reply.citations.is_empty());
         assert!(evidence.is_none());
         assert_eq!(seen.len(), 1);
+
+        let (response, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Plan my week.",
+            vec![Ok(NativeAssistantOutput {
+                cut_short: true,
+                ..text_reply("Monday: 8 km easy. Tuesday: **Mental")
+            })],
+        );
+        let TrainingChatResponse::Turn { reply, .. } = response else {
+            panic!("a cut-off reply is still shown");
+        };
+        assert!(
+            reply
+                .text
+                .ends_with("(This reply was cut short. Ask me to continue.)"),
+            "a reply that ran out of room says so: {}",
+            reply.text
+        );
     }
 
     #[test]
@@ -1624,13 +1690,15 @@ mod tests {
     }
 
     #[test]
-    fn model_failures_and_empty_replies_are_errors_kept_out_of_history() {
+    fn model_failures_are_errors_kept_out_of_history_and_silence_is_quiet() {
         let directory = tempfile::tempdir().unwrap();
         let (library, _) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
         let code = |response: TrainingChatResponse| match response {
             TrainingChatResponse::Error { code, .. } => code,
-            TrainingChatResponse::Turn { .. } => panic!("expected an error"),
+            TrainingChatResponse::Turn { .. } | TrainingChatResponse::Quiet { .. } => {
+                panic!("expected an error")
+            }
         };
 
         let (busy, _, _) = scripted_turn(
@@ -1658,8 +1726,47 @@ mod tests {
             TrainingChatError::ModelUnavailable,
             "with nothing to clear, a full context is an error"
         );
-        let (empty, _, _) = scripted_turn(&mut session, &library, "Hi", vec![Ok(text_reply("  "))]);
-        assert_eq!(code(empty), TrainingChatError::UnsafeModelResponse);
-        assert!(session.messages.is_empty());
+        assert!(session.messages.is_empty(), "errors stay out of history");
+        let (after_read, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "How was my week?",
+            vec![
+                Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
+                Ok(text_reply("  ")),
+            ],
+        );
+        assert_eq!(
+            code(after_read),
+            TrainingChatError::UnsafeModelResponse,
+            "an empty reply after a read is a failure"
+        );
+        let (thanks, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "thanks",
+            vec![Ok(text_reply(" NO_REPLY\n"))],
+        );
+        assert_eq!(thanks, TrainingChatResponse::Quiet { version: VERSION });
+        assert_eq!(
+            session.messages.len(),
+            2,
+            "a quiet turn stays in history, so the next message has its context"
+        );
+        assert_eq!(session.messages[1].text, QUIET_REPLY);
+        let (read_then_quiet, _, _) = scripted_turn(
+            &mut session,
+            &library,
+            "How was my week?",
+            vec![
+                Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
+                Ok(text_reply(QUIET_REPLY)),
+            ],
+        );
+        assert_eq!(
+            code(read_then_quiet),
+            TrainingChatError::UnsafeModelResponse,
+            "the marker after a read is a failure, not silence"
+        );
     }
 }

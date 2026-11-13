@@ -61,7 +61,9 @@ export type TrainingChatResponse =
       reply: TrainingChatReply;
       evidence: RunningInvestigationResponse | null;
     }
-  | { version: 1; status: "error"; code: TrainingChatError };
+  | { version: 1; status: "error"; code: TrainingChatError }
+  // The model chose to say nothing, as for "thanks".
+  | { version: 1; status: "quiet" };
 
 const stageMessages: Record<InvestigationStage, string> = {
   opening_library: "Opening your library…",
