@@ -29,16 +29,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121614;
-    --surface: #1a1f1c;
-    --text: #e7ece9;
-    --muted: #9aa69f;
-    --border: #2a322d;
+    /* Dark theme: cool blue-grays with a blue accent (founder, 2026-11-14). */
+    --bg: #0f141b;
+    --surface: #161d27;
+    --text: #e6ebf2;
+    --muted: #97a2b2;
+    --border: #263142;
     --line: rgba(255, 255, 255, 0.14);
-    --accent: #2f6e52;
-    --accent-text: #f1f8f4;
-    --accent-soft: #1d3a2d;
-    --bubble: #222925;
+    --accent: #3168cc;
+    --accent-text: #f4f7ff;
+    --accent-soft: #1b2d4d;
+    --bubble: #1f2835;
     --hover: rgba(255, 255, 255, 0.07);
     --code: rgba(255, 255, 255, 0.08);
     --error: #f0a493;
@@ -178,13 +179,35 @@ button:focus-visible {
   color: var(--accent);
 }
 
-.model-key-form {
+.key-dialog {
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.key-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.key-dialog form {
   display: flex;
   flex-direction: column;
+  gap: 0.75rem;
+}
+
+.key-dialog h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.key-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: 0.5rem;
-  margin-top: 0.35rem;
-  padding: 0.6rem 0.7rem 0.4rem;
-  border-top: 1px solid var(--border);
 }
 
 .model-notice {

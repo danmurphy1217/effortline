@@ -254,9 +254,107 @@ function ModelOption({
 }
 
 /**
+ * The popup that asks for a provider's key the first time one of its models is chosen. It says
+ * what is sent, and to whom, before the key is saved (D13).
+ */
+function KeyDialog({
+  provider,
+  model,
+  onCancel,
+  onSaved,
+}: {
+  provider: ProviderStatus;
+  model: RemoteModelOption;
+  onCancel: () => void;
+  onSaved: (status: RemoteModelStatus) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    setMessage(null);
+    try {
+      onSaved(await saveRemoteApiKey(model.id, apiKey));
+    } catch (error) {
+      setMessage(remoteSettingsMessage(error));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog"
+      aria-labelledby="key-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) onCancel();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 id="key-dialog-title">Use {model.name}</h2>
+        <p className="model-notice">
+          With your own {provider.name} API key, answers are usually better.
+          When it is on, each message sends your question and the training data
+          Effortline reads to answer it (dates, sports, distances, times, paces,
+          heart rate, and elevation) to {provider.name}, which charges your
+          account. Your FIT files and saved library stay on this Mac, and your
+          key stays in your Mac&apos;s Keychain.
+        </p>
+        <input
+          type="password"
+          className="model-key"
+          placeholder={`Paste your ${provider.name} API key`}
+          autoComplete="off"
+          spellCheck={false}
+          value={apiKey}
+          onChange={(event) => setApiKey(event.target.value)}
+          aria-label={`${provider.name} API key`}
+        />
+        {message && (
+          <p role="alert" className="install-error">
+            {message}
+          </p>
+        )}
+        <div className="key-dialog-actions">
+          <button
+            type="button"
+            className="quiet"
+            disabled={saving}
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={saving || apiKey.trim().length === 0}
+          >
+            {saving ? "Checking…" : "Save key"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/**
  * The model picker under the message box, as chat apps show it: the free model on this Mac, or
- * a provider's model with the athlete's own key (D13). Rust owns the list. The first time a
- * provider's model is chosen, the menu says what is sent before the key is saved.
+ * a provider's model with the athlete's own key (D13). Rust owns the list. A model whose
+ * provider has no saved key opens `KeyDialog`.
  */
 function ModelMenu({
   remote,
@@ -269,8 +367,7 @@ function ModelMenu({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [apiKey, setApiKey] = useState("");
-  // The model waiting for its provider's key.
+  // The model waiting for its provider's key, shown in the key popup.
   const [askingFor, setAskingFor] = useState<{
     model: RemoteModelOption;
     provider: ProviderStatus;
@@ -281,8 +378,6 @@ function ModelMenu({
   const selected = remote?.selected ?? null;
 
   const close = useCallback(() => {
-    setApiKey("");
-    setAskingFor(null);
     setMessage(null);
     onOpenChange(false);
   }, [onOpenChange]);
@@ -315,8 +410,7 @@ function ModelMenu({
     setMessage(null);
     try {
       onChange(await action());
-      if (keepOpen) setAskingFor(null);
-      else close();
+      if (!keepOpen) close();
     } catch (error) {
       setMessage(remoteSettingsMessage(error));
     } finally {
@@ -328,8 +422,7 @@ function ModelMenu({
     if (model.id === selected) close();
     else if (provider.key_saved) void run(() => switchToRemoteModel(model.id));
     else {
-      setApiKey("");
-      setMessage(null);
+      close();
       setAskingFor({ model, provider });
     }
   }
@@ -393,45 +486,6 @@ function ModelMenu({
                     onSelect={() => choose(provider, model)}
                   />
                 ))}
-                {askingFor?.provider.provider === provider.provider && (
-                  <form
-                    className="model-key-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const id = askingFor.model.id;
-                      void run(() => saveRemoteApiKey(id, apiKey));
-                    }}
-                  >
-                    <p className="model-notice">
-                      With your own {provider.name} API key, answers are usually
-                      better. When it is on, each message sends your question
-                      and the training data Effortline reads to answer it
-                      (dates, sports, distances, times, paces, heart rate, and
-                      elevation) to {provider.name}, which charges your account.
-                      Your FIT files and saved library stay on this Mac, and
-                      your key stays in your Mac&apos;s Keychain.
-                    </p>
-                    <input
-                      type="password"
-                      className="model-key"
-                      placeholder={`Paste your ${provider.name} API key`}
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={apiKey}
-                      onChange={(event) => setApiKey(event.target.value)}
-                      aria-label={`${provider.name} API key`}
-                    />
-                    <button
-                      type="submit"
-                      className="primary"
-                      disabled={saving || apiKey.trim().length === 0}
-                    >
-                      {saving
-                        ? "Checking…"
-                        : `Save key and use ${askingFor.model.name}`}
-                    </button>
-                  </form>
-                )}
               </div>
             ))}
           </div>
@@ -441,6 +495,17 @@ function ModelMenu({
             </p>
           )}
         </div>
+      )}
+      {askingFor && (
+        <KeyDialog
+          provider={askingFor.provider}
+          model={askingFor.model}
+          onCancel={() => setAskingFor(null)}
+          onSaved={(status) => {
+            setAskingFor(null);
+            onChange(status);
+          }}
+        />
       )}
     </div>
   );
