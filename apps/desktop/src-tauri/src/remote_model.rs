@@ -52,10 +52,10 @@ pub(crate) enum RemoteModelId {
     Gpt61Terra,
     #[serde(rename = "gpt-6-luna")]
     Gpt6Luna,
-    #[serde(rename = "claude-sonnet-5-5")]
-    ClaudeSonnet55,
     #[serde(rename = "claude-opus-5-5")]
     ClaudeOpus55,
+    #[serde(rename = "claude-sonnet-5-5")]
+    ClaudeSonnet55,
     #[serde(rename = "claude-haiku-5-5")]
     ClaudeHaiku55,
 }
@@ -65,8 +65,8 @@ impl RemoteModelId {
         Self::Gpt61Sol,
         Self::Gpt61Terra,
         Self::Gpt6Luna,
-        Self::ClaudeSonnet55,
         Self::ClaudeOpus55,
+        Self::ClaudeSonnet55,
         Self::ClaudeHaiku55,
     ];
 
@@ -100,13 +100,16 @@ impl RemoteModelId {
         }
     }
 
-    /// How the model compares with the provider's others, for the menu.
+    /// The lab's own short label for the model, or the shortest faithful cut of its description
+    /// (founder, 2026-11-14).
     pub(crate) fn detail(self) -> &'static str {
         match self {
-            Self::Gpt61Sol | Self::ClaudeSonnet55 => "Best value",
-            Self::Gpt61Terra => "Cheaper",
-            Self::Gpt6Luna | Self::ClaudeHaiku55 => "Cheapest",
-            Self::ClaudeOpus55 => "Strongest",
+            Self::Gpt61Sol => "Complex work",
+            Self::Gpt61Terra => "Fast",
+            Self::Gpt6Luna => "Most efficient",
+            Self::ClaudeOpus55 => "Most workloads",
+            Self::ClaudeSonnet55 => "Speed and intelligence",
+            Self::ClaudeHaiku55 => "Fastest",
         }
     }
 }

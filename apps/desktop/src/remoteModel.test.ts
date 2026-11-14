@@ -36,7 +36,7 @@ void test("the selected model shows by the name Rust gives it", () => {
           {
             id: "claude-sonnet-5-5",
             name: "Claude Sonnet 5.5",
-            detail: "Best value",
+            detail: "Speed and intelligence",
           },
         ],
       },

@@ -415,8 +415,8 @@ mod tests {
         assert_eq!(status["selected"], "claude-sonnet-5-5");
         assert_eq!(status["providers"][1]["provider"], "anthropic");
         assert_eq!(
-            status["providers"][1]["models"][0]["name"],
-            "Claude Sonnet 5.5"
+            status["providers"][1]["models"][0]["name"], "Claude Opus 5.5",
+            "a provider's default comes first"
         );
         assert_eq!(
             status["providers"][1]["key_saved"], false,
