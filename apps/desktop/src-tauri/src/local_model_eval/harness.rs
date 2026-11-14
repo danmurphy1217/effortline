@@ -151,13 +151,13 @@ impl ChatHarness for RustNativeTools<'_> {
 }
 
 /// The app's chat turn with a remote model: the same prompt, tool, and loop as the app.
-pub(super) struct OpenAiTools {
+pub(super) struct RemoteTools {
     pub(super) model: RemoteChatModel,
 }
 
-impl ChatHarness for OpenAiTools {
+impl ChatHarness for RemoteTools {
     fn name(&self) -> &'static str {
-        "openai"
+        "remote"
     }
 
     fn prompt_sha256(&self) -> String {
@@ -181,7 +181,7 @@ impl ChatHarness for OpenAiTools {
                     error: None,
                 },
                 Err(failure) => {
-                    eprintln!("openai harness: model turn failed: {failure}");
+                    eprintln!("remote harness: model turn failed: {failure}");
                     ModelTurn {
                         result: Err(ChatModelFailure::Failed),
                         error: Some(HarnessError::ModelFailed),

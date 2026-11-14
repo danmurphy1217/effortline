@@ -1,22 +1,35 @@
 import { invoke } from "@tauri-apps/api/core";
 
-// The optional remote model (D13). The key goes to Rust once, when the athlete saves it; it is
-// kept in the Keychain and never returned.
+// The optional remote models (D13). Rust owns the list of models. A key goes to Rust once, when
+// the athlete saves it; it is kept in the Keychain and never returned.
 
 export type RemoteSettingsError =
   | "invalid_request"
   | "locked"
   | "key_rejected"
   | "unreachable"
+  | "no_key"
   | "keychain_unavailable"
   | "settings_unavailable";
+
+export type Provider = "openai" | "anthropic";
+
+export type RemoteModelOption = { id: string; name: string; detail: string };
+
+export type ProviderStatus = {
+  provider: Provider;
+  name: string;
+  /** A key is saved, so this provider's models can be chosen without pasting it. */
+  key_saved: boolean;
+  models: RemoteModelOption[];
+};
 
 export type RemoteModelStatus = {
   version: 1;
   status: "ok";
-  enabled: boolean;
-  provider: "openai";
-  model: string;
+  /** The remote model the chat uses, or null for the model on this Mac. */
+  selected: string | null;
+  providers: ProviderStatus[];
 };
 
 type RemoteModelResponse =
@@ -42,45 +55,68 @@ function settled(response: RemoteModelResponse): RemoteModelStatus {
   return response;
 }
 
-export async function getRemoteModelStatus(): Promise<RemoteModelStatus> {
+async function command<Request extends object>(
+  name: string,
+  request: Request,
+): Promise<RemoteModelStatus> {
   return settled(
-    await invoke<RemoteModelResponse>("remote_model_status", {
-      request: { version: 1 },
+    await invoke<RemoteModelResponse>(name, {
+      request: { version: 1, ...request },
     }),
   );
 }
 
-export async function saveRemoteApiKey(
+export function getRemoteModelStatus(): Promise<RemoteModelStatus> {
+  return command("remote_model_status", {});
+}
+
+/** Checks the key with the model's provider, saves it, and uses the model. */
+export function saveRemoteApiKey(
+  model: string,
   apiKey: string,
 ): Promise<RemoteModelStatus> {
-  return settled(
-    await invoke<RemoteModelResponse>("save_remote_api_key", {
-      request: { version: 1, api_key: apiKey },
-    }),
-  );
+  return command("save_remote_api_key", { model, api_key: apiKey });
 }
 
-export async function switchToLocalModel(
-  removeKey: boolean,
+/** Uses a model whose provider already has a saved key. */
+export function switchToRemoteModel(model: string): Promise<RemoteModelStatus> {
+  return command("use_remote_model", { model });
+}
+
+export function switchToLocalModel(): Promise<RemoteModelStatus> {
+  return command("use_local_model", {});
+}
+
+export function removeRemoteApiKey(
+  provider: Provider,
 ): Promise<RemoteModelStatus> {
-  return settled(
-    await invoke<RemoteModelResponse>("use_local_model", {
-      request: { version: 1, remove_key: removeKey },
-    }),
-  );
+  return command("remove_remote_api_key", { provider });
+}
+
+/** The selected remote model's name, or null for the model on this Mac. */
+export function selectedModelName(
+  status: RemoteModelStatus | null,
+): string | null {
+  if (!status?.selected) return null;
+  for (const provider of status.providers)
+    for (const model of provider.models)
+      if (model.id === status.selected) return model.name;
+  return status.selected;
 }
 
 export function remoteSettingsMessage(error: unknown): string {
   const code = error instanceof RemoteSettingsFailure ? error.code : null;
   switch (code) {
     case "invalid_request":
-      return "Paste a valid OpenAI API key.";
+      return "Paste a valid API key.";
     case "locked":
       return "Unlock Effortline first.";
     case "key_rejected":
-      return "OpenAI did not accept this key. Check it and try again.";
+      return "The provider did not accept this key. Check it and try again.";
     case "unreachable":
-      return "Effortline could not reach OpenAI. Check your connection and try again.";
+      return "Effortline could not reach the provider. Check your connection and try again.";
+    case "no_key":
+      return "Paste your API key to use this model.";
     case "keychain_unavailable":
       return "Effortline could not use your Keychain for the key.";
     default:

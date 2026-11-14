@@ -16,7 +16,7 @@ This log records product decisions that set guarantees, scope, or milestone gate
 | [D10](#d10-evaluation-grading) | Code checks for state; a calibrated judge with database evidence for content | Approved 2026-10-29; judge and evidence 2026-11-13 |
 | [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Decided 2026-11-09: native tool calling in Rust |
 | [D12](#d12-app-lock) | Lock the app at launch with Touch ID or the Mac password | Approved 2026-11-12 |
-| [D13](#d13-optional-remote-model-with-the-athletes-own-key) | Optional remote model with the athlete's own API key; the local model stays the free default | Approved 2026-11-13 |
+| [D13](#d13-optional-remote-model-with-the-athletes-own-key) | Optional remote model with the athlete's own API key; the local model stays the free default | Approved 2026-11-13; OpenAI and Anthropic 2026-11-14 |
 
 ## D1. Local-first floor
 
@@ -149,7 +149,8 @@ This log records product decisions that set guarantees, scope, or milestone gate
 
 - **Decision (founder, 2026-11-13):** the local model stays the free default. An opt-in setting uses a remote model with the athlete's own API key. It is one system: the same prompt, tool, Rust, and evaluation; only the model differs. On the evaluation, GPT-5.5 passed 30 of 34 M1 scenarios and the local Qwen3-4B-Instruct-2507 21 of 34 (D11), and the founder did not want a separate design for local and remote models.
 - **What is sent:** only when the athlete turns it on, each chat turn sends the conversation and the tool results it reads (dates, sports, distances, times, paces, heart rate, and elevation) to the provider they chose. Original FIT files and the library never leave the Mac. Nothing is sent before the setting is on.
-- **Key:** stored in the macOS Keychain and read only after the app is unlocked (D12). It is never logged, shown again, or written to diagnostics.
-- **Provider:** OpenAI first. Each other provider needs its own decision.
+- **Key:** one per provider, stored in the macOS Keychain and read only after the app is unlocked (D12). It is never logged, shown again, or written to diagnostics.
+- **Providers and models (founder, 2026-11-14):** OpenAI and Anthropic, three models each, chosen from a model menu under the message box as chat apps show it. OpenAI: GPT-6.1 Sol (the default), GPT-6.1 Terra, and GPT-6 Luna. Anthropic: Claude Sonnet 5.5 (the default), Claude Opus 5.5, and Claude Haiku 5.5. Rust owns the list. Each other provider or model needs its own decision.
+- **APIs:** OpenAI's GPT-6 models accept tools with reasoning only through the Responses API, so the app uses it with `store: false`: OpenAI keeps no copy of the conversation, and a call's encrypted reasoning comes back with the tool results that follow it. Anthropic uses the Messages API, and a call's thinking blocks go back unchanged with its tool results.
 - **Notice:** the setting says plainly what is sent and to whom before the athlete can turn it on.
-- **Evaluation:** the local model and the default remote model are both scored on the same evaluation.
+- **Evaluation:** the local model and every offered remote model are scored on the same evaluation, with synthetic data only.

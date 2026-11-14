@@ -35,8 +35,13 @@ import {
 import {
   getRemoteModelStatus,
   remoteSettingsMessage,
+  removeRemoteApiKey,
   saveRemoteApiKey,
+  selectedModelName,
   switchToLocalModel,
+  switchToRemoteModel,
+  type ProviderStatus,
+  type RemoteModelOption,
   type RemoteModelStatus,
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -175,27 +180,143 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
-/** Which model answers: the free local one, or OpenAI with the athlete's own key (D13). */
-function ModelPanel({
+const LOCAL_MODEL_NAME = "Qwen3 4B";
+
+function ChevronIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="m6 9 6 6 6-6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="m5 12.5 4.5 4.5L19 7.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ModelOption({
+  name,
+  detail,
+  checked,
+  disabled,
+  onSelect,
+}: {
+  name: string;
+  detail: string;
+  checked: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      className="model-option"
+      disabled={disabled}
+      onClick={onSelect}
+    >
+      <span className="model-option-name">{name}</span>
+      <span className="model-option-detail">{detail}</span>
+      <span className="model-option-check">{checked && <CheckIcon />}</span>
+    </button>
+  );
+}
+
+/**
+ * The model picker under the message box, as chat apps show it: the free model on this Mac, or
+ * a provider's model with the athlete's own key (D13). Rust owns the list. The first time a
+ * provider's model is chosen, the menu says what is sent before the key is saved.
+ */
+function ModelMenu({
   remote,
   onChange,
-  onClose,
+  open,
+  onOpenChange,
 }: {
   remote: RemoteModelStatus | null;
   onChange: (status: RemoteModelStatus) => void;
-  onClose: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   const [apiKey, setApiKey] = useState("");
+  // The model waiting for its provider's key.
+  const [askingFor, setAskingFor] = useState<{
+    model: RemoteModelOption;
+    provider: ProviderStatus;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const usingOpenAi = remote?.enabled === true;
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selected = remote?.selected ?? null;
 
-  async function run(action: () => Promise<RemoteModelStatus>) {
+  const close = useCallback(() => {
+    setApiKey("");
+    setAskingFor(null);
+    setMessage(null);
+    onOpenChange(false);
+  }, [onOpenChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (
+        !(event.target instanceof Node) ||
+        !menuRef.current?.contains(event.target)
+      )
+        close();
+    }
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, close]);
+
+  async function run(
+    action: () => Promise<RemoteModelStatus>,
+    keepOpen = false,
+  ) {
     setSaving(true);
     setMessage(null);
     try {
       onChange(await action());
-      setApiKey("");
+      if (keepOpen) setAskingFor(null);
+      else close();
     } catch (error) {
       setMessage(remoteSettingsMessage(error));
     } finally {
@@ -203,85 +324,131 @@ function ModelPanel({
     }
   }
 
+  function choose(provider: ProviderStatus, model: RemoteModelOption) {
+    if (model.id === selected) close();
+    else if (provider.key_saved) void run(() => switchToRemoteModel(model.id));
+    else {
+      setApiKey("");
+      setMessage(null);
+      setAskingFor({ model, provider });
+    }
+  }
+
   return (
-    <section className="model-panel" aria-label="Model">
-      <div className="model-panel-header">
-        <h2>Model</h2>
-        <button type="button" className="quiet small" onClick={onClose}>
-          Done
-        </button>
-      </div>
-      <p className="model-choice">
-        {usingOpenAi
-          ? "Using OpenAI with your API key."
-          : "Using the model on this Mac. It is free and private: nothing leaves your Mac."}
-      </p>
-      <p className="model-notice">
-        With your own OpenAI API key, answers are usually better. When it is on,
-        each message sends your question and the training data Effortline reads
-        to answer it (dates, sports, distances, times, paces, heart rate, and
-        elevation) to OpenAI, which charges your account. Your FIT files and
-        saved library stay on this Mac, and your key stays in your Mac&apos;s
-        Keychain.
-      </p>
-      {usingOpenAi ? (
-        <div className="model-actions">
-          <button
-            type="button"
-            className="quiet"
-            disabled={saving}
-            onClick={() => void run(() => switchToLocalModel(false))}
-          >
-            Use the model on this Mac
-          </button>
-          <button
-            type="button"
-            className="quiet"
-            disabled={saving}
-            onClick={() => void run(() => switchToLocalModel(true))}
-          >
-            Remove my key
-          </button>
+    <div className="model-menu" ref={menuRef}>
+      <button
+        type="button"
+        className="model-button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          if (open) close();
+          else onOpenChange(true);
+        }}
+      >
+        {selectedModelName(remote) ?? LOCAL_MODEL_NAME}
+        <ChevronIcon />
+      </button>
+      {open && (
+        <div className="model-popover" role="dialog" aria-label="Model">
+          <div role="radiogroup" aria-label="Model">
+            <p className="model-group">On this Mac</p>
+            <ModelOption
+              name={LOCAL_MODEL_NAME}
+              detail="Free, private"
+              checked={selected === null}
+              disabled={saving}
+              onSelect={() => {
+                if (selected === null) close();
+                else void run(switchToLocalModel);
+              }}
+            />
+            {remote?.providers.map((provider) => (
+              <div key={provider.provider}>
+                <div className="model-group">
+                  <p>{provider.name} · your key</p>
+                  {provider.key_saved && (
+                    <button
+                      type="button"
+                      className="model-remove"
+                      disabled={saving}
+                      onClick={() =>
+                        void run(
+                          () => removeRemoteApiKey(provider.provider),
+                          true,
+                        )
+                      }
+                    >
+                      Remove key
+                    </button>
+                  )}
+                </div>
+                {provider.models.map((model) => (
+                  <ModelOption
+                    key={model.id}
+                    name={model.name}
+                    detail={model.detail}
+                    checked={model.id === selected}
+                    disabled={saving}
+                    onSelect={() => choose(provider, model)}
+                  />
+                ))}
+                {askingFor?.provider.provider === provider.provider && (
+                  <form
+                    className="model-key-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const id = askingFor.model.id;
+                      void run(() => saveRemoteApiKey(id, apiKey));
+                    }}
+                  >
+                    <p className="model-notice">
+                      With your own {provider.name} API key, answers are usually
+                      better. When it is on, each message sends your question
+                      and the training data Effortline reads to answer it
+                      (dates, sports, distances, times, paces, heart rate, and
+                      elevation) to {provider.name}, which charges your account.
+                      Your FIT files and saved library stay on this Mac, and
+                      your key stays in your Mac&apos;s Keychain.
+                    </p>
+                    <input
+                      type="password"
+                      className="model-key"
+                      placeholder={`Paste your ${provider.name} API key`}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={apiKey}
+                      onChange={(event) => setApiKey(event.target.value)}
+                      aria-label={`${provider.name} API key`}
+                    />
+                    <button
+                      type="submit"
+                      className="primary"
+                      disabled={saving || apiKey.trim().length === 0}
+                    >
+                      {saving
+                        ? "Checking…"
+                        : `Save key and use ${askingFor.model.name}`}
+                    </button>
+                  </form>
+                )}
+              </div>
+            ))}
+          </div>
+          {message && (
+            <p role="alert" className="install-error">
+              {message}
+            </p>
+          )}
         </div>
-      ) : (
-        <form
-          className="model-actions"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void run(() => saveRemoteApiKey(apiKey));
-          }}
-        >
-          <input
-            type="password"
-            className="model-key"
-            placeholder="Paste your OpenAI API key"
-            autoComplete="off"
-            spellCheck={false}
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-            aria-label="OpenAI API key"
-          />
-          <button
-            type="submit"
-            className="primary"
-            disabled={saving || apiKey.trim().length === 0}
-          >
-            {saving ? "Checking…" : "Save key and use OpenAI"}
-          </button>
-        </form>
       )}
-      {message && (
-        <p role="alert" className="install-error">
-          {message}
-        </p>
-      )}
-    </section>
+    </div>
   );
 }
 
 function Chat() {
   const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
-  const [showModelPanel, setShowModelPanel] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -304,7 +471,7 @@ function Chat() {
   const transcriptEnd = useRef<HTMLDivElement>(null);
   const importing = importState.status === "running";
   const modelReady =
-    modelStatus?.installed === true || remote?.enabled === true;
+    modelStatus?.installed === true || Boolean(remote?.selected);
   const canSend = modelReady && !chatBusy && !importing;
 
   useEffect(() => {
@@ -560,23 +727,8 @@ function Chat() {
           >
             New chat
           </button>
-          <button
-            type="button"
-            className="quiet"
-            onClick={() => setShowModelPanel((shown) => !shown)}
-            aria-expanded={showModelPanel}
-          >
-            Model
-          </button>
         </div>
       </header>
-      {showModelPanel && (
-        <ModelPanel
-          remote={remote}
-          onChange={setRemote}
-          onClose={() => setShowModelPanel(false)}
-        />
-      )}
 
       <section className="import-status" aria-label="Import" aria-live="polite">
         {importState.status === "running" && (
@@ -743,9 +895,9 @@ function Chat() {
                 <button
                   type="button"
                   className="link"
-                  onClick={() => setShowModelPanel(true)}
+                  onClick={() => setModelMenuOpen(true)}
                 >
-                  use OpenAI with your own key
+                  use OpenAI or Anthropic with your own key
                 </button>
                 .
               </p>
@@ -781,7 +933,15 @@ function Chat() {
               )}
             </div>
           ) : null}
-          <p className="disclaimer">{DISCLAIMER}</p>
+          <div className="composer-meta">
+            <p className="disclaimer">{DISCLAIMER}</p>
+            <ModelMenu
+              remote={remote}
+              onChange={setRemote}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+            />
+          </div>
         </div>
       </footer>
     </div>
