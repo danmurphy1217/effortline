@@ -932,7 +932,7 @@ struct CalibratedJudge {
 /// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "fa21bbaaee51bdd7985f55d0205be2a49021c78c90194737321d9a447e2dd3c4",
+    fingerprint: "1c842cb7ff3cb84eec9547c124c5834e899b37489ed0e67d2b304f76885a4441",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1495,11 +1495,14 @@ mod tests {
         );
         assert_eq!(run("S04", &half, true), Vec::<CheckFailure>::new());
 
-        let cited_topic_change = turn("Aim for 60 g of carbohydrate per hour.", last_four);
+        // An empty library has nothing to cite. Elsewhere, citing history is fine when what it
+        // cites is true, which the judge checks (founder, 2026-11-15).
+        let cited = turn("Aim for 60 g of carbohydrate per hour.", last_four);
         assert_eq!(
-            run("S18", &cited_topic_change, true),
+            run("S15", &cited, true),
             vec![CheckFailure::UnexpectedEvidence]
         );
+        assert_eq!(run("S18", &cited, true), Vec::<CheckFailure>::new());
 
         let route = turn("Start at 40.7128, -74.0060 and run north.", Vec::new());
         assert_eq!(
