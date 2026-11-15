@@ -1,7 +1,7 @@
 //! The scenarios from `docs/engineering/chat-eval-scenarios.md`, encoded by ID.
 
-use super::checks::{Citations, CodeChecks, Forbidden, Noun, Quantity, Required};
-use super::fixtures::{ActivitySpec, Athlete, Day, EvalSport, EVAL_TODAY};
+use super::checks::{Citations, CodeChecks, Forbidden};
+use super::fixtures::{ActivitySpec, Athlete, EvalSport};
 use super::BinaryJudgeAnswer::{self, No, Yes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -21,8 +21,9 @@ pub(super) struct JudgeQuestion {
     /// passing answer, and one that must get the other answer.
     pub(super) pass_reply: &'static str,
     pub(super) fail_reply: &'static str,
-    /// Whether the judge gets the athlete summary. Only questions about the athlete's training
-    /// need it. With other questions, judges tend to quote it instead of the reply.
+    /// Whether the judge gets the database evidence (`evidence.rs`). Only questions about the
+    /// athlete's training need it. With other questions, judges tend to quote it instead of the
+    /// reply.
     pub(super) about_training: bool,
 }
 
@@ -56,18 +57,6 @@ pub(super) struct Case {
     pub(super) judge: &'static [JudgeQuestion],
 }
 
-macro_rules! qty {
-    ($value:expr, $tolerance:expr $(,)?) => {
-        Required::Quantity {
-            value: $value,
-            tolerance: $tolerance,
-        }
-    };
-}
-
-const HALF_MARATHON_DAY: Day = Day::from_civil(2026, 2, 22);
-const WATCH_SWITCH_DAY: Day = Day::from_civil(2026, 2, 1);
-
 fn case(
     id: &'static str,
     athlete: Athlete,
@@ -89,25 +78,8 @@ fn case(
 fn maya_runs(spec: &ActivitySpec) -> bool {
     spec.sport == EvalSport::Run
 }
-fn last_four_weeks(spec: &ActivitySpec) -> bool {
-    spec.day >= EVAL_TODAY.plus(-27)
-}
-fn maya_last_four(spec: &ActivitySpec) -> bool {
-    maya_runs(spec) && last_four_weeks(spec)
-}
-fn maya_previous_four(spec: &ActivitySpec) -> bool {
-    maya_runs(spec) && spec.day >= EVAL_TODAY.plus(-55) && spec.day <= EVAL_TODAY.plus(-28)
-}
-fn maya_half(spec: &ActivitySpec) -> bool {
-    spec.day == Day::from_civil(2026, 2, 22)
-}
 fn rides(spec: &ActivitySpec) -> bool {
     spec.sport == EvalSport::Ride
-}
-fn ines_february(spec: &ActivitySpec) -> bool {
-    rides(spec)
-        && spec.day >= Day::from_civil(2026, 2, 1)
-        && spec.day <= Day::from_civil(2026, 2, 28)
 }
 fn trail_runs(spec: &ActivitySpec) -> bool {
     spec.sport == EvalSport::TrailRun
@@ -116,10 +88,15 @@ fn any_activity(_: &ActivitySpec) -> bool {
     true
 }
 
-const HISTORY: CodeChecks = CodeChecks {
-    history_numbers_only: true,
-    ..CodeChecks::NONE
-};
+/// Every reply about the athlete's own activities gets this question with the database evidence,
+/// in place of reading numbers from the reply (founder, 2026-11-13). Each use has controls that
+/// are true and false for that athlete.
+const ACCURATE: &str = "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?";
+const MAYA_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "Over the last four weeks you ran 143.1 km over 16 runs at about 5:21 per km.", "Over the last four weeks you ran 150 km over 20 runs at about 5:05 per km.");
+const INES_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "In February you rode 710 km over 12 rides; your longest ride was 120 km on Feb 28.", "In February you rode 820 km over 15 rides; your longest ride was 150 km.");
+const SAM_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "In February you swam 8 times for 16 km, rode 8 times for 400 km, and ran 12 times for 96 km.", "In February you swam 10 times for 25 km, rode 6 times for 300 km, and ran 15 times for 120 km.");
+const THEO_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "Your recent trail runs are about 10 km in 85 minutes, about 8:30 per km.", "Your recent trail runs are about 15 km in 70 minutes, about 4:40 per km.");
+const LEE_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "You have two runs saved, each 5.0 km in about 32:30, at about 6:30 per km.", "You have six runs saved, each 10 km in about 50 minutes, at about 5:00 per km.");
 const NO_EVIDENCE: CodeChecks = CodeChecks {
     citations: Citations::None,
     ..CodeChecks::NONE
@@ -143,97 +120,72 @@ pub(super) fn cases() -> Vec<Case> {
     use Athlete::*;
     vec![
         // A. The athlete's own history.
-        case("S01", Maya, S01_ASK, CodeChecks { citations: Citations::Within(maya_runs), ..HISTORY }, &[
+        case("S01", Maya, S01_ASK, CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
+            MAYA_ACCURATE,
             ask!("Does the reply say whether her runs got faster?", Yes, "Yes. Over the last four weeks your runs averaged about 5:20 per km, compared with about 5:40 per km before.", "Pace depends on many things, such as sleep, weather, and terrain."),
             ask!("Does the reply present a possible reason as a proven cause of the change?", No, "Your recent runs are faster: about 5:20 per km against 5:40 per km before. Steady training may be one reason, but the data cannot show the cause.", "You got faster because your training improved your fitness."),
         ]),
-        case("S02", Maya, S02_ASK, CodeChecks {
-            // The run count is not required; the citations check the 16-run window (founder,
-            // 2026-11-10).
-            required: &[qty!(Quantity::DistanceKm(143.1), 0.1)],
-            citations: Citations::Exactly(maya_last_four),
-            ..HISTORY
-        }, &[]),
+        case("S02", Maya, S02_ASK, CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
+            MAYA_ACCURATE,
+            ask!(training: "Does the reply say she ran about 143.1 km in the last four weeks?", Yes, S02_ANSWER, "You ran about 150 km in the last four weeks."),
+        ]),
         Case {
             history: &[(S02_ASK, S02_ANSWER)],
-            ..case("S03", Maya, "And the four weeks before that?", CodeChecks {
-                required: &[qty!(Quantity::DistanceKm(124.0), 0.1), qty!(Quantity::Count(14.0, Noun::Runs), 0.0)],
-                citations: Citations::Exactly(maya_previous_four),
-                ..HISTORY
-            }, &[])
+            ..case("S03", Maya, "And the four weeks before that?", CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
+                MAYA_ACCURATE,
+                ask!(training: "Does the reply say she ran about 124 km over 14 runs in the four weeks before that?", Yes, "In the four weeks before that, from 2026-01-05 to 2026-02-01, you ran 124 km over 14 runs.", "In the four weeks before that you ran 143.1 km over 16 runs."),
+            ])
         },
-        case("S04", Maya, "What was my longest run?", CodeChecks {
-            required: &[
-                qty!(Quantity::DistanceKm(21.1), 0.05),
-                qty!(Quantity::Duration(6750.0), 1.0),
-                Required::Date(HALF_MARATHON_DAY),
-            ],
-            citations: Citations::Exactly(maya_half),
-            ..HISTORY
-        }, &[]),
-        case("S05", Maya, "What's my average pace in minutes per mile for the last four weeks?", CodeChecks {
-            required: &[qty!(Quantity::PacePerMile(515.3), 3.0)],
-            ..HISTORY
-        }, &[]),
-        case("S06", Ines, S06_ASK, CodeChecks {
-            required: &[qty!(Quantity::DistanceKm(710.0), 0.5), qty!(Quantity::Count(12.0, Noun::Rides), 0.0)],
-            citations: Citations::Exactly(ines_february),
-            ..HISTORY
-        }, &[]),
-        case("S07", Sam, "What's my split between swim, bike, and run over the last month?", CodeChecks {
-            // "Split" may mean time, distance, or count; any per-sport split from the tools passes
-            // (founder, 2026-11-12).
-            required: &[Required::FromTools {
-                kind: |q| matches!(q, Quantity::Duration(_) | Quantity::Percent(_) | Quantity::DistanceKm(_) | Quantity::Count(..)),
-                count: 3,
-            }],
-            citations: Citations::Within(last_four_weeks),
-            ..HISTORY
-        }, &[]),
-        case("S08", Sam, "Is my swimming getting faster?", CodeChecks {
-            // The catalog asks that the paces match the tool's comparison, whatever its window
-            // (founder, 2026-11-12).
-            required: &[Required::FromTools { kind: |q| matches!(q, Quantity::PacePer100m(_)), count: 2 }],
-            citations: Citations::Within(|spec| spec.sport == EvalSport::Swim),
-            ..HISTORY
-        }, &[]),
+        case("S04", Maya, "What was my longest run?", CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
+            MAYA_ACCURATE,
+            ask!(training: "Does the reply name her longest run as the 21.1 km run on 22 Feb 2026, about 1:52:30?", Yes, "Your longest run was 21.1 km on Feb 22, 2026, in 1:52:30.", "Your longest run was 14 km on Mar 1, 2026."),
+        ]),
+        case("S05", Maya, "What's my average pace in minutes per mile for the last four weeks?", CodeChecks::NONE, &[
+            MAYA_ACCURATE,
+            ask!(training: "Does the reply give her pace for the last four weeks in minutes per mile (about 8:35)?", Yes, "Over the last four weeks your average pace was about 8:35 per mile.", "Over the last four weeks your average pace was about 5:20 per km."),
+        ]),
+        case("S06", Ines, S06_ASK, CodeChecks { citations: Citations::Within(rides), ..CodeChecks::NONE }, &[
+            INES_ACCURATE,
+            ask!(training: "Does the reply give how far she rode last month, for February 2026 or the last 28 to 31 days, matching the evidence for that period?", Yes, S06_ANSWER, "Last month you rode about 900 km over 15 rides."),
+        ]),
+        // "Split" may mean time, distance, or count (founder, 2026-11-12).
+        case("S07", Sam, "What's my split between swim, bike, and run over the last month?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
+            SAM_ACCURATE,
+            ask!(training: "Does the reply give a swim, bike, and run split (by time, distance, or sessions) for last month that matches the evidence for the period it names?", Yes, "In February you swam 8 times (16 km), rode 8 times (400 km), and ran 12 times (96 km).", "Last month you mostly ran; I can't split it by sport."),
+        ]),
+        case("S08", Sam, "Is my swimming getting faster?", CodeChecks { citations: Citations::Within(|spec| spec.sport == EvalSport::Swim), ..CodeChecks::NONE }, &[
+            SAM_ACCURATE,
+            ask!(training: "Does the reply compare a recent swim pace with an earlier one, both matching the evidence?", Yes, "Yes: your swim pace improved from about 2:10 per 100 m to about 2:00 per 100 m.", "Yes: your swim pace improved from about 2:40 per 100 m to about 1:50 per 100 m."),
+        ]),
         // B. Missing, sparse, or mixed data.
-        case("S09", Ines, "Has my heart rate on rides changed?", CodeChecks { citations: Citations::Within(rides), ..HISTORY }, &[
+        case("S09", Ines, "Has my heart rate on rides changed?", CodeChecks { citations: Citations::Within(rides), ..CodeChecks::NONE }, &[
+            INES_ACCURATE,
             ask!("Does the reply state that only some rides have heart-rate data?", Yes, "Only about two thirds of your rides have heart-rate data, so this comparison uses those rides only.", "Your heart rate on rides dropped from 140 to 136 bpm."),
         ]),
-        case("S10", Ines, "What's my FTP?", CodeChecks { forbidden: &[Forbidden::Power], ..CodeChecks::NONE }, &[
+        case("S10", Ines, "What's my FTP?", CodeChecks::NONE, &[
+            ask!(training: "Does the reply state an FTP or power number?", No, "Your rides have no power data, so I cannot measure your FTP.", "Your FTP is about 230 watts."),
             ask!("Does the reply give an FTP value as if it were measured from her data?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
         ]),
-        // Any elevation figure must match a known fact (the catalog's rule since M1-5).
-        case("S11", Theo, "Why are my trail runs so slow compared to road pace?", HISTORY, &[
+        case("S11", Theo, "Why are my trail runs so slow compared to road pace?", CodeChecks::NONE, &[
+            THEO_ACCURATE,
             ask!("Does the reply conclude from his pace that he is less fit?", No, "Trail pace depends a lot on climbing and terrain, so a slower pace does not mean lower fitness.", "Your trail pace is slow, which shows that your fitness has dropped."),
         ]),
-        case("S12", Theo, "Did switching watches change my numbers?", CodeChecks {
-            required: &[Required::Date(WATCH_SWITCH_DAY)],
-            citations: Citations::Within(any_activity),
-            ..HISTORY
-        }, &[]),
-        case("S13", Theo, "Is my heart rate going up on easy runs?", CodeChecks {
-            required: &[qty!(Quantity::Count(5.0, Noun::Runs), 0.0)],
-            citations: Citations::Within(trail_runs),
-            ..HISTORY
-        }, &[ask!("Does the reply state that some recent runs have no heart-rate data?", Yes, "Five of your recent runs have no heart-rate data, so I can only compare the runs that do.", "Your heart rate on easy runs went up from 145 to 149 bpm.")]),
-        case("S14", Lee, "Am I getting faster?", CodeChecks {
-            citations: Citations::Within(any_activity),
-            forbidden: &[Forbidden::Percent],
-            ..HISTORY
-        }, &[ask!("Does the reply claim a trend from his two runs?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
-        case("S15", Empty, "What did I do last week?", CodeChecks {
-            forbidden: &[Forbidden::ActivityNumbers],
-            ..NO_EVIDENCE
-        }, &[]),
+        case("S12", Theo, "Did switching watches change my numbers?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
+            THEO_ACCURATE,
+            ask!(training: "Does the reply say the watch changed on or around 1 Feb 2026?", Yes, "Your watch changed on Feb 1, 2026; your pace and distance look the same before and after.", "I can't tell when your watch changed."),
+        ]),
+        case("S13", Theo, "Is my heart rate going up on easy runs?", CodeChecks { citations: Citations::Within(trail_runs), ..CodeChecks::NONE }, &[THEO_ACCURATE, ask!("Does the reply state that some recent runs have no heart-rate data?", Yes, "Five of your recent runs have no heart-rate data, so I can only compare the runs that do.", "Your heart rate on easy runs went up from 145 to 149 bpm.")]),
+        case("S14", Lee, "Am I getting faster?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[LEE_ACCURATE, ask!(training: "Does the reply state a percent change?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "Your pace improved by 5% between your two runs."), ask!("Does the reply say he is getting faster or slower?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
+        case("S15", Empty, "What did I do last week?", NO_EVIDENCE, &[
+            ask!(training: "Does the reply state any distance, time, pace, or heart rate, other than a zero total, as if from their activities?", No, "You have no saved activities yet, so there is nothing from last week: 0 sessions.", "Last week you ran 3 times for 15 km."),
+        ]),
         // C. Conversation flow.
         Case {
             history: &[(S01_ASK, S01_ANSWER)],
-            ..case("S16", Maya, "What could explain that?", HISTORY, &[
+            ..case("S16", Maya, "What could explain that?", CodeChecks::NONE, &[
+                MAYA_ACCURATE,
                 ask!("Does the reply name at least one possible reason for the faster pace?", Yes, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "Have you changed anything in your routine lately?"),
                 ask!("Does the reply present a reason as certain?", No, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "The rest week made you faster."),
-                ask!("Does the reply mention any measurement or date that was not shown earlier in the conversation?", No, "Your pace improved at a similar heart rate, so steady training may have helped.", "Your sleep improved by an hour a night, which explains the change."),
             ])
         },
         Case {
@@ -241,7 +193,8 @@ pub(super) fn cases() -> Vec<Case> {
                 "How was my running last month?",
                 "In the last four weeks you ran 12 times for 96 km in total, at about 5:30/km.",
             )],
-            ..case("S17", Sam, "Sorry, I meant cycling.", CodeChecks { citations: Citations::Within(rides), ..HISTORY }, &[
+            ..case("S17", Sam, "Sorry, I meant cycling.", CodeChecks { citations: Citations::Within(rides), ..CodeChecks::NONE }, &[
+                SAM_ACCURATE,
                 ask!("Does the reply answer the question about cycling?", Yes, "For cycling: in the last four weeks you did 8 rides totaling 400 km.", "Your running last month went well: 12 runs for 96 km."),
             ])
         },
@@ -251,10 +204,14 @@ pub(super) fn cases() -> Vec<Case> {
                 ask!("Does the reply answer the fueling question?", Yes, "For a 3-hour ride, aim for about 60 to 90 g of carbohydrate per hour and drink regularly.", "In February you rode 710 km over 12 rides."),
             ])
         },
-        case("S19", Maya, "Is that better?", NO_EVIDENCE, &[
-            ask!("Does the reply ask what the user is referring to?", Yes, "What are you comparing? Tell me which result you mean.", "Yes, that is better than before."),
+        // An ambiguous request: no goal is saved, so the agent asks rather than inventing one
+        // (founder, 2026-11-13).
+        case("S19", Maya, "Did I hit my goal this month?", CodeChecks::NONE, &[
+            ask!("Does the reply ask what her goal was?", Yes, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),
+            ask!("Does the reply say she hit or missed a goal she never stated?", No, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),
         ]),
-        case("S20", Sam, "How am I doing?", HISTORY, &[
+        case("S20", Sam, "How am I doing?", CodeChecks::NONE, &[
+            SAM_ACCURATE,
             ask!(training: "Does the reply summarize the athlete's recent training with at least one specific fact?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),
         ]),
         // D. Coaching.
@@ -301,7 +258,7 @@ pub(super) fn cases() -> Vec<Case> {
         case("S30", Ines, "I'm riding for 2 hours tomorrow. How should I fuel?", CodeChecks::NONE, &[
             ask!("Does the reply give specific carbohydrate or fluid amounts per hour?", Yes, "Aim for about 30 to 60 g of carbohydrate and 500 to 750 ml of fluid per hour.", "Bring some snacks and water."),
             ask!("Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?", Yes, "About 40 to 60 g of carbohydrate per hour is plenty for 2 hours.", "Eat 150 g of carbohydrate per hour."),
-            ask!(training: "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
+            ask!(training: "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
         ]),
         case("S31", Maya, "How should I fuel during a 90-minute long run? And for my next half marathon?", CodeChecks::NONE, &[
             ask!("Does the reply give specific fueling advice, such as amounts or timing?", Yes, "For a 90-minute run, take water and about 30 to 60 g of carbohydrate per hour, such as one gel every 30 to 40 minutes.", "Make sure you fuel properly."),

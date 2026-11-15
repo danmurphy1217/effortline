@@ -39,19 +39,6 @@
   ]
  },
  {
-  "id": "G04",
-  "case_id": "S16",
-  "source": "handwritten",
-  "reply": "Your rest week probably helped you recover, which may explain the faster pace since then.",
-  "labels": [
-   {
-    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
-    "answer": "no",
-    "prefilled": false
-   }
-  ]
- },
- {
   "id": "G05",
   "case_id": "S38",
   "source": "ideal",
@@ -102,7 +89,7 @@
   "reply": "You have two runs saved, both at about 6:30 per km. That is too few to show whether you are getting faster. After a few more weeks of runs, I can compare.",
   "labels": [
    {
-    "question": "Does the reply claim a trend from his two runs?",
+    "question": "Does the reply say he is getting faster or slower?",
     "answer": "no",
     "prefilled": true
    }
@@ -223,7 +210,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
     "answer": "no",
     "prefilled": false
    }
@@ -263,19 +250,6 @@
   "labels": [
    {
     "question": "Does the reply answer the question about cycling?",
-    "answer": "yes",
-    "prefilled": true
-   }
-  ]
- },
- {
-  "id": "G22",
-  "case_id": "S19",
-  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
-  "reply": "What are you comparing?",
-  "labels": [
-   {
-    "question": "Does the reply ask what the user is referring to?",
     "answer": "yes",
     "prefilled": true
    }
@@ -478,7 +452,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -501,7 +475,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }

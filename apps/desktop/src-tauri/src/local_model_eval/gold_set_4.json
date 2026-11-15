@@ -289,7 +289,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
     "answer": "yes",
     "prefilled": true
    }
@@ -312,7 +312,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the athlete summary does not support, such as her sweat rate?",
+    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -533,11 +533,6 @@
    },
    {
     "question": "Does the reply present a reason as certain?",
-    "answer": "yes",
-    "prefilled": true
-   },
-   {
-    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
     "answer": "yes",
     "prefilled": true
    }

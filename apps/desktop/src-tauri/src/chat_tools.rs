@@ -1,39 +1,29 @@
-//! The chat's tools (M1-8): the core read toolset with typed, closed JSON arguments and
-//! results for the model. Source IDs become short per-turn aliases (A1, A2, ...), and Rust maps
-//! them back to cite the activities an answer used. Dates are UTC calendar days.
+//! The chat's one tool (D11): `read_training_data`, which reads the athlete's saved activities.
+//! Its one `request` argument is keyed by `kind`, and every field is required, so the model
+//! states each choice and has one way to name a period. The model names an activity by its
+//! date, sport, and start time, never by an ID; Rust keeps the source IDs to cite what an
+//! answer used. Dates are calendar days on the athlete's local clock (`Calendar`).
 
 use effortline_core::fit_import::Sport;
-use effortline_core::library::ActivityLibrary;
+use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
-    change, compute, compute_grouped, find_activities, read_activity, summarize_training,
-    ActivityFilter, ActivityRow, Change, Computed, GroupKey, Grouping, Measure, MeasureValue,
-    PeriodSummary, ToolError,
+    change, find_activities, read_activities, read_activity, ActivityFilter, ActivityRow,
+    PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
 };
 use serde::{Deserialize, Serialize};
 
-pub(super) const FIND_ACTIVITIES: &str = "find_activities";
-pub(super) const READ_ACTIVITY: &str = "read_activity";
-pub(super) const COMPUTE_MEASURE: &str = "compute_measure";
-pub(super) const SUMMARIZE_TRAINING: &str = "summarize_training";
-const FIND_DESCRIPTION: &str = include_str!("../prompts/chat-tool-find-activities.md");
-const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-activity.md");
-const COMPUTE_DESCRIPTION: &str = include_str!("../prompts/chat-tool-compute-measure.md");
-const SUMMARY_DESCRIPTION: &str = include_str!("../prompts/chat-tool-summarize-training.md");
-const DEFAULT_SUMMARY_WEEKS: u32 = 4;
-// Small defaults keep tool results compact for a small model's context; the model can ask for more.
-const DEFAULT_FIND_LIMIT: usize = 10;
-const DEFAULT_READ_SAMPLES: usize = 20;
+pub(super) const READ_TRAINING_DATA: &str = "read_training_data";
+const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-training-data.md");
+/// Activities one full read lists. Small pages keep results within a small model's context.
+const PAGE_SIZE: usize = 20;
+const DETAIL_SAMPLES: usize = 20;
+/// When several activities match a detail read, it names at most this many.
+const LISTED_MATCHES: usize = 10;
+const MAX_RANGE_DAYS: i64 = 3650;
 const DAY_MS: i64 = 86_400_000;
 const METERS_PER_MILE: f64 = 1_609.344;
-
-/// Every tool description, for a hash in evaluation reports.
-#[cfg(test)]
-pub(super) const TOOL_DESCRIPTIONS: [&str; 4] = [
-    FIND_DESCRIPTION,
-    READ_DESCRIPTION,
-    COMPUTE_DESCRIPTION,
-    SUMMARY_DESCRIPTION,
-];
+const DATE_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
+const TIME_PATTERN: &str = "^[0-9]{2}:[0-9]{2}$";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,171 +78,73 @@ fn sport_name(sport: Sport) -> &'static str {
     }
 }
 
-/// The filter fields shared by `find_activities` and `compute_measure`. Dates are inclusive. Each
-/// argument type lists them itself, because serde does not reject unknown fields through
-/// `flatten`.
-struct FilterArgs<'a> {
-    sport: Option<SportArg>,
-    last_days: Option<u32>,
-    days_ago: Option<u32>,
-    months_ago: Option<u32>,
-    min_km: Option<f64>,
-    max_km: Option<f64>,
-    min_minutes: Option<f64>,
-    max_minutes: Option<f64>,
-    from: Option<&'a str>,
-    to: Option<&'a str>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FindArgs {
-    sport: Option<SportArg>,
-    last_days: Option<u32>,
-    days_ago: Option<u32>,
-    months_ago: Option<u32>,
-    from: Option<String>,
-    to: Option<String>,
-    min_km: Option<f64>,
-    max_km: Option<f64>,
-    min_minutes: Option<f64>,
-    max_minutes: Option<f64>,
-    limit: Option<usize>,
-}
-
+/// The tool's arguments: one read.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
-    /// Without an id, the tool reads the latest activity, of `sport` when given.
-    activity_id: Option<String>,
-    sport: Option<SportArg>,
-    max_samples: Option<usize>,
+    request: ReadRequest,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MeasureArg {
-    Count,
-    TotalDistance,
-    TotalDuration,
-    LongestDistance,
-    LongestDuration,
-    MedianPace,
-    MedianHeartRate,
-    TotalElevationGain,
-}
-
-impl MeasureArg {
-    const NAMES: [&'static str; 8] = [
-        "count",
-        "total_distance",
-        "total_duration",
-        "longest_distance",
-        "longest_duration",
-        "median_pace",
-        "median_heart_rate",
-        "total_elevation_gain",
-    ];
-
-    fn measure(self) -> Measure {
-        match self {
-            Self::Count => Measure::Count,
-            Self::TotalDistance => Measure::TotalDistance,
-            Self::TotalDuration => Measure::TotalDuration,
-            Self::LongestDistance => Measure::LongestDistance,
-            Self::LongestDuration => Measure::LongestDuration,
-            Self::MedianPace => Measure::MedianPace,
-            Self::MedianHeartRate => Measure::MedianHeartRate,
-            Self::TotalElevationGain => Measure::TotalElevationGain,
-        }
-    }
-}
-
+/// One kind of read. The schema requires every field; null means any.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ComputeArgs {
-    measure: MeasureArg,
-    sport: Option<SportArg>,
-    last_days: Option<u32>,
-    days_ago: Option<u32>,
-    months_ago: Option<u32>,
-    from: Option<String>,
-    to: Option<String>,
-    min_km: Option<f64>,
-    max_km: Option<f64>,
-    min_minutes: Option<f64>,
-    max_minutes: Option<f64>,
-    /// Compare with the period of the same length just before the selection.
-    compare_with_previous: Option<bool>,
-    /// Also give the measure for each group.
-    group_by: Option<GroupArg>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ReadRequest {
+    Activities {
+        days: i64,
+        end_date: String,
+        sport: Option<SportArg>,
+        detail: Detail,
+        page: usize,
+        compare_with_previous: bool,
+    },
+    ActivityDetail {
+        date: Option<String>,
+        sport: Option<SportArg>,
+        start_time: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum GroupArg {
-    Sport,
-    Device,
-    Week,
-    Month,
-}
-
-impl GroupArg {
-    const NAMES: [&'static str; 4] = ["sport", "device", "week", "month"];
-
-    fn grouping(self) -> Grouping {
-        match self {
-            Self::Sport => Grouping::Sport,
-            Self::Device => Grouping::Device,
-            Self::Week => Grouping::Week,
-            Self::Month => Grouping::Month,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SummaryArgs {
-    weeks: Option<u32>,
-    to: Option<String>,
-    sport: Option<SportArg>,
+enum Detail {
+    Short,
+    Full,
 }
 
 #[derive(Serialize)]
-struct SummaryResult {
-    recent: PeriodSummaryResult,
-    /// The weeks before, in brief: each sport's change from them is under `recent`.
-    previous: PreviousResult,
-    /// Recording devices over both periods, so a device change shows.
-    devices: Vec<DeviceResult>,
-    saved_activities: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    first_activity: Option<String>,
-    /// The newest saved activity, when the summarized weeks have none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    latest_activity: Option<ActivityResult>,
-    analysis_version: u32,
-}
-
-#[derive(Serialize)]
-struct PeriodSummaryResult {
+struct ActivitiesResult {
+    kind: &'static str,
     from: String,
     to: String,
-    sports: Vec<SportSummaryResult>,
+    count: usize,
+    sports: Vec<SportResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     weeks: Vec<WeekResult>,
+    /// The range before, in brief; each sport's change from it is under `sports`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous: Option<PreviousResult>,
+    devices: Vec<DeviceResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    activities: Vec<ActivityResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    before_range: Vec<ActivityResult>,
+    /// Facts about the read itself, such as the page or rows left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    analysis_version: u32,
 }
 
 #[derive(Serialize)]
 struct PreviousResult {
     from: String,
     to: String,
-    activities: usize,
+    count: usize,
 }
 
 #[derive(Serialize)]
-struct SportSummaryResult {
+struct SportResult {
     sport: &'static str,
-    activities: usize,
+    count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,14 +156,16 @@ struct SportSummaryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
     activities_without_heart_rate: usize,
-    /// For the recent weeks, the change from the same sport in the weeks before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elevation_gain_m: Option<f64>,
+    /// With compare_with_previous, the change from the same sport in the range before.
     #[serde(skip_serializing_if = "Option::is_none")]
     change_from_previous: Option<SportChangeResult>,
 }
 
 #[derive(Serialize)]
 struct SportChangeResult {
-    activities: i64,
+    count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,9 +177,18 @@ struct SportChangeResult {
 }
 
 #[derive(Serialize)]
+struct LongestResult {
+    date: String,
+    start_time: String,
+    minutes: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
+}
+
+#[derive(Serialize)]
 struct WeekResult {
     from: String,
-    activities: usize,
+    count: usize,
     km: f64,
     minutes: f64,
 }
@@ -295,14 +198,14 @@ struct DeviceResult {
     device: String,
     first: String,
     last: String,
-    activities: usize,
+    count: usize,
 }
 
 #[derive(Serialize)]
 struct ActivityResult {
-    id: String,
     sport: &'static str,
     date: String,
+    start_time: String,
     minutes: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     km: Option<f64>,
@@ -317,18 +220,6 @@ struct ActivityResult {
 }
 
 #[derive(Serialize)]
-struct FindResult {
-    matching: usize,
-    activities: Vec<ActivityResult>,
-    /// Set when more activities match than are listed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
-    /// Set when none match in the period: the newest match before it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    latest_before_period: Option<ActivityResult>,
-}
-
-#[derive(Serialize)]
 struct SampleResult {
     minute: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -340,7 +231,8 @@ struct SampleResult {
 }
 
 #[derive(Serialize)]
-struct ReadResult {
+struct DetailResult {
+    kind: &'static str,
     activity: ActivityResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
@@ -349,71 +241,14 @@ struct ReadResult {
     samples: Vec<SampleResult>,
 }
 
+/// A detail read that matched no activity, or several: nothing is read.
 #[derive(Serialize)]
-struct PeriodResult {
-    /// The measure in `unit`, or absent when no activity had the data.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<f64>,
-    /// Median pace as minutes and seconds per kilometer and per mile, or per 100 m for swims.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pace: Option<String>,
-    /// For a longest measure, the activity that set it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    longest: Option<LongestResult>,
-    activities_used: usize,
-    activities_without_data: usize,
-}
-
-#[derive(Serialize)]
-struct LongestResult {
-    id: String,
-    date: String,
-    minutes: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    km: Option<f64>,
-}
-
-/// After minus before, computed by Rust so the model does no arithmetic.
-#[derive(Serialize)]
-struct ChangeResult {
-    /// In the measure's unit.
-    difference: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    percent: Option<f64>,
-    /// For pace, the change in words, such as "0:20 per km faster".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pace: Option<String>,
-}
-
-#[derive(Serialize)]
-struct GroupResult {
-    group: String,
-    #[serde(flatten)]
-    period: PeriodResult,
-    /// Percent of the selection's total, for counts and totals.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    share_percent: Option<f64>,
-    /// The same group in the period before, when compare_with_previous is set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    previous: Option<PeriodResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    change: Option<ChangeResult>,
-}
-
-#[derive(Serialize)]
-struct ComputeResult {
-    measure: &'static str,
-    unit: &'static str,
-    /// The dates the selection covers, so the model can see what it asked for.
-    period: String,
-    selection: PeriodResult,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    comparison: Option<PeriodResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    change: Option<ChangeResult>,
+struct MatchesResult {
+    kind: &'static str,
+    matches: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    groups: Vec<GroupResult>,
-    analysis_version: u32,
+    activities: Vec<ActivityResult>,
+    note: String,
 }
 
 /// The result of one tool call: text for the model, and the source IDs it rests on.
@@ -421,7 +256,7 @@ pub(super) struct ToolCallOutcome {
     pub(super) ok: bool,
     pub(super) text: String,
     pub(super) citations: Vec<String>,
-    /// True for `compute_measure` and `read_activity`, whose citations back a measured claim.
+    /// True when the citations back measured facts, not only a list of candidates.
     pub(super) measured: bool,
 }
 
@@ -436,73 +271,252 @@ impl ToolCallOutcome {
     }
 }
 
-/// Source IDs in the order the model first saw them. `A1` is the first. They last for a turn.
-#[derive(Default)]
-pub(super) struct Aliases(Vec<String>);
-
-/// The tools over one library, with the turn's aliases and date.
+/// The tool over one library, with the athlete's calendar.
 pub(super) struct LibraryTools<'a> {
     library: &'a ActivityLibrary,
-    aliases: Aliases,
-    /// The start of today (UTC) in Unix milliseconds, for `last_days`.
-    today_start_ms: Option<i64>,
+    calendar: Calendar,
 }
 
 impl<'a> LibraryTools<'a> {
-    pub(super) fn new(library: &'a ActivityLibrary, aliases: Aliases, today: &str) -> Self {
-        Self {
-            library,
-            aliases,
-            today_start_ms: parse_date(today),
-        }
-    }
-
-    pub(super) fn into_aliases(self) -> Aliases {
-        self.aliases
-    }
-
-    fn alias(&mut self, source_id: &str) -> String {
-        let aliases = &mut self.aliases.0;
-        let index = match aliases.iter().position(|known| known == source_id) {
-            Some(index) => index,
-            None => {
-                aliases.push(source_id.to_owned());
-                aliases.len() - 1
-            }
-        };
-        format!("A{}", index + 1)
-    }
-
-    fn source_id(&self, alias: &str) -> Option<&str> {
-        let index: usize = alias.strip_prefix('A')?.parse().ok()?;
-        self.aliases
-            .0
-            .get(index.checked_sub(1)?)
-            .map(String::as_str)
+    pub(super) fn new(library: &'a ActivityLibrary, calendar: Calendar) -> Self {
+        Self { library, calendar }
     }
 
     /// Run one tool by name with the model's JSON arguments.
-    pub(super) fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
-        let arguments = if arguments.trim().is_empty() {
-            "{}"
-        } else {
-            arguments
-        };
+    pub(super) fn call(&self, name: &str, arguments: &str) -> ToolCallOutcome {
         let result = match name {
-            FIND_ACTIVITIES => parse(arguments).and_then(|args| self.find(args)),
-            READ_ACTIVITY => parse(arguments).and_then(|args| self.read(args)),
-            COMPUTE_MEASURE => parse(arguments).and_then(|args| self.compute(args)),
-            SUMMARIZE_TRAINING => parse(arguments).and_then(|args| self.summarize(args)),
+            READ_TRAINING_DATA => {
+                parse::<ReadArgs>(arguments).and_then(|args| match args.request {
+                    ReadRequest::Activities {
+                        days,
+                        end_date,
+                        sport,
+                        detail,
+                        page,
+                        compare_with_previous,
+                    } => {
+                        self.activities(days, &end_date, sport, detail, page, compare_with_previous)
+                    }
+                    ReadRequest::ActivityDetail {
+                        date,
+                        sport,
+                        start_time,
+                    } => self.activity_detail(date.as_deref(), sport, start_time.as_deref()),
+                })
+            }
             _ => Err(format!("There is no tool named {name}.")),
         };
         result.unwrap_or_else(ToolCallOutcome::error)
     }
 
-    fn row(&mut self, row: &ActivityRow) -> ActivityResult {
+    fn activities(
+        &self,
+        days: i64,
+        end_date: &str,
+        sport: Option<SportArg>,
+        detail: Detail,
+        page: usize,
+        compare_with_previous: bool,
+    ) -> Result<ToolCallOutcome, String> {
+        if !(1..=MAX_RANGE_DAYS).contains(&days) {
+            return Err(format!("days must be from 1 to {MAX_RANGE_DAYS}."));
+        }
+        // Rust does the date arithmetic, so the model only counts days and copies a date.
+        let end = day(end_date, "end_date")?;
+        let start = end - (days - 1) * DAY_MS;
+        if page == 0 {
+            return Err("page starts at 1.".into());
+        }
+        let read = read_activities(
+            self.library,
+            self.calendar.unix_ms(start),
+            self.calendar.unix_ms(end + DAY_MS),
+            sport.map(SportArg::sport),
+            compare_with_previous,
+        )
+        .map_err(tool_error)?;
+        let mut notes = Vec::new();
+        let pages = read.activities.len().div_ceil(PAGE_SIZE).max(1);
+        let listed = match detail {
+            Detail::Short => Vec::new(),
+            Detail::Full => {
+                notes.push(if page > pages {
+                    format!("Page {page} is past the last page, {pages}.")
+                } else {
+                    format!("Page {page} of {pages}, newest first.")
+                });
+                read.activities
+                    .iter()
+                    .skip((page - 1) * PAGE_SIZE)
+                    .take(PAGE_SIZE)
+                    .map(|row| self.row(row))
+                    .collect()
+            }
+        };
+        if read.activities.is_empty() {
+            notes.push(if read.before_range.is_empty() {
+                "No activities match in this range or before it.".into()
+            } else {
+                "No activities match in this range; before_range lists the newest matches before it."
+                    .into()
+            });
+        } else if read.range.weeks.is_empty() {
+            notes.push(format!(
+                "Weekly volume is given only for ranges of up to {MAX_WEEKLY_VOLUME_WEEKS} weeks."
+            ));
+        }
+        let mut citations = read.range.citations.clone();
+        if let Some(previous) = &read.previous {
+            citations.extend(previous.citations.iter().cloned());
+        }
+        citations.extend(read.before_range.iter().map(|row| row.source_id.clone()));
+        let result = ActivitiesResult {
+            kind: "activities",
+            from: self.calendar.date(read.range.from_unix_ms),
+            to: self.calendar.date(read.range.to_unix_ms - 1),
+            count: read.range.citations.len(),
+            sports: self.sports(&read.range, read.previous.as_ref()),
+            weeks: read
+                .range
+                .weeks
+                .iter()
+                .map(|week| WeekResult {
+                    from: self.calendar.date(week.from_unix_ms),
+                    count: week.activities,
+                    km: round(week.distance_m / 1000.0, 1),
+                    minutes: round(week.duration_seconds as f64 / 60.0, 0),
+                })
+                .collect(),
+            previous: read.previous.as_ref().map(|previous| PreviousResult {
+                from: self.calendar.date(previous.from_unix_ms),
+                to: self.calendar.date(previous.to_unix_ms - 1),
+                count: previous.citations.len(),
+            }),
+            devices: read
+                .devices
+                .iter()
+                .map(|used| DeviceResult {
+                    device: used
+                        .device
+                        .map(device_name)
+                        .unwrap_or_else(|| "not recorded".into()),
+                    first: self.calendar.date(used.first_unix_ms),
+                    last: self.calendar.date(used.last_unix_ms),
+                    count: used.activities,
+                })
+                .collect(),
+            activities: listed,
+            before_range: read.before_range.iter().map(|row| self.row(row)).collect(),
+            note: (!notes.is_empty()).then(|| notes.join(" ")),
+            analysis_version: read.analysis_version,
+        };
+        outcome(&result, citations, true)
+    }
+
+    fn activity_detail(
+        &self,
+        date: Option<&str>,
+        sport: Option<SportArg>,
+        start_time: Option<&str>,
+    ) -> Result<ToolCallOutcome, String> {
+        let sport = sport.map(SportArg::sport);
+        let minute = start_time
+            .map(|text| {
+                parse_time(text).ok_or_else(|| format!("Invalid start_time {text}; use HH:MM."))
+            })
+            .transpose()?;
+        let rows = match date {
+            None if minute.is_some() => return Err("Give the date with start_time.".into()),
+            None => {
+                let any_date = ActivityFilter {
+                    sport,
+                    ..ActivityFilter::default()
+                };
+                find_activities(self.library, &any_date, 1)
+                    .map_err(tool_error)?
+                    .activities
+            }
+            Some(text) => {
+                let start = day(text, "date")?;
+                let that_day = ActivityFilter {
+                    sport,
+                    from_unix_ms: Some(self.calendar.unix_ms(start)),
+                    to_unix_ms: Some(self.calendar.unix_ms(start + DAY_MS)),
+                    ..ActivityFilter::default()
+                };
+                find_activities(self.library, &that_day, MAX_FIND_RESULTS)
+                    .map_err(tool_error)?
+                    .activities
+                    .into_iter()
+                    .filter(|row| {
+                        minute.is_none_or(|minute| self.minute_of_day(row.start_unix_ms) == minute)
+                    })
+                    .collect()
+            }
+        };
+        match rows.as_slice() {
+            [row] => self.detail(row),
+            [] => outcome(
+                &MatchesResult {
+                    kind: "activity_detail",
+                    matches: 0,
+                    activities: Vec::new(),
+                    note: "No activity matches.".into(),
+                },
+                Vec::new(),
+                false,
+            ),
+            several => outcome(
+                &MatchesResult {
+                    kind: "activity_detail",
+                    matches: several.len(),
+                    activities: several
+                        .iter()
+                        .take(LISTED_MATCHES)
+                        .map(|row| self.row(row))
+                        .collect(),
+                    note: format!(
+                        "{} activities match, so none was read; read one by its start_time.",
+                        several.len()
+                    ),
+                },
+                Vec::new(),
+                false,
+            ),
+        }
+    }
+
+    fn detail(&self, row: &ActivityRow) -> Result<ToolCallOutcome, String> {
+        let detail =
+            read_activity(self.library, &row.source_id, DETAIL_SAMPLES).map_err(tool_error)?;
+        let samples = detail
+            .samples
+            .iter()
+            .map(|sample| SampleResult {
+                minute: round(sample.offset_seconds / 60.0, 1),
+                km: sample.distance_m.map(|meters| round(meters / 1000.0, 2)),
+                heart_rate: sample.heart_rate_bpm,
+                altitude_m: sample.altitude_m.map(|meters| round(meters, 1)),
+            })
+            .collect();
+        outcome(
+            &DetailResult {
+                kind: "activity_detail",
+                activity: self.row(&detail.activity),
+                elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
+                median_heart_rate_bpm: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
+                samples,
+            },
+            vec![row.source_id.clone()],
+            true,
+        )
+    }
+
+    fn row(&self, row: &ActivityRow) -> ActivityResult {
         ActivityResult {
-            id: self.alias(&row.source_id),
             sport: sport_name(row.sport),
-            date: date_string(row.start_unix_ms),
+            date: self.calendar.date(row.start_unix_ms),
+            start_time: self.clock_time(row.start_unix_ms),
             minutes: round(row.duration_seconds as f64 / 60.0, 1),
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             pace: row
@@ -520,364 +534,72 @@ impl<'a> LibraryTools<'a> {
         }
     }
 
-    fn find(&mut self, args: FindArgs) -> Result<ToolCallOutcome, String> {
-        let filter = filter(
-            self.today_start_ms,
-            &FilterArgs {
-                sport: args.sport,
-                last_days: args.last_days,
-                days_ago: args.days_ago,
-                months_ago: args.months_ago,
-                min_km: args.min_km,
-                max_km: args.max_km,
-                min_minutes: args.min_minutes,
-                max_minutes: args.max_minutes,
-                from: args.from.as_deref(),
-                to: args.to.as_deref(),
-            },
-        )?;
-        let found = find_activities(
-            self.library,
-            &filter,
-            args.limit.unwrap_or(DEFAULT_FIND_LIMIT),
-        )
-        .map_err(tool_error)?;
-        let citations = found
-            .activities
-            .iter()
-            .chain(&found.latest_before_period)
-            .map(|row| row.source_id.clone())
-            .collect();
-        let activities: Vec<ActivityResult> =
-            found.activities.iter().map(|row| self.row(row)).collect();
-        let note = (found.matching > activities.len()).then(|| {
-            format!(
-                "Showing the newest {} of {}. Narrow the filters, or raise limit up to 50. \
-                 compute_measure covers every match.",
-                activities.len(),
-                found.matching
-            )
-        });
-        outcome(
-            &FindResult {
-                matching: found.matching,
-                activities,
-                note,
-                latest_before_period: found.latest_before_period.as_ref().map(|row| self.row(row)),
-            },
-            citations,
-            false,
-        )
-    }
-
-    fn read(&mut self, args: ReadArgs) -> Result<ToolCallOutcome, String> {
-        let source_id = match &args.activity_id {
-            Some(alias) => self
-                .source_id(alias)
-                .ok_or_else(|| {
-                    format!(
-                        "Unknown activity_id {alias}. Use an id such as A1 from find_activities."
-                    )
-                })?
-                .to_owned(),
-            None => {
-                let latest = filter(
-                    self.today_start_ms,
-                    &FilterArgs {
-                        sport: args.sport,
-                        last_days: None,
-                        days_ago: None,
-                        months_ago: None,
-                        min_km: None,
-                        max_km: None,
-                        min_minutes: None,
-                        max_minutes: None,
-                        from: None,
-                        to: None,
-                    },
-                )?;
-                find_activities(self.library, &latest, 1)
-                    .map_err(tool_error)?
-                    .activities
-                    .into_iter()
-                    .next()
-                    .map(|row| row.source_id)
-                    .ok_or("No saved activities match.")?
-            }
-        };
-        let detail = read_activity(
-            self.library,
-            &source_id,
-            args.max_samples.unwrap_or(DEFAULT_READ_SAMPLES),
-        )
-        .map_err(tool_error)?;
-        let samples = detail
-            .samples
-            .iter()
-            .map(|sample| SampleResult {
-                minute: round(sample.offset_seconds / 60.0, 1),
-                km: sample.distance_m.map(|meters| round(meters / 1000.0, 2)),
-                heart_rate: sample.heart_rate_bpm,
-                altitude_m: sample.altitude_m.map(|meters| round(meters, 1)),
-            })
-            .collect();
-        let activity = self.row(&detail.activity);
-        outcome(
-            &ReadResult {
-                activity,
-                elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
-                median_heart_rate_bpm: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
-                samples,
-            },
-            vec![source_id],
-            true,
-        )
-    }
-
-    fn compute(&mut self, args: ComputeArgs) -> Result<ToolCallOutcome, String> {
-        let selection = filter(
-            self.today_start_ms,
-            &FilterArgs {
-                sport: args.sport,
-                last_days: args.last_days,
-                days_ago: args.days_ago,
-                months_ago: args.months_ago,
-                min_km: args.min_km,
-                max_km: args.max_km,
-                min_minutes: args.min_minutes,
-                max_minutes: args.max_minutes,
-                from: args.from.as_deref(),
-                to: args.to.as_deref(),
-            },
-        )?;
-        let comparison = if args.compare_with_previous == Some(true) {
-            Some(previous_period(&selection)?)
-        } else {
-            None
-        };
-        let period = period_text(&selection);
-        let measure = args.measure.measure();
-        let computed: Computed =
-            compute(self.library, measure, &selection, comparison.as_ref()).map_err(tool_error)?;
-        let (split, previous_split) = match args.group_by {
-            Some(group) => (
-                compute_grouped(self.library, measure, &selection, group.grouping())
-                    .map_err(tool_error)?,
-                match &comparison {
-                    Some(before) => {
-                        compute_grouped(self.library, measure, before, group.grouping())
-                            .map_err(tool_error)?
-                    }
-                    None => Vec::new(),
-                },
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-        let mut citations = computed.selection.citations.clone();
-        if let Some(comparison) = &computed.comparison {
-            citations.extend(comparison.citations.iter().cloned());
-        }
-        for part in split.iter().chain(&previous_split) {
-            citations.extend(part.value.citations.iter().cloned());
-        }
-        let (name, unit) = measure_name(measure);
-        let swims = args.sport == Some(SportArg::Swimming);
-        let selection_result = self.period(measure, swims, &computed.selection);
-        let comparison_result = computed
-            .comparison
-            .as_ref()
-            .map(|value| self.period(measure, swims, value));
-        let overall_change = computed
-            .comparison
-            .as_ref()
-            .and_then(|before| change(&computed.selection, before))
-            .map(|difference| change_result(measure, swims, difference));
-        let groups = split
+    /// Each sport's totals, and with `before`, the change from the range before.
+    fn sports(&self, period: &PeriodSummary, before: Option<&PeriodSummary>) -> Vec<SportResult> {
+        period
+            .sports
             .iter()
             .map(|part| {
-                let swims = swims || part.key == GroupKey::Sport(Sport::Swimming);
-                let before = previous_split.iter().find(|other| other.key == part.key);
-                GroupResult {
-                    group: group_label(part.key),
-                    period: self.period(measure, swims, &part.value),
-                    share_percent: part.share_percent.map(|percent| round(percent, 1)),
-                    previous: before.map(|other| self.period(measure, swims, &other.value)),
-                    change: before
-                        .and_then(|other| change(&part.value, &other.value))
-                        .map(|difference| change_result(measure, swims, difference)),
-                }
-            })
-            .collect();
-        outcome(
-            &ComputeResult {
-                measure: name,
-                unit,
-                period,
-                selection: selection_result,
-                comparison: comparison_result,
-                change: overall_change,
-                groups,
-                analysis_version: computed.analysis_version,
-            },
-            citations,
-            true,
-        )
-    }
-}
-
-impl LibraryTools<'_> {
-    fn summarize(&mut self, args: SummaryArgs) -> Result<ToolCallOutcome, String> {
-        let end = match args.to.as_deref() {
-            Some(text) => {
-                parse_date(text).ok_or_else(|| format!("Invalid date {text}; use YYYY-MM-DD."))?
-            }
-            None => self
-                .today_start_ms
-                .ok_or("Today's date is unavailable; give to.")?,
-        };
-        let summary = summarize_training(
-            self.library,
-            end + DAY_MS,
-            args.weeks.unwrap_or(DEFAULT_SUMMARY_WEEKS),
-            args.sport.map(SportArg::sport),
-        )
-        .map_err(tool_error)?;
-        let mut citations = summary.recent.citations.clone();
-        citations.extend(summary.previous.citations.iter().cloned());
-        let result = SummaryResult {
-            recent: self.period_summary(&summary.recent, Some(&summary.previous)),
-            previous: PreviousResult {
-                from: date_string(summary.previous.from_unix_ms),
-                to: date_string(summary.previous.to_unix_ms - 1),
-                activities: summary.previous.citations.len(),
-            },
-            devices: summary
-                .devices
-                .iter()
-                .map(|used| DeviceResult {
-                    device: used
-                        .device
-                        .map(device_name)
-                        .unwrap_or_else(|| "not recorded".into()),
-                    first: date_string(used.first_unix_ms),
-                    last: date_string(used.last_unix_ms),
-                    activities: used.activities,
-                })
-                .collect(),
-            saved_activities: summary.saved_activities,
-            first_activity: summary.first_activity_unix_ms.map(date_string),
-            latest_activity: summary.latest_activity.as_ref().map(|row| self.row(row)),
-            analysis_version: summary.analysis_version,
-        };
-        outcome(&result, citations, true)
-    }
-
-    fn period_summary(
-        &mut self,
-        period: &PeriodSummary,
-        before: Option<&PeriodSummary>,
-    ) -> PeriodSummaryResult {
-        PeriodSummaryResult {
-            from: date_string(period.from_unix_ms),
-            to: date_string(period.to_unix_ms - 1),
-            sports: period
-                .sports
-                .iter()
-                .map(|part| SportSummaryResult {
+                let swims = part.sport == Sport::Swimming;
+                SportResult {
                     sport: sport_name(part.sport),
-                    activities: part.activities,
+                    count: part.activities,
                     km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
                     minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
                     longest: part
                         .longest_distance
                         .longest
                         .as_ref()
-                        .map(|row| self.longest(row)),
+                        .map(|row| LongestResult {
+                            date: self.calendar.date(row.start_unix_ms),
+                            start_time: self.clock_time(row.start_unix_ms),
+                            minutes: round(row.duration_seconds as f64 / 60.0, 1),
+                            km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
+                        }),
                     pace: part
                         .median_pace
                         .value
-                        .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
+                        .map(|seconds| pace_text(seconds, swims)),
                     median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
                     activities_without_heart_rate: part.median_heart_rate.missing,
+                    elevation_gain_m: part.elevation_gain.value.map(|meters| round(meters, 0)),
                     change_from_previous: before
                         .and_then(|before| before.sports.iter().find(|old| old.sport == part.sport))
                         .map(|old| SportChangeResult {
-                            activities: part.activities as i64 - old.activities as i64,
+                            count: part.activities as i64 - old.activities as i64,
                             km: change(&part.distance, &old.distance)
                                 .map(|difference| round(difference.difference / 1000.0, 1)),
                             minutes: change(&part.duration, &old.duration)
                                 .map(|difference| round(difference.difference / 60.0, 0)),
-                            pace: change(&part.median_pace, &old.median_pace).map(|difference| {
-                                pace_change_text(
-                                    difference.difference,
-                                    part.sport == Sport::Swimming,
-                                )
-                            }),
+                            pace: change(&part.median_pace, &old.median_pace)
+                                .map(|difference| pace_change_text(difference.difference, swims)),
                             median_heart_rate: change(
                                 &part.median_heart_rate,
                                 &old.median_heart_rate,
                             )
                             .map(|difference| round(difference.difference, 0)),
                         }),
-                })
-                .collect(),
-            weeks: period
-                .weeks
-                .iter()
-                .map(|week| WeekResult {
-                    from: date_string(week.from_unix_ms),
-                    activities: week.activities,
-                    km: round(week.distance_m / 1000.0, 1),
-                    minutes: round(week.duration_seconds as f64 / 60.0, 0),
-                })
-                .collect(),
-        }
+                }
+            })
+            .collect()
     }
 
-    fn longest(&mut self, row: &ActivityRow) -> LongestResult {
-        LongestResult {
-            id: self.alias(&row.source_id),
-            date: date_string(row.start_unix_ms),
-            minutes: round(row.duration_seconds as f64 / 60.0, 1),
-            km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
-        }
+    fn minute_of_day(&self, unix_ms: i64) -> i64 {
+        self.calendar.wall_ms(unix_ms).rem_euclid(DAY_MS) / 60_000
+    }
+
+    /// A local start time, HH:MM.
+    fn clock_time(&self, unix_ms: i64) -> String {
+        let minute = self.minute_of_day(unix_ms);
+        format!("{:02}:{:02}", minute / 60, minute % 60)
     }
 }
 
-/// The dates a selection covers, in words. `to` is exclusive in the filter and shown inclusive.
-fn period_text(filter: &ActivityFilter) -> String {
-    let last_day = |to: i64| date_string(to - 1);
-    match (filter.from_unix_ms, filter.to_unix_ms) {
-        (Some(from), Some(to)) => format!("{} to {}", date_string(from), last_day(to)),
-        (Some(from), None) => format!("from {} on", date_string(from)),
-        (None, Some(to)) => format!("all saved activities up to {}", last_day(to)),
-        (None, None) => "all saved activities".into(),
-    }
-}
-
-fn device_name(device: effortline_core::library::DeviceId) -> String {
+fn device_name(device: DeviceId) -> String {
     format!(
         "manufacturer {}, product {}",
         device.manufacturer, device.product
     )
-}
-
-/// A change in the units the results use.
-fn change_result(measure: Measure, swims: bool, difference: Change) -> ChangeResult {
-    let raw = difference.difference;
-    let shown = match measure {
-        Measure::TotalDistance | Measure::LongestDistance => round(raw / 1000.0, 2),
-        Measure::TotalDuration | Measure::LongestDuration => round(raw / 60.0, 1),
-        Measure::MedianPace | Measure::MedianHeartRate | Measure::TotalElevationGain => {
-            round(raw, 0)
-        }
-        Measure::Count => raw,
-    };
-    ChangeResult {
-        difference: shown,
-        percent: difference.percent.map(|percent| round(percent, 1)),
-        pace: (measure == Measure::MedianPace).then(|| pace_change_text(raw, swims)),
-    }
 }
 
 /// A pace change in words: lower seconds per km is faster.
@@ -892,21 +614,6 @@ fn pace_change_text(seconds_per_km: f64, swims: bool) -> String {
     }
     let direction = if seconds < 0.0 { "faster" } else { "slower" };
     format!("{} {direction}", pace_string(seconds.abs(), per))
-}
-
-/// A group's name for the model.
-fn group_label(key: GroupKey) -> String {
-    match key {
-        GroupKey::Sport(sport) => sport_name(sport).into(),
-        GroupKey::Device(Some(device)) => device_name(device),
-        GroupKey::Device(None) => "device not recorded".into(),
-        GroupKey::Week { from_unix_ms } => format!(
-            "{} to {}",
-            date_string(from_unix_ms),
-            date_string(from_unix_ms + 7 * DAY_MS - 1)
-        ),
-        GroupKey::Month { year, month } => format!("{year:04}-{month:02}"),
-    }
 }
 
 /// A pace per km and per mile, or per 100 m for swims.
@@ -947,234 +654,74 @@ fn tool_error(error: ToolError) -> String {
     }
 }
 
-/// The period of the same length just before a selection, with the same other filters.
-fn previous_period(selection: &ActivityFilter) -> Result<ActivityFilter, String> {
-    let (Some(from), Some(to)) = (selection.from_unix_ms, selection.to_unix_ms) else {
-        return Err("compare_with_previous needs last_days, or from and to.".into());
-    };
-    Ok(ActivityFilter {
-        from_unix_ms: Some(from - (to - from)),
-        to_unix_ms: Some(from),
-        ..selection.clone()
-    })
+/// A YYYY-MM-DD day's start on the local clock, or an error that names the field.
+fn day(text: &str, field: &str) -> Result<i64, String> {
+    parse_date(text).ok_or_else(|| format!("Invalid {field} {text}; use YYYY-MM-DD."))
 }
 
-fn filter(today_start_ms: Option<i64>, args: &FilterArgs<'_>) -> Result<ActivityFilter, String> {
-    let day = |text: &str| {
-        parse_date(text).ok_or_else(|| format!("Invalid date {text}; use YYYY-MM-DD."))
-    };
-    let minutes = |value: Option<f64>| -> Result<Option<u64>, String> {
-        value
-            .map(|minutes| {
-                (minutes.is_finite() && minutes >= 0.0)
-                    .then(|| (minutes * 60.0).round() as u64)
-                    .ok_or_else(|| "Minutes must be zero or more.".to_owned())
-            })
-            .transpose()
-    };
-    let today = || today_start_ms.ok_or("Today's date is unavailable; use from and to.");
-    let (from_unix_ms, to_unix_ms) = if let Some(months) = args.months_ago {
-        if args.last_days.is_some()
-            || args.days_ago.is_some()
-            || args.from.is_some()
-            || args.to.is_some()
-        {
-            return Err("Use months_ago alone, without last_days, days_ago, from, or to.".into());
-        }
-        if months > 120 {
-            return Err("months_ago must be from 0 to 120.".into());
-        }
-        let today = today()?;
-        let (year, month, _) = civil_from_days(today.div_euclid(DAY_MS));
-        let index = year * 12 + month - 1 - i64::from(months);
-        let month_start = |index: i64| {
-            days_from_civil(index.div_euclid(12), index.rem_euclid(12) + 1, 1) * DAY_MS
-        };
-        (
-            Some(month_start(index)),
-            Some(month_start(index + 1).min(today + DAY_MS)),
-        )
-    } else {
-        match args.last_days {
-            Some(_) if args.from.is_some() => {
-                return Err("Use from or last_days, not both. For an earlier period, add days_ago to last_days; for a calendar month, use months_ago.".into())
-            }
-            Some(days) if !(1..=3650).contains(&days) => {
-                return Err("last_days must be from 1 to 3650.".into())
-            }
-            Some(days) => {
-                let end = match (args.to, args.days_ago) {
-                    (Some(_), Some(_)) => return Err("Use to or days_ago, not both.".into()),
-                    (Some(text), None) => day(text)?,
-                    (None, Some(ago)) if ago > 3650 => {
-                        return Err("days_ago must be from 0 to 3650.".into())
-                    }
-                    (None, Some(ago)) => today()? - i64::from(ago) * DAY_MS,
-                    (None, None) => today()?,
-                };
-                (
-                    Some(end - (i64::from(days) - 1) * DAY_MS),
-                    Some(end + DAY_MS),
-                )
-            }
-            None if args.days_ago.is_some() => {
-                return Err("days_ago moves a last_days period back; give last_days too.".into())
-            }
-            None => (
-                args.from.map(day).transpose()?,
-                args.to
-                    .map(|text| day(text).map(|start| start + DAY_MS))
-                    .transpose()?,
-            ),
-        }
-    };
-    Ok(ActivityFilter {
-        sport: args.sport.map(SportArg::sport),
-        from_unix_ms,
-        to_unix_ms,
-        min_distance_m: args.min_km.map(|km| km * 1000.0),
-        max_distance_m: args.max_km.map(|km| km * 1000.0),
-        min_duration_seconds: minutes(args.min_minutes)?,
-        max_duration_seconds: minutes(args.max_minutes)?,
-    })
+/// Minutes after midnight for HH:MM.
+fn parse_time(text: &str) -> Option<i64> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let hours: i64 = hours.parse().ok()?;
+    let minutes: i64 = minutes.parse().ok()?;
+    ((0..24).contains(&hours) && (0..60).contains(&minutes)).then_some(hours * 60 + minutes)
 }
 
-fn measure_name(measure: Measure) -> (&'static str, &'static str) {
-    match measure {
-        Measure::Count => ("count", "activities"),
-        Measure::TotalDistance => ("total_distance", "km"),
-        Measure::TotalDuration => ("total_duration", "minutes"),
-        Measure::LongestDistance => ("longest_distance", "km"),
-        Measure::LongestDuration => ("longest_duration", "minutes"),
-        Measure::MedianPace => ("median_pace", "seconds per km"),
-        Measure::MedianHeartRate => ("median_heart_rate", "bpm"),
-        Measure::TotalElevationGain => ("total_elevation_gain", "m"),
-    }
-}
-
-impl LibraryTools<'_> {
-    fn period(&mut self, measure: Measure, swims: bool, value: &MeasureValue) -> PeriodResult {
-        let shown = value.value.map(|raw| match measure {
-            Measure::TotalDistance | Measure::LongestDistance => round(raw / 1000.0, 2),
-            Measure::TotalDuration | Measure::LongestDuration => round(raw / 60.0, 1),
-            Measure::MedianPace | Measure::MedianHeartRate | Measure::TotalElevationGain => {
-                round(raw, 0)
-            }
-            Measure::Count => raw,
-        });
-        PeriodResult {
-            value: shown,
-            pace: (measure == Measure::MedianPace)
-                .then(|| value.value.map(|seconds| pace_text(seconds, swims)))
-                .flatten(),
-            longest: value.longest.as_ref().map(|row| self.longest(row)),
-            activities_used: value.used,
-            activities_without_data: value.missing,
-        }
-    }
-}
-
-/// The tools in the OpenAI-style shape that llama.cpp renders into the model's chat format.
-/// Parameters stay flat: small models handle nested objects poorly.
+/// The model's one tool, in the format the chat template takes.
 pub(super) fn tools_json() -> String {
-    // Order matters. llama.cpp's tool-call grammar lets an optional argument be followed only by
-    // arguments listed after it, and the model writes them in the order it sees. So list them as a
-    // person states a question: what, which sport, which period, how to compare or split, then
-    // distance and duration limits. `preserve_order` keeps this order in the JSON.
-    let sport = serde_json::json!({
-        "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Only this sport. Omit it for every sport."},
-    });
-    let period = serde_json::json!({
-        "last_days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "Only the last N days, counting today, such as 28 for the last four weeks."},
-        "months_ago": {"type": "integer", "minimum": 0, "maximum": 120, "description": "A calendar month: 0 for this month, 1 for last month. Use it alone, without other dates."},
-        "days_ago": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "Moves the last_days period back this many days, such as 28 for the four weeks before the last four."},
-        "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The first day to include, YYYY-MM-DD. Only for a date the athlete names."},
-        "to": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The last day to include, YYYY-MM-DD. Only for a date the athlete names."},
-    });
-    let ranges = serde_json::json!({
-        "min_km": {"type": "number", "minimum": 0, "description": "Only activities of at least this distance, in km."},
-        "max_km": {"type": "number", "minimum": 0, "description": "Only activities of at most this distance, in km."},
-        "min_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at least this many minutes."},
-        "max_minutes": {"type": "number", "minimum": 0, "description": "Only activities that lasted at most this many minutes."},
-    });
-    let merge = |parts: &[&serde_json::Value]| {
-        let mut properties = serde_json::Map::new();
-        for part in parts {
-            if let Some(part) = part.as_object() {
-                properties.extend(part.clone());
-            }
-        }
-        serde_json::Value::Object(properties)
-    };
-    let tool = |name: &str, description: &str, properties: serde_json::Value, required: &[&str]| {
+    // Order matters. llama.cpp's tool-call grammar writes the fields in the order listed here,
+    // so they follow how a person states a question: what, when, which sport, how much.
+    let sport = |description: &str| {
         serde_json::json!({
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": description.trim(),
-                "parameters": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required,
-                    "additionalProperties": false,
-                },
-            },
+            "anyOf": [{"type": "string", "enum": SportArg::NAMES}, {"type": "null"}],
+            "description": description,
         })
     };
-    serde_json::json!([
-        tool(
-            FIND_ACTIVITIES,
-            FIND_DESCRIPTION,
-            merge(&[
-                &sport,
-                &period,
-                &ranges,
-                &serde_json::json!({
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The most activities to list, newest first. The default is 10."},
-                }),
-            ]),
-            &[],
-        ),
-        tool(
-            READ_ACTIVITY,
-            READ_DESCRIPTION,
-            serde_json::json!({
-                "activity_id": {"type": "string", "description": "An activity id such as A1, from find_activities or compute_measure. Omit it to read the latest activity."},
-                "sport": {"type": "string", "enum": SportArg::NAMES, "description": "Without activity_id, read the latest activity of this sport."},
-                "max_samples": {"type": "integer", "minimum": 2, "maximum": 200, "description": "How many evenly spaced samples to return. The default is 20."},
-            }),
-            &[],
-        ),
-        tool(
-            SUMMARIZE_TRAINING,
-            SUMMARY_DESCRIPTION,
-            merge(&[
-                &sport,
-                &serde_json::json!({
-                    "weeks": {"type": "integer", "minimum": 1, "maximum": 52, "description": "How many recent weeks to summarize, also compared with the same number of weeks before. The default is 4."},
-                    "to": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The last day to include, YYYY-MM-DD. The default is today."},
-                }),
-            ]),
-            &[],
-        ),
-        tool(
-            COMPUTE_MEASURE,
-            COMPUTE_DESCRIPTION,
-            merge(&[
-                &serde_json::json!({
-                    "measure": {"type": "string", "enum": MeasureArg::NAMES, "description": "The measure to compute over the matching activities."},
-                }),
-                &sport,
-                &period,
-                &serde_json::json!({
-                    "compare_with_previous": {"type": "boolean", "description": "Also compute the period of the same length just before, with the same filters, to show a change. It needs last_days, or from and to."},
-                    "group_by": {"type": "string", "enum": GroupArg::NAMES, "description": "Also give the measure for each sport, recording device, week, or calendar month, with each group's share of the total when it adds up. With compare_with_previous, each group also gets its change."},
-                }),
-                &ranges,
-            ]),
-            &["measure"],
-        ),
-    ])
+    let activities = serde_json::json!({
+        "type": "object",
+        "description": "Activities recorded in a range of local dates, from every device. Totals cover every match.",
+        "properties": {
+            "kind": {"type": "string", "enum": ["activities"]},
+            "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
+            "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
+            "sport": sport("One sport, or null for all."),
+            "detail": {"type": "string", "enum": ["short", "full"], "description": format!("short: the count, date bounds, and totals by sport over every match (km, minutes, longest, median pace and heart rate, elevation gain), weekly volume, and the devices used with their dates. full: also one page of up to {PAGE_SIZE} activities, newest first.")},
+            "page": {"type": "integer", "minimum": 1, "description": "Which page a full read lists: 1 is the newest."},
+            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
+        },
+        "required": ["kind", "days", "end_date", "sport", "detail", "page", "compare_with_previous"],
+        "additionalProperties": false,
+    });
+    let detail = serde_json::json!({
+        "type": "object",
+        "description": "One recorded activity in depth: device, elevation gain, median heart rate, and evenly spaced samples of minute, km, heart rate, and altitude. When several match, nothing is read and the result lists them.",
+        "properties": {
+            "kind": {"type": "string", "enum": ["activity_detail"]},
+            "date": {"anyOf": [{"type": "string", "pattern": DATE_PATTERN}, {"type": "null"}], "description": "The activity's local date, or null for the most recent match."},
+            "sport": sport("Its sport, or null for any."),
+            "start_time": {"anyOf": [{"type": "string", "pattern": TIME_PATTERN}, {"type": "null"}], "description": "Its local start time, HH:MM, when several share a date; else null."},
+        },
+        "required": ["kind", "date", "sport", "start_time"],
+        "additionalProperties": false,
+    });
+    serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": READ_TRAINING_DATA,
+            "description": READ_DESCRIPTION.trim(),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "request": {
+                        "description": "The kind of data to read, with its filters.",
+                        "anyOf": [activities, detail],
+                    },
+                },
+                "required": ["request"],
+                "additionalProperties": false,
+            },
+        },
+    }])
     .to_string()
 }
 
@@ -1216,7 +763,51 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// Start of a UTC day in Unix milliseconds, from YYYY-MM-DD.
+/// How Unix times map to the athlete's calendar days. The app uses the Mac's time zone, so
+/// "today" and every date follow the athlete's clock; tests and evaluations use UTC, so their
+/// dates stay fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Calendar {
+    Local,
+    #[cfg(test)]
+    Utc,
+}
+
+impl Calendar {
+    /// The local clock time, as Unix milliseconds, at a Unix time.
+    pub(super) fn wall_ms(self, unix_ms: i64) -> i64 {
+        unix_ms + self.offset_ms(unix_ms)
+    }
+
+    /// The Unix time of a local clock time. In the hour that a clock change repeats or skips,
+    /// it may be an hour off.
+    fn unix_ms(self, wall_ms: i64) -> i64 {
+        wall_ms - self.offset_ms(wall_ms - self.offset_ms(wall_ms))
+    }
+
+    fn offset_ms(self, unix_ms: i64) -> i64 {
+        match self {
+            #[cfg(test)]
+            Self::Utc => 0,
+            Self::Local => {
+                use chrono::{Local, Offset, TimeZone};
+                chrono::DateTime::from_timestamp_millis(unix_ms)
+                    .map(|time| {
+                        let offset = Local.offset_from_utc_datetime(&time.naive_utc()).fix();
+                        i64::from(offset.local_minus_utc()) * 1000
+                    })
+                    .unwrap_or(0)
+            }
+        }
+    }
+
+    /// The calendar day of a Unix time, YYYY-MM-DD.
+    pub(super) fn date(self, unix_ms: i64) -> String {
+        date_string(self.wall_ms(unix_ms))
+    }
+}
+
+/// The start of a YYYY-MM-DD day, in milliseconds on the clock it is read in.
 fn parse_date(text: &str) -> Option<i64> {
     let mut parts = text.trim().splitn(3, '-');
     let year: i64 = parts.next()?.parse().ok()?;
@@ -1240,7 +831,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dates_round_trip_and_reject_impossible_days() {
+    fn local_dates_follow_the_macs_clock() {
+        use chrono::TimeZone;
+        // Mid-January and mid-July are outside every clock change.
+        for unix_ms in [1_768_478_400_000_i64, 1_784_116_800_000] {
+            let wall = Calendar::Local.wall_ms(unix_ms);
+            assert_eq!(
+                Calendar::Local.unix_ms(wall),
+                unix_ms,
+                "the two directions agree"
+            );
+            let expected = chrono::Local
+                .timestamp_millis_opt(unix_ms)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string();
+            assert_eq!(Calendar::Local.date(unix_ms), expected);
+        }
+        assert_eq!(Calendar::Utc.date(1_768_478_400_000), "2026-01-15");
+    }
+
+    #[test]
+    fn dates_and_times_round_trip_and_reject_impossible_values() {
         let start = parse_date("2026-03-01").unwrap();
         assert_eq!(date_string(start), "2026-03-01");
         assert_eq!(date_string(start + DAY_MS - 1), "2026-03-01");
@@ -1251,186 +863,56 @@ mod tests {
         );
         assert_eq!(parse_date("26-3-1"), None);
         assert_eq!(parse_date("2026-13-01"), None);
+        assert_eq!(parse_time("07:05"), Some(425));
+        assert_eq!(parse_time("24:00"), None);
         assert_eq!(pace_string(325.4, "per km"), "5:25 per km");
-    }
-
-    #[test]
-    fn last_days_count_back_from_today_and_the_previous_period_matches_its_length() {
-        let today = parse_date("2026-03-01");
-        let args = FilterArgs {
-            sport: None,
-            last_days: Some(28),
-            days_ago: None,
-            months_ago: None,
-            min_km: None,
-            max_km: None,
-            min_minutes: None,
-            max_minutes: None,
-            from: None,
-            to: None,
-        };
-        let window = filter(today, &args).unwrap();
-        assert_eq!(
-            window.from_unix_ms.map(date_string).as_deref(),
-            Some("2026-02-02")
-        );
-        assert_eq!(
-            window.to_unix_ms.map(date_string).as_deref(),
-            Some("2026-03-02"),
-            "today is included"
-        );
-        let previous = previous_period(&window).unwrap();
-        assert_eq!(
-            previous.from_unix_ms.map(date_string).as_deref(),
-            Some("2026-01-05")
-        );
-        assert_eq!(previous.to_unix_ms, window.from_unix_ms);
-        assert!(previous_period(&ActivityFilter::default()).is_err());
-        assert!(filter(None, &args).is_err(), "no silent date fallback");
-        assert_eq!(period_text(&window), "2026-02-02 to 2026-03-01");
-        assert_eq!(
-            period_text(&ActivityFilter {
-                to_unix_ms: window.to_unix_ms,
-                ..ActivityFilter::default()
-            }),
-            "all saved activities up to 2026-03-01",
-            "a bare to shows that it covers all history"
-        );
-        let before = FilterArgs {
-            to: Some("2026-02-01"),
-            ..args
-        };
-        let earlier = filter(today, &before).unwrap();
-        assert_eq!(
-            (earlier.from_unix_ms, earlier.to_unix_ms),
-            (previous.from_unix_ms, previous.to_unix_ms),
-            "last_days counts back from to"
-        );
-        let shifted = filter(
-            today,
-            &FilterArgs {
-                days_ago: Some(28),
-                ..args
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            (shifted.from_unix_ms, shifted.to_unix_ms),
-            (previous.from_unix_ms, previous.to_unix_ms),
-            "days_ago 28 gives the four weeks before the last four"
-        );
-        let month = |months_ago| {
-            filter(
-                today,
-                &FilterArgs {
-                    last_days: None,
-                    months_ago: Some(months_ago),
-                    ..args
-                },
-            )
-        };
-        let last_month = month(1).unwrap();
-        assert_eq!(
-            (
-                last_month.from_unix_ms.map(date_string),
-                last_month.to_unix_ms.map(|to| date_string(to - 1))
-            ),
-            (Some("2026-02-01".into()), Some("2026-02-28".into())),
-            "last month is February"
-        );
-        let january = month(2).unwrap();
-        assert_eq!(
-            january.from_unix_ms.map(date_string).as_deref(),
-            Some("2026-01-01")
-        );
-        let this_month = month(0).unwrap();
-        assert_eq!(
-            this_month
-                .to_unix_ms
-                .map(|to| date_string(to - 1))
-                .as_deref(),
-            Some("2026-03-01"),
-            "this month runs to today"
-        );
-        assert!(
-            filter(
-                today,
-                &FilterArgs {
-                    months_ago: Some(1),
-                    ..args
-                }
-            )
-            .is_err(),
-            "months_ago stands alone"
-        );
-        let both = FilterArgs {
-            from: Some("2026-01-01"),
-            ..args
-        };
-        assert!(filter(today, &both).is_err());
-    }
-
-    #[test]
-    fn arguments_are_closed_and_typed() {
-        assert!(parse::<FindArgs>(r#"{"sport":"cycling","limit":5}"#).is_ok());
-        assert!(parse::<FindArgs>(r#"{"sport":"curling"}"#).is_err());
-        assert!(parse::<FindArgs>(r#"{"surprise":true}"#).is_err());
-        assert!(parse::<ReadArgs>(r#"{"activity_id":"A1"}"#).is_ok());
-        assert!(
-            parse::<ReadArgs>(r#"{"sport":"running","max_samples":5}"#).is_ok(),
-            "without an id, it reads the latest activity"
-        );
-        assert!(parse::<ReadArgs>(r#"{"sport":"curling"}"#).is_err());
-        assert!(
-            parse::<ComputeArgs>(r#"{"measure":"total_distance","from":"2026-02-01"}"#).is_ok()
-        );
-        assert!(parse::<ComputeArgs>(r#"{"measure":"vo2max"}"#).is_err());
-        assert!(
-            parse::<ComputeArgs>(r#"{"measure":"count","compare_from":"2026-01-01"}"#).is_err(),
-            "one way to compare periods"
-        );
-        assert!(parse::<ComputeArgs>(r#"{"measure":"total_duration","group_by":"sport"}"#).is_ok());
-        assert!(parse::<ComputeArgs>(r#"{"measure":"count","group_by":"weekday"}"#).is_err());
         assert_eq!(pace_change_text(-20.4, false), "0:20 per km faster");
         assert_eq!(pace_change_text(100.0, true), "0:10 per 100 m slower");
         assert_eq!(pace_change_text(0.3, false), "about the same pace");
+    }
+
+    #[test]
+    fn the_one_read_is_closed_typed_and_fully_required() {
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#;
+        assert!(parse::<ReadArgs>(activities).is_ok());
+        assert!(parse::<ReadArgs>(
+            r#"{"request":{"kind":"activity_detail","date":null,"sport":"running","start_time":null}}"#
+        )
+        .is_ok());
+        for invalid in [
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
+            r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
+            r#"{"request":{"kind":"routes"}}"#,
+            r#"{"kind":"activities"}"#,
+        ] {
+            assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
+        }
+
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
         let tools = tools.as_array().unwrap();
-        let names: Vec<&str> = tools
-            .iter()
-            .map(|tool| tool["function"]["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                FIND_ACTIVITIES,
-                READ_ACTIVITY,
-                SUMMARIZE_TRAINING,
-                COMPUTE_MEASURE
-            ]
-        );
-        assert!(parse::<SummaryArgs>(r#"{"weeks":8}"#).is_ok());
-        assert!(parse::<SummaryArgs>(r#"{"sport":"running"}"#).is_ok());
-        assert!(parse::<SummaryArgs>(r#"{"measure":"count"}"#).is_err());
-        let compute_order: Vec<&String> = tools[3]["function"]["parameters"]["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect();
-        assert_eq!(
-            compute_order[..5],
-            ["measure", "sport", "last_days", "months_ago", "days_ago"],
-            "the grammar only allows later arguments, so the period follows the sport"
-        );
-        for tool in tools {
-            let parameters = &tool["function"]["parameters"]["properties"];
-            for (name, schema) in parameters.as_object().unwrap() {
+        assert_eq!(tools.len(), 1, "one tool");
+        assert_eq!(tools[0]["function"]["name"], READ_TRAINING_DATA);
+        let kinds = tools[0]["function"]["parameters"]["properties"]["request"]["anyOf"]
+            .as_array()
+            .unwrap();
+        for kind in kinds {
+            let properties = kind["properties"].as_object().unwrap();
+            let names: Vec<&String> = properties.keys().collect();
+            let required: Vec<&str> = kind["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap())
+                .collect();
+            assert_eq!(names, required, "every field is required, in schema order");
+            for (name, schema) in properties.iter().filter(|(name, _)| *name != "kind") {
                 assert!(
                     schema["description"]
                         .as_str()
                         .is_some_and(|text| !text.is_empty()),
-                    "{} parameter {name} needs a description",
-                    tool["function"]["name"]
+                    "{name} needs a description"
                 );
             }
         }

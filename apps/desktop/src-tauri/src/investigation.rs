@@ -485,7 +485,8 @@ fn clear_oldest_tool_result(messages: &mut [NativeChatMessage]) -> bool {
 /// prompt-writing guide. The tools and their descriptions live in `chat_tools`.
 pub(super) const CHAT_SYSTEM_PROMPT: &str = include_str!("../prompts/chat-native-system.md");
 /// A turn may call tools at most this many times before the model must reply.
-pub(super) const MAX_TOOL_CALLS: usize = 3;
+/// A guard against loops, not a budget: the context limit and the repeat check bound real work.
+pub(super) const MAX_TOOL_CALLS: usize = 8;
 
 /// The newest message as the model sees it: with today's date, so that "last week" has a
 /// meaning, placed after the history where a small model reads it reliably.
@@ -527,6 +528,7 @@ pub(super) fn run_training_chat_turn(
     let mut measured_citations = Vec::new();
     let mut listed_citations = Vec::new();
     let mut tool_calls = 0;
+    let mut calls_made = std::collections::HashSet::new();
     loop {
         let tool_use = if tool_calls < MAX_TOOL_CALLS {
             ToolUse::Allowed
@@ -584,6 +586,21 @@ pub(super) fn run_training_chat_turn(
         });
         for call in calls {
             tool_calls += 1;
+            // The same call again would only repeat a result the model already has.
+            let key = (
+                call.function.name.clone(),
+                call.function.arguments.trim().to_owned(),
+            );
+            if !calls_made.insert(key) {
+                messages.push(NativeChatMessage::Tool {
+                    tool_call_id: call.id,
+                    content: format!(
+                        "Error: {} was already called with these arguments; its result is above.",
+                        call.function.name
+                    ),
+                });
+                continue;
+            }
             let outcome = tools.call(&call.function.name, &call.function.arguments);
             if outcome.measured {
                 measured_citations.extend(outcome.citations);
@@ -602,16 +619,13 @@ pub(super) fn run_training_chat_turn(
     }
 }
 
-/// The chat's tools in the app: they open the encrypted library on first use, then run the
-/// core toolset on it.
+/// The chat's tool in the app: it opens the encrypted library on first use, then reads it.
 struct AppToolbox<'a> {
     app: &'a tauri::AppHandle,
     directory: &'a Path,
     operation: u64,
     started: Instant,
     progress: &'a Channel<TrainingChatProgress>,
-    aliases: crate::chat_tools::Aliases,
-    today: &'a str,
 }
 
 impl ChatToolbox for AppToolbox<'_> {
@@ -647,14 +661,8 @@ impl ChatToolbox for AppToolbox<'_> {
         let Some(library) = library_session.as_ref() else {
             return ToolCallOutcome::error("No activities are saved yet.");
         };
-        let mut tools = crate::chat_tools::LibraryTools::new(
-            library,
-            std::mem::take(&mut self.aliases),
-            self.today,
-        );
-        let outcome = tools.call(name, arguments);
-        self.aliases = tools.into_aliases();
-        outcome
+        crate::chat_tools::LibraryTools::new(library, crate::chat_tools::Calendar::Local)
+            .call(name, arguments)
     }
 }
 
@@ -754,7 +762,7 @@ pub(super) async fn training_chat(
                     crate::local_model::NativeChatError::Model(_) => ChatModelFailure::Failed,
                 })
         };
-        let today = crate::chat_tools::date_string(
+        let today = crate::chat_tools::Calendar::Local.date(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|elapsed| elapsed.as_millis() as i64)
@@ -766,8 +774,6 @@ pub(super) async fn training_chat(
             operation,
             started,
             progress: &progress,
-            aliases: crate::chat_tools::Aliases::default(),
-            today: &today,
         };
         run_training_chat_turn(&mut session, message, &today, &mut model_turn, &mut tools)
     })
@@ -1233,6 +1239,17 @@ mod tests {
         }
     }
 
+    /// `count` identical read_training_data calls, then `last`.
+    fn repeated_find_calls(
+        count: usize,
+        last: Result<NativeAssistantOutput, ChatModelFailure>,
+    ) -> Vec<Result<NativeAssistantOutput, ChatModelFailure>> {
+        std::iter::repeat_with(|| Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)))
+            .take(count)
+            .chain(std::iter::once(last))
+            .collect()
+    }
+
     /// Run one turn with scripted model outputs and return what the model saw on each call.
     fn scripted_turn(
         session: &mut TrainingChatSession,
@@ -1248,7 +1265,7 @@ mod tests {
         let mut seen = Vec::new();
         let mut tool_uses = Vec::new();
         let mut tools =
-            crate::chat_tools::LibraryTools::new(library, Default::default(), "2026-03-01");
+            crate::chat_tools::LibraryTools::new(library, crate::chat_tools::Calendar::Utc);
         let response = run_training_chat_turn(
             session,
             message.into(),
@@ -1270,24 +1287,25 @@ mod tests {
     }
 
     #[test]
-    fn measured_replies_cite_what_the_tools_used_and_the_model_sees_aliases() {
+    fn replies_cite_what_the_read_used_and_the_model_sees_no_ids() {
         let directory = tempfile::tempdir().unwrap();
         let (library, source_ids) = synthetic_library(directory.path(), 6);
         let mut session = TrainingChatSession::default();
+        let read = |request: &str| {
+            Ok(tool_call_with(
+                crate::chat_tools::READ_TRAINING_DATA,
+                &format!(r#"{{"request":{request}}}"#),
+            ))
+        };
 
         let (response, seen, _) = scripted_turn(
             &mut session,
             &library,
             "How was my last run?",
             vec![
-                Ok(tool_call_with(
-                    crate::chat_tools::FIND_ACTIVITIES,
-                    r#"{"limit":2}"#,
-                )),
-                Ok(tool_call_with(
-                    crate::chat_tools::READ_ACTIVITY,
-                    r#"{"activity_id":"A1"}"#,
-                )),
+                read(
+                    r#"{"kind":"activity_detail","date":null,"sport":"running","start_time":null}"#,
+                ),
                 Ok(text_reply("It was a steady 1 km.")),
             ],
         );
@@ -1306,7 +1324,6 @@ mod tests {
             [newest],
             "only the activity the answer read"
         );
-        assert_eq!(seen.len(), 3);
         let NativeChatMessage::System { content: system } = &seen[0][0] else {
             panic!("the first message is the system prompt");
         };
@@ -1314,89 +1331,101 @@ mod tests {
             !system.contains("Today is"),
             "the date changes, so it is not in the prompt"
         );
-        let Some(NativeChatMessage::User { content: newest }) = seen[0].last() else {
+        let Some(NativeChatMessage::User { content: message }) = seen[0].last() else {
             panic!("the newest message is the user's");
         };
-        assert_eq!(newest, "Today is 2026-03-01.\n\nHow was my last run?");
+        assert_eq!(message, "Today is 2026-03-01.\n\nHow was my last run?");
         let Some(NativeChatMessage::Tool {
-            content: listed, ..
+            content: detail, ..
         }) = seen[1].last()
         else {
-            panic!("the model should see the list");
-        };
-        assert!(listed.contains("\"id\":\"A1\""));
-        assert!(
-            listed.contains("Showing the newest 2 of 6."),
-            "a cut list says how to see more"
-        );
-        assert!(
-            listed.contains("\"device\":\"manufacturer 1, product "),
-            "the model sees the recording device"
-        );
-        assert!(
-            !source_ids.iter().any(|id| listed.contains(id.as_str())),
-            "the model sees aliases, not source hashes"
-        );
-
-        let (response, _, _) = scripted_turn(
-            &mut session,
-            &library,
-            "What did I do recently?",
-            vec![
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(text_reply("Six short runs.")),
-            ],
-        );
-        let TrainingChatResponse::Turn { reply, .. } = response else {
-            panic!("a listing turn should show a reply");
-        };
-        let mut listed_ids = reply.citations.clone();
-        listed_ids.sort();
-        let mut all = source_ids.clone();
-        all.sort();
-        assert_eq!(listed_ids, all, "a listing answer cites what it listed");
-
-        let (_, seen, _) = scripted_turn(
-            &mut session,
-            &library,
-            "How is my time split across sports?",
-            vec![
-                Ok(tool_call_with(
-                    crate::chat_tools::COMPUTE_MEASURE,
-                    r#"{"measure":"total_duration","group_by":"sport"}"#,
-                )),
-                Ok(text_reply("All running.")),
-            ],
-        );
-        let Some(NativeChatMessage::Tool { content: split, .. }) = seen[1].last() else {
-            panic!("the model should see the split");
+            panic!("the model should see the activity");
         };
         assert!(
-            split.contains("\"groups\":[{\"group\":\"running\"")
-                && split.contains("\"share_percent\":100.0"),
-            "one sport holds the whole share: {split}"
+            detail.contains(r#""date":"2023-11-20","start_time":"22:13""#)
+                && detail.contains(r#""device":"manufacturer 1, product "#)
+                && detail.contains(r#""samples":["#),
+            "the latest run in depth, named by its date and time: {detail}"
+        );
+        assert!(
+            !source_ids.iter().any(|id| detail.contains(id.as_str())) && !detail.contains("\"id\""),
+            "the model sees no IDs"
         );
 
         let (response, seen, _) = scripted_turn(
             &mut session,
             &library,
-            "How am I doing?",
+            "What did I do that week?",
             vec![
-                Ok(tool_call(crate::chat_tools::SUMMARIZE_TRAINING)),
-                Ok(text_reply("You have been running.")),
+                read(
+                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"detail":"full","page":1,"compare_with_previous":false}"#,
+                ),
+                Ok(text_reply("Six short runs.")),
+            ],
+        );
+        let TrainingChatResponse::Turn { reply, .. } = response else {
+            panic!("a read turn should show a reply");
+        };
+        let mut cited = reply.citations.clone();
+        cited.sort();
+        let mut all = source_ids.clone();
+        all.sort();
+        assert_eq!(
+            cited, all,
+            "totals cover every match, so the answer cites them all"
+        );
+        let Some(NativeChatMessage::Tool { content: week, .. }) = seen[1].last() else {
+            panic!("the model should see the week");
+        };
+        assert!(
+            week.contains(r#""count":6"#)
+                && week.contains(r#""longest":{"date":"#)
+                && week.contains("Page 1 of 1, newest first."),
+            "totals and one page of rows: {week}"
+        );
+
+        let (_, seen, _) = scripted_turn(
+            &mut session,
+            &library,
+            "And compared with the days before?",
+            vec![
+                read(
+                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","detail":"short","page":1,"compare_with_previous":true}"#,
+                ),
+                Ok(text_reply("Busier.")),
             ],
         );
         let Some(NativeChatMessage::Tool {
-            content: summary, ..
+            content: compared, ..
         }) = seen[1].last()
         else {
-            panic!("the model should see the summary");
+            panic!("the model should see the comparison");
         };
         assert!(
-            summary.contains("\"saved_activities\":6") && summary.contains("\"previous\":{"),
-            "the summary covers recent weeks, the weeks before, and the history: {summary}"
+            compared.contains(r#""previous":{"from":"2023-11-13","to":"2023-11-16","count":2}"#)
+                && compared.contains(r#""change_from_previous":{"count":2"#),
+            "the range just before, with each total's change: {compared}"
         );
-        assert!(matches!(response, TrainingChatResponse::Turn { .. }));
+
+        let (_, seen, _) = scripted_turn(
+            &mut session,
+            &library,
+            "Did I run this month?",
+            vec![
+                read(
+                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","detail":"short","page":1,"compare_with_previous":false}"#,
+                ),
+                Ok(text_reply("Not since November 2023.")),
+            ],
+        );
+        let Some(NativeChatMessage::Tool { content: empty, .. }) = seen[1].last() else {
+            panic!("the model should see the empty range");
+        };
+        assert!(
+            empty.contains(r#""count":0"#)
+                && empty.contains(r#""before_range":[{"sport":"running","date":"2023-11-20""#),
+            "an empty range points to the newest runs before it: {empty}"
+        );
 
         let (_, seen, _) = scripted_turn(
             &mut session,
@@ -1464,14 +1493,17 @@ mod tests {
             &mut session,
             &library,
             "Compare my runs.",
-            vec![
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(text_reply("Here is what I found.")),
-            ],
+            repeated_find_calls(MAX_TOOL_CALLS, Ok(text_reply("Here is what I found."))),
         );
         assert_eq!(seen.len(), MAX_TOOL_CALLS + 1);
+        let Some(NativeChatMessage::Tool { content, .. }) = seen[2].last() else {
+            panic!("the model should see the repeat check");
+        };
+        assert_eq!(
+            content,
+            "Error: read_training_data was already called with these arguments; its result is above.",
+            "a repeated call is not run again"
+        );
         assert_eq!(
             tool_uses.last(),
             Some(&ToolUse::ReplyOnly),
@@ -1489,12 +1521,10 @@ mod tests {
             &mut session,
             &library,
             "Compare my rides.",
-            vec![
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
-            ],
+            repeated_find_calls(
+                MAX_TOOL_CALLS,
+                Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
+            ),
         );
         assert!(
             matches!(
@@ -1512,7 +1542,7 @@ mod tests {
             &library,
             "Look at everything.",
             vec![
-                Ok(tool_call(crate::chat_tools::FIND_ACTIVITIES)),
+                Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
                 Err(ChatModelFailure::ContextFull),
                 Ok(text_reply("Here is a short answer.")),
             ],

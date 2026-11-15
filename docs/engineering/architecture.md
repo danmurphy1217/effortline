@@ -62,8 +62,11 @@ These rules extend [Data and evidence](#data-and-evidence) to the later layers:
 
 ### Toolset
 
-M1 replaces the single running comparison with three read tools in `crates/effortline-core/src/toolset.rs` (built in M1-6). The chat registers them as model tools with closed, typed arguments in `apps/desktop/src-tauri/src/chat_tools.rs` (M1-8). The desktop layer turns dates into time bounds, maps source IDs to short aliases for the model, and formats results; the core owns every rule:
+M1 replaces the single running comparison with three read tools in `crates/effortline-core/src/toolset.rs` (built in M1-6). The chat registers them as model tools with closed, typed arguments in `apps/desktop/src-tauri/src/chat_tools.rs` (M1-8). The desktop layer turns dates into time bounds on the athlete's local calendar (the Mac's time zone; UTC in tests and evaluations), passes the core a local-clock function for month and day groups, maps source IDs to short aliases for the model, and formats results; the core owns every rule:
 
+The model sees one tool built on these, `read_training_data` (D11): an `activities` read calls `read_activities`, which gives totals over every match, weekly volume, devices, and rows, and an `activity_detail` read calls `read_activity`. The core functions below remain the building blocks.
+
+- **Read activities:** every activity in a time range, of one sport when given, with each sport's totals, longest effort, medians, and elevation gain, the period of the same length before when asked for, and, for an empty range, the newest matches before it.
 - **Find activities:** filter by sport, date range or the last N days, and simple ranges. Return activity summaries and source IDs.
 - **Read an activity:** return one summary and bounded, downsampled samples with their coverage.
 - **Compute:** run one measure from a closed list over a selection, such as a median, a total, or a two-period comparison. The comparison can be the period of the same length just before. Return the value, its coverage, its citations, and the analysis version. A longest measure cites only the activity that set it. The measures are count, total distance, total duration, longest distance, longest duration, median pace, median heart rate (activities with at least 10 heart-rate samples), and total elevation gain (sum of rises between samples, no smoothing). A test pins every measure to `ANALYSIS_VERSION`, so a rule change must bump it.

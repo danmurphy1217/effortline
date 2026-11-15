@@ -133,9 +133,10 @@ pub struct FoundActivities {
     pub activities: Vec<ActivityRow>,
     /// How many activities matched before the limit.
     pub matching: usize,
-    /// When nothing matches in the period, the newest activity before it that matches the other
-    /// filters, so a search for the latest activity over too short a period still finds it.
-    pub latest_before_period: Option<ActivityRow>,
+    /// When nothing matches in the period, the newest activities before it that match the other
+    /// filters, newest first and at most the limit, so a search over too short or too recent a
+    /// period still finds the latest ones.
+    pub before_period: Vec<ActivityRow>,
 }
 
 /// Find saved activities that match a filter, newest first.
@@ -153,7 +154,7 @@ pub fn find_activities(
         .iter()
         .filter(|activity| filter.matches(activity))
         .collect();
-    let latest_before_period = match filter.from_unix_ms {
+    let before_period = match filter.from_unix_ms {
         Some(from) if matching.is_empty() => {
             let outside_period = ActivityFilter {
                 from_unix_ms: None,
@@ -162,10 +163,14 @@ pub fn find_activities(
             };
             overviews
                 .iter()
-                .find(|activity| activity.start_unix_ms < from && outside_period.matches(activity))
+                .filter(|activity| {
+                    activity.start_unix_ms < from && outside_period.matches(activity)
+                })
+                .take(limit)
                 .map(ActivityRow::from)
+                .collect()
         }
-        _ => None,
+        _ => Vec::new(),
     };
     Ok(FoundActivities {
         activities: matching
@@ -174,7 +179,7 @@ pub fn find_activities(
             .map(|activity| ActivityRow::from(*activity))
             .collect(),
         matching: matching.len(),
-        latest_before_period,
+        before_period,
     })
 }
 
@@ -314,7 +319,7 @@ pub enum Grouping {
     Device,
     /// 7-day blocks that end at the selection's end, or at the last selected day.
     Week,
-    /// UTC calendar months.
+    /// Calendar months in the athlete's time zone.
     Month,
 }
 
@@ -356,12 +361,15 @@ const SPORTS: [Sport; 9] = [
 ];
 
 /// Compute one measure for each group in a selection that has activities. Sports keep a fixed
-/// order, devices their order of first use, and weeks and months run oldest first.
+/// order, devices their order of first use, and weeks and months run oldest first. `wall_ms`
+/// gives the athlete's local clock time, as Unix milliseconds, for a Unix time; the platform
+/// adapter supplies it, so months and days follow the athlete's time zone.
 pub fn compute_grouped(
     library: &ActivityLibrary,
     measure: Measure,
     selection: &ActivityFilter,
     grouping: Grouping,
+    wall_ms: &dyn Fn(i64) -> i64,
 ) -> Result<Vec<GroupValue>, ToolError> {
     selection.validate()?;
     let overviews = library.activity_overviews()?;
@@ -373,7 +381,11 @@ pub fn compute_grouped(
     let week_end = selection.to_unix_ms.unwrap_or_else(|| {
         selected
             .last()
-            .map(|activity| (activity.start_unix_ms.div_euclid(DAY_MS) + 1) * DAY_MS)
+            .map(|activity| {
+                // The end of that activity's local day.
+                let wall = wall_ms(activity.start_unix_ms);
+                activity.start_unix_ms + DAY_MS - wall.rem_euclid(DAY_MS)
+            })
             .unwrap_or_default()
     });
     let key_of = |activity: &ActivityOverview| match grouping {
@@ -384,7 +396,7 @@ pub fn compute_grouped(
                 - (week_end - activity.start_unix_ms + WEEK_MS - 1).div_euclid(WEEK_MS) * WEEK_MS,
         },
         Grouping::Month => {
-            let (year, month) = utc_year_month(activity.start_unix_ms);
+            let (year, month) = civil_year_month(wall_ms(activity.start_unix_ms));
             GroupKey::Month { year, month }
         }
     };
@@ -448,8 +460,8 @@ pub fn change(after: &MeasureValue, before: &MeasureValue) -> Option<Change> {
 
 const DAY_MS: i64 = 86_400_000;
 
-/// The UTC year and month of a Unix millisecond time (proleptic Gregorian).
-fn utc_year_month(unix_ms: i64) -> (i64, u32) {
+/// The year and month of a millisecond time, read as UTC (proleptic Gregorian).
+fn civil_year_month(unix_ms: i64) -> (i64, u32) {
     let z = unix_ms.div_euclid(DAY_MS) + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z - era * 146_097;
@@ -481,6 +493,7 @@ pub struct SportSummary {
     pub longest_distance: MeasureValue,
     pub median_pace: MeasureValue,
     pub median_heart_rate: MeasureValue,
+    pub elevation_gain: MeasureValue,
 }
 
 /// Training volume in one 7-day block.
@@ -573,6 +586,96 @@ pub fn summarize_training(
     })
 }
 
+/// The most weeks a read of activities gives week by week; a longer range gives totals only, to
+/// keep the result small.
+pub const MAX_WEEKLY_VOLUME_WEEKS: i64 = 13;
+/// How many activities before an empty range a read of activities names.
+const BEFORE_RANGE_ACTIVITIES: usize = 5;
+
+/// Activities in one range of time, with totals over every match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivitiesRead {
+    /// Totals by sport, weekly volume when the range is short enough, and the citations.
+    pub range: PeriodSummary,
+    /// The range of the same length just before, when asked for.
+    pub previous: Option<PeriodSummary>,
+    /// Recording devices in the range, and in the range before when asked for, over every sport,
+    /// in order of first use. A device change is about the recordings, so a sport does not hide it.
+    pub devices: Vec<DeviceUse>,
+    /// Every match, newest first.
+    pub activities: Vec<ActivityRow>,
+    /// When nothing matches, the newest matching activities before the range, newest first.
+    pub before_range: Vec<ActivityRow>,
+    pub analysis_version: u32,
+}
+
+/// Read the activities that start in `[from_unix_ms, to_unix_ms)`, of `sport` when given.
+pub fn read_activities(
+    library: &ActivityLibrary,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    sport: Option<Sport>,
+    compare_with_previous: bool,
+) -> Result<ActivitiesRead, ToolError> {
+    if from_unix_ms >= to_unix_ms {
+        return Err(ToolError::InvalidRequest("date range"));
+    }
+    let span = to_unix_ms - from_unix_ms;
+    let weeks = if span <= MAX_WEEKLY_VOLUME_WEEKS * WEEK_MS {
+        ((span + WEEK_MS - 1) / WEEK_MS) as u32
+    } else {
+        0
+    };
+    let mut overviews = library.activity_overviews()?;
+    overviews.reverse();
+    let devices_from = if compare_with_previous {
+        from_unix_ms - span
+    } else {
+        from_unix_ms
+    };
+    let devices = device_uses(overviews.iter().filter(|activity| {
+        activity.start_unix_ms >= devices_from && activity.start_unix_ms < to_unix_ms
+    }));
+    overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
+    let range = period_summary(library, &overviews, from_unix_ms, to_unix_ms, weeks)?;
+    let previous = compare_with_previous
+        .then(|| {
+            period_summary(
+                library,
+                &overviews,
+                from_unix_ms - span,
+                from_unix_ms,
+                weeks,
+            )
+        })
+        .transpose()?;
+    let newest_first = overviews.iter().rev();
+    let activities: Vec<ActivityRow> = newest_first
+        .clone()
+        .filter(|activity| {
+            activity.start_unix_ms >= from_unix_ms && activity.start_unix_ms < to_unix_ms
+        })
+        .map(ActivityRow::from)
+        .collect();
+    let before_range = if activities.is_empty() {
+        newest_first
+            .filter(|activity| activity.start_unix_ms < from_unix_ms)
+            .take(BEFORE_RANGE_ACTIVITIES)
+            .map(ActivityRow::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(ActivitiesRead {
+        range,
+        previous,
+        devices,
+        activities,
+        before_range,
+        analysis_version: ANALYSIS_VERSION,
+    })
+}
+
 /// Each device's first and last use and its number of activities; `activities` are oldest first.
 fn device_uses<'a>(activities: impl Iterator<Item = &'a ActivityOverview>) -> Vec<DeviceUse> {
     let mut devices: Vec<DeviceUse> = Vec::new();
@@ -629,6 +732,7 @@ fn period_summary(
             longest_distance: value(Measure::LongestDistance)?,
             median_pace: value(Measure::MedianPace)?,
             median_heart_rate: value(Measure::MedianHeartRate)?,
+            elevation_gain: value(Measure::TotalElevationGain)?,
         });
     }
     let weeks = (0..i64::from(weeks))

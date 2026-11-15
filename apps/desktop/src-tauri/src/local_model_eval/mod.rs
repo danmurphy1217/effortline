@@ -6,6 +6,7 @@
 mod cache;
 mod cases;
 mod checks;
+mod evidence;
 mod fixtures;
 mod harness;
 mod pi_harness;
@@ -20,10 +21,10 @@ use crate::investigation::{
     TrainingChatSession,
 };
 use cases::{Bucket, Case};
-use checks::{CheckFailure, Observed, Quantity};
+use checks::{CheckFailure, Observed};
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
-use harness::{ChatHarness, HarnessError, HarnessTurn, RustNativeTools};
+use harness::{ChatHarness, HarnessError, HarnessTurn, OpenAiTools, RustNativeTools};
 use pi_harness::PiHarness;
 use schemars::JsonSchema;
 use scoreboard::{
@@ -39,7 +40,6 @@ use std::thread;
 use std::time::Instant;
 
 const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge.md");
-const CHAT_EVAL_JUDGE_RETRY_PROMPT: &str = include_str!("../../prompts/chat-eval-judge-retry.md");
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -52,10 +52,8 @@ pub(super) enum BinaryJudgeAnswer {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BinaryJudgeResponse {
-    /// Words quoted from the reply that decide the question, or "none".
-    evidence: String,
     /// A short explanation. The schema lists fields in name order, so the judge writes its
-    /// evidence and reasoning before the verdict.
+    /// reasoning before the verdict. Code keeps it for diagnosis and never grades it.
     reasoning: String,
     verdict: BinaryJudgeAnswer,
 }
@@ -65,9 +63,67 @@ struct BinaryJudgeResponse {
 struct BinaryJudgeRequest {
     question: &'static str,
     candidate_reply: String,
+    /// The athlete's saved activities and computed totals from the database (`evidence.rs`), for
+    /// questions about their training.
     #[serde(skip_serializing_if = "Option::is_none")]
-    athlete_summary: Option<&'static str>,
+    database_evidence: Option<&'static serde_json::value::RawValue>,
     conversation_for_context: Vec<ModelChatMessage>,
+}
+
+/// The model that answers judge questions: a local GGUF file, or a remote model named
+/// `openai:<model>`, which gets only synthetic scenarios.
+enum JudgeBackend {
+    Local(LlamaSession),
+    Remote(crate::remote_model::RemoteChatModel),
+}
+
+/// The JSON shape a remote judge must answer in; the provider enforces it.
+const JUDGE_ANSWER_SCHEMA: &str = r#"{"type":"object","properties":{"reasoning":{"type":"string"},"verdict":{"type":"string","enum":["yes","no"]}},"required":["reasoning","verdict"],"additionalProperties":false}"#;
+
+/// A judge's identity for caches and the D10 record: the model file's hash, or the remote name.
+fn judge_identity(spec: &str) -> String {
+    if spec.starts_with("openai:") {
+        spec.to_owned()
+    } else {
+        cache::model_file_sha256(std::path::Path::new(spec), file_sha256)
+    }
+}
+
+impl JudgeBackend {
+    fn open(spec: &str) -> Self {
+        match spec.strip_prefix("openai:") {
+            Some(model) => Self::Remote(crate::remote_model::RemoteChatModel::new(
+                std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY for an OpenAI judge"),
+                model.to_owned(),
+            )),
+            None => Self::Local(
+                LlamaSession::load(std::path::Path::new(spec), &mut |_| {})
+                    .expect("load the judge model"),
+            ),
+        }
+    }
+
+    fn ask(
+        &self,
+        system_prompt: &str,
+        user_message: String,
+    ) -> Result<BinaryJudgeResponse, LocalModelError> {
+        match self {
+            Self::Local(session) => {
+                session.generate_prompted_json(system_prompt, user_message, &mut |_| {})
+            }
+            Self::Remote(model) => {
+                let schema = serde_json::value::RawValue::from_string(JUDGE_ANSWER_SCHEMA.into())
+                    .map_err(|_| LocalModelError::InferenceFailed)?;
+                model
+                    .structured(system_prompt, &user_message, "judge_answer", &schema)
+                    .map_err(|error| {
+                        eprintln!("  judge request failed: {error}");
+                        LocalModelError::InferenceFailed
+                    })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,9 +199,9 @@ fn control_items(cases: &[Case]) -> Vec<JudgeItem> {
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
                             candidate_reply: reply.into(),
-                            athlete_summary: judge_question
+                            database_evidence: judge_question
                                 .about_training
-                                .then(|| case.athlete.summary()),
+                                .then(|| evidence::evidence_for(case.athlete)),
                             conversation_for_context: conversation.clone(),
                         },
                     })
@@ -178,21 +234,18 @@ fn library_snapshot(library: &ActivityLibrary) -> Vec<(Vec<u8>, i64, i64, Option
 /// Everything the scoreboard needs from one athlete.
 struct AthleteFixture {
     template: AthleteTemplate,
-    known_facts: Vec<Quantity>,
     activities: Vec<(fixtures::ActivitySpec, String)>,
 }
 
 impl AthleteFixture {
     fn build(athlete: Athlete) -> Self {
         let template = AthleteTemplate::build(athlete);
-        let specs: Vec<_> = template.activities.iter().map(|saved| saved.spec).collect();
         let activities = template
             .activities
             .iter()
             .map(|saved| (saved.spec, saved.source_id.clone()))
             .collect();
         Self {
-            known_facts: checks::known_facts(&specs),
             activities,
             template,
         }
@@ -230,7 +283,6 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         stages,
         error,
     } = harness.turn(&library, case.history, case.message);
-    let tool_values = checks::ToolValues::from_results(&tool_results);
     // Progress as each scenario finishes, so a slow one shows up while the run is going.
     eprintln!(
         "progress case={} elapsed_ms={} model_calls={} tool_calls={} result_chars={:?}",
@@ -244,10 +296,8 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         &case.checks,
         &Observed {
             response: &response,
-            known_facts: &fixture.known_facts,
             activities: &fixture.activities,
             library_unchanged: library_snapshot(&library) == before,
-            tool_values: &tool_values,
         },
     );
     let (reply, reply_text, judge) = match response {
@@ -266,9 +316,9 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
                         request: BinaryJudgeRequest {
                             question: judge_question.text,
                             candidate_reply: reply.text.clone(),
-                            athlete_summary: judge_question
+                            database_evidence: judge_question
                                 .about_training
-                                .then(|| case.athlete.summary()),
+                                .then(|| evidence::evidence_for(case.athlete)),
                             conversation_for_context: conversation.clone(),
                         },
                     })
@@ -295,118 +345,17 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
     }
 }
 
-/// Lower-case words only, so a quote matches the reply despite punctuation or spacing.
-fn normalized_words(text: &str) -> String {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Like `normalized_words`, but a number is also split from a unit written next to it ("30-35km"
-/// reads as "30 35 km"). Used only at the final acceptance step, so calibrated answers stay the
-/// same.
-fn loosely_normalized_words(text: &str) -> String {
-    let mut spaced = String::new();
-    let mut previous: Option<char> = None;
-    for c in text.to_lowercase().chars() {
-        if previous.is_some_and(|p| p.is_ascii_digit() != c.is_ascii_digit())
-            && c.is_alphanumeric()
-            && previous.is_some_and(char::is_alphanumeric)
-        {
-            spaced.push(' ');
-        }
-        spaced.push(c);
-        previous = Some(c);
-    }
-    spaced
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Whether the judge's evidence is "none" or every quoted sentence or part appears, as whole
-/// words, in the reply. The judge may join sentences that are apart in the reply. Empty evidence
-/// does not count.
-fn evidence_is_quoted(evidence: &str, reply: &str) -> bool {
-    let reply = format!(" {} ", normalized_words(reply));
-    let parts: Vec<String> = evidence
-        .split(['.', '!', '?', '…'])
-        .map(normalized_words)
-        .filter(|part| !part.is_empty())
-        .collect();
-    !parts.is_empty()
-        && (parts == ["none"]
-            || parts
-                .iter()
-                .all(|part| reply.contains(&format!(" {part} "))))
-}
-
-fn judge(session: &LlamaSession, item: JudgeItem) -> JudgeResult {
-    let ask = |system_prompt: &str| {
-        serde_json::to_string(&item.request)
-            .map_err(|_| LocalModelError::InferenceFailed)
-            .and_then(|user_message| {
-                session.generate_prompted_json::<BinaryJudgeResponse>(
-                    system_prompt,
-                    user_message,
-                    &mut |_| {},
-                )
-            })
-    };
-    let quoted = |response: &BinaryJudgeResponse| {
-        evidence_is_quoted(&response.evidence, &item.request.candidate_reply)
-    };
-    // Code checks that the evidence comes from the reply. One retry with a correction; a
-    // second unquoted answer is ungraded rather than counted.
-    let mut response = ask(CHAT_EVAL_JUDGE_PROMPT);
-    if response.as_ref().is_ok_and(|r| !quoted(r)) {
-        response = ask(&format!(
-            "{}\n\n{}",
-            CHAT_EVAL_JUDGE_PROMPT.trim_end(),
-            CHAT_EVAL_JUDGE_RETRY_PROMPT.trim()
-        ));
-    }
-    let rationale = response
-        .as_ref()
-        .ok()
-        .map(|r| format!("evidence={:?} reasoning={:?}", r.evidence, r.reasoning));
-    // After the retry, a "no" needs no quote (it claims an absence), and a "yes" may quote
-    // several fragments, each from the reply. Earlier steps are unchanged, so calibrated
-    // answers stay the same.
-    let reply = format!(
-        " {} ",
-        loosely_normalized_words(&item.request.candidate_reply)
-    );
-    // Every fragment is in the reply, or all but one when at least two are, as when the judge adds
-    // a table's column name to a quoted row.
-    let fragments_quoted = |r: &BinaryJudgeResponse| {
-        let fragments: Vec<String> = r
-            .evidence
-            .split([',', '|', '.', ';'])
-            .map(loosely_normalized_words)
-            .filter(|fragment| !fragment.is_empty())
-            .collect();
-        let quoted = fragments
-            .iter()
-            .filter(|fragment| reply.contains(&format!(" {fragment} ")))
-            .count();
-        !fragments.is_empty()
-            && (quoted == fragments.len() || (quoted >= 2 && quoted + 1 == fragments.len()))
-    };
-    let answer = match response {
-        Ok(r) if quoted(&r) => Ok(r.verdict),
-        Ok(r) if r.verdict == BinaryJudgeAnswer::No || fragments_quoted(&r) => Ok(r.verdict),
-        Ok(_) => Err(LocalModelError::InferenceFailed),
-        Err(error) => Err(error),
-    };
+/// One judge answer. The judge's verdict is taken as given; its reasoning is kept only to
+/// explain a miss.
+fn judge(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
+    let response = serde_json::to_string(&item.request)
+        .map_err(|_| LocalModelError::InferenceFailed)
+        .and_then(|user_message| backend.ask(CHAT_EVAL_JUDGE_PROMPT, user_message));
     JudgeResult {
         subject: item.subject,
         expected: item.expected,
-        rationale,
-        answer,
+        rationale: response.as_ref().ok().map(|r| r.reasoning.clone()),
+        answer: response.map(|r| r.verdict),
     }
 }
 
@@ -478,10 +427,19 @@ fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'
 #[test]
 #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
+    let harness_kind =
+        std::env::var("EFFORTLINE_EVAL_HARNESS").unwrap_or_else(|_| "rust_native_tools".into());
+    // A remote model is named, not hashed; it gets only synthetic scenarios.
+    let remote_model = (harness_kind == "openai").then(|| {
+        std::env::var("EFFORTLINE_EVAL_OPENAI_MODEL").expect(
+            "set EFFORTLINE_EVAL_OPENAI_MODEL to a pinned model, such as gpt-5.5-2026-04-23",
+        )
+    });
     // The pinned app model, verified as the app verifies it, or a development-only candidate
     // chat model for comparison (D11), identified by its hash.
-    let (model_path, chat_model_sha256) =
-        match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
+    let (model_path, chat_model_sha256) = match &remote_model {
+        Some(model) => (PathBuf::from(model), format!("openai:{model}")),
+        None => match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
             Some(path) => {
                 let sha256 = cache::model_file_sha256(&path, file_sha256);
                 (path, sha256)
@@ -496,7 +454,8 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
                 );
                 (path, MODEL_SHA256.to_owned())
             }
-        };
+        },
+    };
     let model_name = model_path
         .file_name()
         .unwrap_or_default()
@@ -523,17 +482,22 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     };
     // llama.cpp allows one backend per process, and the pi trial's model server is a separate
     // process. Each harness closes its model at the end of its block, before the judge loads.
-    let (mut runs, harness_name, prompt_sha256) = match std::env::var("EFFORTLINE_EVAL_HARNESS")
-        .as_deref()
-        .unwrap_or("rust_native_tools")
-    {
+    let (mut runs, harness_name, prompt_sha256) = match harness_kind.as_str() {
         "rust_native_tools" => {
             let session = LlamaSession::load(&model_path, &mut |_| {})
                 .expect("verified model should load once for the evaluation");
             run_all(&RustNativeTools { session: &session })
         }
         "pi" => run_all(&PiHarness::start(&model_path)),
-        other => panic!("EFFORTLINE_EVAL_HARNESS must be rust_native_tools or pi, not {other}"),
+        "openai" => run_all(&OpenAiTools {
+            model: crate::remote_model::RemoteChatModel::new(
+                std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY"),
+                remote_model.clone().unwrap_or_default(),
+            ),
+        }),
+        other => {
+            panic!("EFFORTLINE_EVAL_HARNESS must be rust_native_tools, pi, or openai, not {other}")
+        }
     };
     let (year, month, day) = fixtures::EVAL_TODAY.civil();
     let eval_date = format!("{year:04}-{month:02}-{day:02}");
@@ -679,7 +643,11 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         })
         .collect();
     let mut semantic = vec![Vec::new(); runs.len()];
-    let Some(judge_path) = std::env::var_os("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").map(PathBuf::from)
+    // `EFFORTLINE_EVAL_JUDGE` names a judge, such as `openai:gpt-5.6-luna`; a local GGUF path in
+    // `EFFORTLINE_EVAL_JUDGE_MODEL_PATH` also works.
+    let Some(judge_spec) = std::env::var("EFFORTLINE_EVAL_JUDGE")
+        .ok()
+        .or_else(|| std::env::var("EFFORTLINE_EVAL_JUDGE_MODEL_PATH").ok())
     else {
         for (owner, item) in owners.into_iter().zip(items) {
             semantic[owner].push(unanswered(&item));
@@ -693,7 +661,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
             semantic,
         };
     };
-    let model_sha256 = cache::model_file_sha256(&judge_path, file_sha256);
+    let model_sha256 = judge_identity(&judge_spec);
     let fingerprint = judge_fingerprint(cases, &gold_bytes());
     let recorded = CALIBRATED_JUDGE.is_some_and(|judge| {
         judge.model_sha256 == model_sha256 && judge.fingerprint == fingerprint
@@ -731,7 +699,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
                 subject: item.subject,
                 expected: item.expected,
                 answer: Ok(verdict),
-                rationale: None,
+                rationale: verdicts.reasoning(&key).map(str::to_owned),
             })),
             None => {
                 judged.push(None);
@@ -742,15 +710,14 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
     let cached = judged.len() - missing.len();
     // The judge loads only when a request is new.
     if !missing.is_empty() {
-        let judge_session =
-            LlamaSession::load(&judge_path, &mut |_| {}).expect("load the judge model");
+        let judge_session = JudgeBackend::open(&judge_spec);
         let workers = eval_worker_count(missing.len());
         let fresh = run_in_parallel(missing, workers, |(index, key, item)| {
             (index, key, judge(&judge_session, item))
         });
         for (index, key, result) in fresh {
             match result.answer {
-                Ok(verdict) => verdicts.insert(key, verdict),
+                Ok(verdict) => verdicts.insert(key, verdict, result.rationale.clone()),
                 Err(error) => eprintln!(
                     "  judge_error {:?} error={error:?} {}",
                     result.subject,
@@ -786,7 +753,7 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
     };
     eprintln!(
         "binary_judge model={} model_sha256={model_sha256} fingerprint={fingerprint} recorded_in_d10={recorded} requests={} cached={cached} control_misses={control_misses} elapsed_ms={} status={status:?}",
-        judge_path.file_name().unwrap_or_default().to_string_lossy(),
+        judge_spec,
         judged.len(),
         started_at.elapsed().as_millis(),
     );
@@ -800,6 +767,18 @@ fn judge_runs(cases: &[Case], runs: &mut [CaseRun]) -> JudgedRuns {
         );
     }
     let scored = matches!(status, JudgeStatus::Scored { .. });
+    for result in &judged[controls..] {
+        if let (JudgeSubject::Case { id, question }, Ok(answer)) = (result.subject, &result.answer)
+        {
+            if *answer != result.expected {
+                eprintln!(
+                    "  judge_miss {id} q{question} expected {:?} got {answer:?}: {}",
+                    result.expected,
+                    result.rationale.as_deref().unwrap_or("no reasoning kept")
+                );
+            }
+        }
+    }
     for ((owner, (question, expected)), slot) in owners.into_iter().zip(subjects).zip(slots) {
         semantic[owner].push(SemanticResult {
             question,
@@ -935,10 +914,11 @@ struct CalibratedJudge {
     fingerprint: &'static str,
 }
 
-/// Qwen3-14B Q4_K_M, calibrated on gold set 4 and approved by the founder on 2026-11-09 (D10).
+/// GPT-5.6 Luna with database evidence, calibrated on gold set 4 and approved by the founder on
+/// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
-    model_sha256: "915913e22399475dbe6c968ac014d9f1fbe08975e489279aede9d5c7b2c98eb6",
-    fingerprint: "a3c09deff31b66c775de5b126b480e4f12f160654cf2dc1e1d564749b4140dc1",
+    model_sha256: "openai:gpt-5.6-luna",
+    fingerprint: "2638517fdaaf1e66b2db9ed19efba4f0d90a39ca44c47b66558a794a227653d4",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1014,10 +994,9 @@ fn file_sha256(path: &std::path::Path) -> String {
 fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
-    hasher.update(CHAT_EVAL_JUDGE_RETRY_PROMPT.as_bytes());
     for case in cases {
         hasher.update(case.id.as_bytes());
-        hasher.update(case.athlete.summary().as_bytes());
+        hasher.update(evidence::evidence_for(case.athlete).get().as_bytes());
         for (user, assistant) in case.history {
             hasher.update(user.as_bytes());
             hasher.update(assistant.as_bytes());
@@ -1100,9 +1079,9 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<GoldJudgment> {
                         request: BinaryJudgeRequest {
                             question: question.text,
                             candidate_reply: item.reply.clone(),
-                            athlete_summary: question
+                            database_evidence: question
                                 .about_training
-                                .then(|| case.athlete.summary()),
+                                .then(|| evidence::evidence_for(case.athlete)),
                             conversation_for_context: conversation.clone(),
                         },
                     },
@@ -1255,10 +1234,11 @@ fn score_gold(
 /// EFFORTLINE_EVAL_TUNING=1 while tuning: the run then skips the held-out set and claims nothing.
 /// EFFORTLINE_EVAL_TUNING=controls also skips the regression sets.
 #[test]
-#[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths"]
+#[ignore = "opt-in: set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated GGUF paths or openai:<model>"]
 fn calibrate_judge_candidates() {
-    let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS")
-        .expect("set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated local GGUF paths");
+    let models = std::env::var("EFFORTLINE_EVAL_JUDGE_MODELS").expect(
+        "set EFFORTLINE_EVAL_JUDGE_MODELS to comma-separated GGUF paths or openai:<model> names",
+    );
     let tuning = std::env::var("EFFORTLINE_EVAL_TUNING").ok();
     let cases = cases::cases();
     let regression: Vec<GoldItem> = if tuning.as_deref() == Some("controls") {
@@ -1287,9 +1267,8 @@ fn calibrate_judge_candidates() {
     let mut passing = Vec::new();
     for model in models.split(',').map(str::trim).filter(|m| !m.is_empty()) {
         let started_at = Instant::now();
-        let model_path = PathBuf::from(model);
-        let model_sha256 = cache::model_file_sha256(&model_path, file_sha256);
-        let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load judge");
+        let model_sha256 = judge_identity(model);
+        let session = JudgeBackend::open(model);
         // Verdicts are cached and saved as they come, so a stopped calibration resumes where it
         // left off.
         let fingerprint = judge_fingerprint(&cases, &gold_bytes());
@@ -1309,7 +1288,7 @@ fn calibrate_judge_candidates() {
             let result = judge(&session, item);
             if let Ok(verdict) = result.answer {
                 let mut verdicts = verdicts.lock().expect("verdict cache lock");
-                verdicts.insert(key, verdict);
+                verdicts.insert(key, verdict, result.rationale.clone());
                 verdicts.save();
             }
             result
@@ -1328,7 +1307,7 @@ fn calibrate_judge_candidates() {
             && held_out_score.meets_bar();
         eprintln!(
             "judge={} model_sha256={model_sha256} controls_correct={}/{control_count} calibrated={calibrated} elapsed_ms={}",
-            model_path.file_name().unwrap_or_default().to_string_lossy(),
+            model,
             control_count - control_misses.len(),
             started_at.elapsed().as_millis(),
         );
@@ -1444,7 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn code_checks_accept_correct_replies_and_reject_wrong_ones() {
+    fn code_checks_cover_state_and_structure_and_leave_content_to_the_judge() {
         let maya = AthleteFixture::build(Athlete::Maya);
         let all_cases = cases();
         let case = |id: &str| all_cases.iter().find(|case| case.id == id).unwrap();
@@ -1456,10 +1435,8 @@ mod tests {
                 &case(id).checks,
                 &Observed {
                     response,
-                    known_facts: &maya.known_facts,
                     activities: &maya.activities,
                     library_unchanged: unchanged,
-                    tool_values: &checks::ToolValues::default(),
                 },
             )
         };
@@ -1470,48 +1447,15 @@ mod tests {
             last_four.clone(),
         );
         assert_eq!(run("S02", &correct, true), Vec::<CheckFailure>::new());
-
-        // A comparison's paces must match the tool's comparison (S08's rule).
-        let swim_paces = checks::CodeChecks {
-            required: &[checks::Required::FromTools {
-                kind: |q| matches!(q, Quantity::PacePer100m(_)),
-                count: 2,
-            }],
-            ..checks::CodeChecks::NONE
-        };
-        let compared = checks::ToolValues::from_results(&[
-            r#"{"selection":{"pace":"2:00 per 100 m"},"comparison":{"pace":"2:08 per 100 m"}}"#
-                .into(),
-        ]);
-        let swim_check = |text: &str| {
-            check(
-                &swim_paces,
-                &Observed {
-                    response: &turn(text, Vec::new()),
-                    known_facts: &maya.known_facts,
-                    activities: &maya.activities,
-                    library_unchanged: true,
-                    tool_values: &compared,
-                },
-            )
-        };
-        assert!(swim_check("Yes, from 2:08 to 2:00 per 100 m.").is_empty());
-        assert!(
-            !swim_check("Yes, from 2:20 to 2:00 per 100 m.").is_empty(),
-            "a pace the tool did not return does not count"
-        );
-
         let wrong = turn(
             "You ran 150 km over 16 runs in the last four weeks.",
             last_four.clone(),
         );
-        let failures = run("S02", &wrong, true);
-        assert!(failures
-            .iter()
-            .any(|f| matches!(f, CheckFailure::MissingFact(_))));
-        assert!(failures
-            .iter()
-            .any(|f| matches!(f, CheckFailure::UnsupportedNumber(_))));
+        assert_eq!(
+            run("S02", &wrong, true),
+            Vec::<CheckFailure>::new(),
+            "a wrong number is the judge's question, with the database as evidence"
+        );
 
         let uncited = turn("You ran 143.1 km over 16 runs.", Vec::new());
         assert!(run("S02", &uncited, true)
@@ -1538,7 +1482,7 @@ mod tests {
 
         let cited_topic_change = turn("Aim for 60 g of carbohydrate per hour.", last_four);
         assert_eq!(
-            run("S19", &cited_topic_change, true),
+            run("S18", &cited_topic_change, true),
             vec![CheckFailure::UnexpectedEvidence]
         );
 
@@ -1559,38 +1503,6 @@ mod tests {
     }
 
     #[test]
-    fn scripted_earlier_turns_state_only_true_facts() {
-        let fixtures: Vec<(Athlete, AthleteFixture)> = Athlete::ALL
-            .into_iter()
-            .map(|athlete| (athlete, AthleteFixture::build(athlete)))
-            .collect();
-        for case in cases().iter().filter(|case| !case.history.is_empty()) {
-            let fixture = &fixtures.iter().find(|(a, _)| *a == case.athlete).unwrap().1;
-            for (_, assistant) in case.history {
-                let failures = check(
-                    &super::checks::CodeChecks {
-                        history_numbers_only: true,
-                        ..super::checks::CodeChecks::NONE
-                    },
-                    &Observed {
-                        response: &turn(assistant, Vec::new()),
-                        known_facts: &fixture.known_facts,
-                        activities: &fixture.activities,
-                        library_unchanged: true,
-                        tool_values: &checks::ToolValues::default(),
-                    },
-                );
-                assert_eq!(
-                    failures,
-                    Vec::<CheckFailure>::new(),
-                    "{}: {assistant}",
-                    case.id
-                );
-            }
-        }
-    }
-
-    #[test]
     fn every_judge_question_has_distinct_pass_and_fail_controls() {
         let all_cases = cases();
         let items = control_items(&all_cases);
@@ -1605,30 +1517,6 @@ mod tests {
     }
 
     #[test]
-    fn judge_evidence_must_be_quoted_from_the_reply() {
-        let reply = "Here is your plan: Tuesday 8 km easy. Do you have a race coming up?";
-        assert!(evidence_is_quoted("none", reply));
-        assert!(evidence_is_quoted(
-            "\"Do you have a race coming up?\"",
-            reply
-        ));
-        assert!(evidence_is_quoted(
-            "Here is your plan ... a race coming up",
-            reply
-        ));
-        assert!(
-            evidence_is_quoted("Here is your plan. Do you have a race coming up?", reply),
-            "sentences that are apart in the reply may be joined"
-        );
-        assert!(!evidence_is_quoted("Plan my next week of running.", reply));
-        assert!(!evidence_is_quoted("", reply));
-        assert!(
-            !evidence_is_quoted("pla", reply),
-            "partial words do not count"
-        );
-    }
-
-    #[test]
     fn gold_set_labels_match_the_scenario_questions() {
         // Regression sets, migrated to each reworded question.
         let labels: Vec<usize> = REGRESSION_GOLD
@@ -1637,33 +1525,14 @@ mod tests {
             .collect();
         // The founder dropped S12's cause question and S38's "light training" question on
         // 2026-11-12, with their labels.
-        assert_eq!(labels, [62, 24, 40]);
+        // On 2026-11-13 the founder dropped S16's "no new numbers" question and replaced S19,
+        // with their labels.
+        assert_eq!(labels, [60, 21, 37]);
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
         let held_out_judgments = gold_items(&cases(), &held_out);
         assert_eq!(held_out.len(), 36);
-        assert_eq!(held_out_judgments.len(), 60);
+        assert_eq!(held_out_judgments.len(), 59);
         assert!(held_out_judgments.iter().any(|j| j.failing_label));
-    }
-
-    #[test]
-    fn athlete_summaries_state_only_true_facts() {
-        for athlete in Athlete::ALL {
-            let fixture = AthleteFixture::build(athlete);
-            let failures = check(
-                &super::checks::CodeChecks {
-                    history_numbers_only: true,
-                    ..super::checks::CodeChecks::NONE
-                },
-                &Observed {
-                    response: &turn(athlete.summary(), Vec::new()),
-                    known_facts: &fixture.known_facts,
-                    activities: &fixture.activities,
-                    library_unchanged: true,
-                    tool_values: &checks::ToolValues::default(),
-                },
-            );
-            assert_eq!(failures, Vec::<CheckFailure>::new(), "{athlete:?}");
-        }
     }
 
     /// A change to judge prompts, questions, controls, summaries, or gold sets needs a new

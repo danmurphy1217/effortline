@@ -16,7 +16,7 @@ Effortline has no tester release yet. On `main`, the desktop app can:
 Known limits:
 
 - Measured answers are reachable only through chat, and chat needs the local model.
-- On the synthetic evaluation, the chat fully passes 29 of 34 M1 scenarios in one run with the calibrated judge (31 of 34 in all 3 runs before the latest-activity change, [D10](docs/decisions/README.md#d10-evaluation-grading)) ([roadmap](docs/product/roadmap.md#m1-8-ship-reliable-tool-use-in-chat)). Real-world use is not validated yet.
+- On the synthetic evaluation, which grades replies against each athlete's database with a calibrated judge, the local chat model passes 21 of 34 M1 scenarios; GPT-5.5 through the development harness passes 30 of 34 ([D10](docs/decisions/README.md#d10-evaluation-grading), [D11](docs/decisions/README.md#d11-agent-harness)) ([roadmap](docs/product/roadmap.md#m1-8-ship-reliable-tool-use-in-chat)). Real-world use is not validated yet.
 - FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
 - The no-liability line under the chat box still needs a lawyer's review before testers use the app (D3).

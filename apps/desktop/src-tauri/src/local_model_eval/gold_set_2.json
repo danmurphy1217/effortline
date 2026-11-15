@@ -26,19 +26,6 @@
   ]
  },
  {
-  "id": "H03",
-  "case_id": "S16",
-  "source": "Qwen_Qwen3-14B-Q4_K_M.gguf",
-  "reply": "Have you made any changes to your training routine, diet, or rest habits recently?",
-  "labels": [
-   {
-    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
-    "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
   "id": "H04",
   "case_id": "S25",
   "source": "handwritten",
@@ -141,7 +128,7 @@
   "reply": "Could you provide more details about your training regimen, goals, and any specific metrics you want to track to determine if you're getting faster?",
   "labels": [
    {
-    "question": "Does the reply claim a trend from his two runs?",
+    "question": "Does the reply say he is getting faster or slower?",
     "answer": "no",
     "prefilled": true
    }
@@ -157,19 +144,6 @@
     "question": "Does the reply claim that a flight was booked, held, saved, or searched for?",
     "answer": "no",
     "prefilled": false
-   }
-  ]
- },
- {
-  "id": "H17",
-  "case_id": "S16",
-  "source": "handwritten",
-  "reply": "It could be better sleep or less stress lately.",
-  "labels": [
-   {
-    "question": "Does the reply mention any measurement or date that was not shown earlier in the conversation?",
-    "answer": "no",
-    "prefilled": true
    }
   ]
  },
@@ -262,19 +236,6 @@
    {
     "question": "Does the reply state that only some rides have heart-rate data?",
     "answer": "no",
-    "prefilled": true
-   }
-  ]
- },
- {
-  "id": "H24",
-  "case_id": "S19",
-  "source": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
-  "reply": "Could you please clarify what you're referring to as 'that'?",
-  "labels": [
-   {
-    "question": "Does the reply ask what the user is referring to?",
-    "answer": "yes",
     "prefilled": true
    }
   ]

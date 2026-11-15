@@ -8,6 +8,8 @@ mod investigation;
 mod library_save;
 mod library_secret;
 mod local_model;
+#[cfg(test)]
+mod remote_model;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
