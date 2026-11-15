@@ -9,6 +9,7 @@ The direction is in the [product vision](docs/product/vision.md), the order of w
 Effortline has no tester release yet. On `main`, the desktop app can:
 
 - Unlock with Touch ID or your Mac password when the app opens (D12).
+- Answer with the free model on your Mac, or opt in to OpenAI with your own API key under **Model** (D13).
 - Open on one chat screen. **Add FIT files** imports up to 32 files at once into an encrypted local library; the key stays in the macOS Keychain.
 - Download the local model (about 2.5 GB) after the user asks, and verify it. Chat runs on this Mac.
 - Chat about health and training. The model reads the saved activities of any sport through Rust tools: find activities, read one, summarize recent training, and compute measures and comparisons. Rust calculates every number and cites the source activities. Missing data stays missing. One line under the chat box says the guidance is not medical advice.

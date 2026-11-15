@@ -71,7 +71,8 @@ The app has one chat screen; the single-file preview was removed on 2026-11-12. 
 2. Select **Add FIT files** and choose FIT files kept outside the repository. If Keychain asks, select **Deny** and confirm the import reports a key-access error. Try again and allow access; confirm the summary line counts the added activities.
 3. Quit and reopen the app; unlock again. Add the same files again; confirm they are reported as already saved, with no duplicates.
 4. Cancel the picker, and try an invalid FIT file. Neither should add an activity.
-5. Install the model if needed, then ask "How was my training this week?" and "Tell me about my latest run." Confirm both replies use the saved activities, the second without a follow-up question, and that each reply appears as it is written.
+5. Open **Model**, paste an OpenAI API key, and save it. A wrong key should say OpenAI did not accept it. With a real key, ask a question and confirm the reply; then choose **Use the model on this Mac** and **Remove my key**, and confirm the chat uses the local model again.
+6. Install the model if needed, then ask "How was my training this week?" and "Tell me about my latest run." Confirm both replies use the saved activities, the second without a follow-up question, and that each reply appears as it is written.
 
 ### Synthetic activity cleanup
 

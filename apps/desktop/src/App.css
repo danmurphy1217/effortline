@@ -82,6 +82,68 @@ button:focus-visible {
   height: 100%;
 }
 
+/* Model panel (D13) */
+
+.model-panel {
+  max-width: 44rem;
+  margin: 0.75rem auto 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.model-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.model-panel h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.model-choice {
+  margin: 0.5rem 0 0;
+  font-weight: 500;
+}
+
+.model-notice {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.model-key {
+  flex: 1 1 16rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Lock screen */
 
 .lock {

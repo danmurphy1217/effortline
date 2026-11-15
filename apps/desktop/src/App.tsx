@@ -32,6 +32,13 @@ import {
   trainingChatErrorMessage,
   type InvestigationProgress,
 } from "./investigation";
+import {
+  getRemoteModelStatus,
+  remoteSettingsMessage,
+  saveRemoteApiKey,
+  switchToLocalModel,
+  type RemoteModelStatus,
+} from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import "./App.css";
 
@@ -168,7 +175,113 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
+/** Which model answers: the free local one, or OpenAI with the athlete's own key (D13). */
+function ModelPanel({
+  remote,
+  onChange,
+  onClose,
+}: {
+  remote: RemoteModelStatus | null;
+  onChange: (status: RemoteModelStatus) => void;
+  onClose: () => void;
+}) {
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const usingOpenAi = remote?.enabled === true;
+
+  async function run(action: () => Promise<RemoteModelStatus>) {
+    setSaving(true);
+    setMessage(null);
+    try {
+      onChange(await action());
+      setApiKey("");
+    } catch (error) {
+      setMessage(remoteSettingsMessage(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="model-panel" aria-label="Model">
+      <div className="model-panel-header">
+        <h2>Model</h2>
+        <button type="button" className="quiet small" onClick={onClose}>
+          Done
+        </button>
+      </div>
+      <p className="model-choice">
+        {usingOpenAi
+          ? "Using OpenAI with your API key."
+          : "Using the model on this Mac. It is free and private: nothing leaves your Mac."}
+      </p>
+      <p className="model-notice">
+        With your own OpenAI API key, answers are usually better. When it is on,
+        each message sends your question and the training data Effortline reads
+        to answer it (dates, sports, distances, times, paces, heart rate, and
+        elevation) to OpenAI, which charges your account. Your FIT files and
+        saved library stay on this Mac, and your key stays in your Mac&apos;s
+        Keychain.
+      </p>
+      {usingOpenAi ? (
+        <div className="model-actions">
+          <button
+            type="button"
+            className="quiet"
+            disabled={saving}
+            onClick={() => void run(() => switchToLocalModel(false))}
+          >
+            Use the model on this Mac
+          </button>
+          <button
+            type="button"
+            className="quiet"
+            disabled={saving}
+            onClick={() => void run(() => switchToLocalModel(true))}
+          >
+            Remove my key
+          </button>
+        </div>
+      ) : (
+        <form
+          className="model-actions"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(() => saveRemoteApiKey(apiKey));
+          }}
+        >
+          <input
+            type="password"
+            className="model-key"
+            placeholder="Paste your OpenAI API key"
+            autoComplete="off"
+            spellCheck={false}
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            aria-label="OpenAI API key"
+          />
+          <button
+            type="submit"
+            className="primary"
+            disabled={saving || apiKey.trim().length === 0}
+          >
+            {saving ? "Checking…" : "Save key and use OpenAI"}
+          </button>
+        </form>
+      )}
+      {message && (
+        <p role="alert" className="install-error">
+          {message}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function Chat() {
+  const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
+  const [showModelPanel, setShowModelPanel] = useState(false);
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -190,8 +303,21 @@ function Chat() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const transcriptEnd = useRef<HTMLDivElement>(null);
   const importing = importState.status === "running";
-  const modelReady = modelStatus?.installed === true;
+  const modelReady =
+    modelStatus?.installed === true || remote?.enabled === true;
   const canSend = modelReady && !chatBusy && !importing;
+
+  useEffect(() => {
+    let active = true;
+    void getRemoteModelStatus()
+      .then((status) => {
+        if (active) setRemote(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -432,8 +558,23 @@ function Chat() {
           >
             New chat
           </button>
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => setShowModelPanel((shown) => !shown)}
+            aria-expanded={showModelPanel}
+          >
+            Model
+          </button>
         </div>
       </header>
+      {showModelPanel && (
+        <ModelPanel
+          remote={remote}
+          onChange={setRemote}
+          onClose={() => setShowModelPanel(false)}
+        />
+      )}
 
       <section className="import-status" aria-label="Import" aria-live="polite">
         {importState.status === "running" && (
@@ -595,7 +736,17 @@ function Chat() {
             </form>
           ) : modelStatus || modelError ? (
             <div className="install-panel">
-              <p>Install the local model to chat. It runs on this Mac.</p>
+              <p>
+                Install the local model to chat. It runs on this Mac. Or{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => setShowModelPanel(true)}
+                >
+                  use OpenAI with your own key
+                </button>
+                .
+              </p>
               {modelInstalling ? (
                 <div className="install-progress">
                   <progress

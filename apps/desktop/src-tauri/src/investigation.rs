@@ -138,6 +138,14 @@ pub(super) enum TrainingChatError {
     ModelNotInstalled,
     ModelUnavailable,
     UnsafeModelResponse,
+    /// The athlete chose the remote model, but its key cannot be read (D13).
+    RemoteKeyMissing,
+    /// The provider did not accept the athlete's key.
+    RemoteKeyRejected,
+    /// The provider says the key reached its usage limit.
+    RemoteLimit,
+    /// The provider could not be reached or did not answer.
+    RemoteUnavailable,
 }
 
 #[derive(Default)]
@@ -461,6 +469,16 @@ pub(super) enum ChatModelFailure {
     Failed,
     /// The conversation and tool results do not fit the model's context.
     ContextFull,
+    /// The remote model failed (D13).
+    Remote(RemoteFailure),
+}
+
+/// Why a remote model turn failed, in the athlete's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemoteFailure {
+    KeyRejected,
+    Limit,
+    Unavailable,
 }
 
 /// What the model sees in place of a tool result cleared to make room.
@@ -538,6 +556,13 @@ pub(super) fn run_training_chat_turn(
         let output = match model(&messages, tool_use) {
             Ok(output) => output,
             Err(ChatModelFailure::Busy) => return error(TrainingChatError::Busy),
+            Err(ChatModelFailure::Remote(failure)) => {
+                return error(match failure {
+                    RemoteFailure::KeyRejected => TrainingChatError::RemoteKeyRejected,
+                    RemoteFailure::Limit => TrainingChatError::RemoteLimit,
+                    RemoteFailure::Unavailable => TrainingChatError::RemoteUnavailable,
+                })
+            }
             // Clear old tool results, oldest first, until the conversation fits.
             Err(ChatModelFailure::ContextFull) if clear_oldest_tool_result(&mut messages) => {
                 continue
@@ -707,7 +732,18 @@ pub(super) async fn training_chat(
         let model_path = directory
             .join("models")
             .join(crate::local_model::MODEL_FILE_NAME);
-        if !model_path.exists() {
+        // The athlete's own remote model, when they chose it (D13); otherwise the local model.
+        let remote = match crate::remote_settings::active_remote_model(&app) {
+            Some(Ok(model)) => Some(model),
+            Some(Err(_)) => {
+                return TrainingChatResponse::Error {
+                    version: VERSION,
+                    code: TrainingChatError::RemoteKeyMissing,
+                }
+            }
+            None => None,
+        };
+        if remote.is_none() && !model_path.exists() {
             return TrainingChatResponse::Error {
                 version: VERSION,
                 code: TrainingChatError::ModelNotInstalled,
@@ -726,7 +762,32 @@ pub(super) async fn training_chat(
             report_stage(&app, operation, started, &progress, stage);
         };
         let tools_json = crate::chat_tools::tools_json();
-        let mut model_turn = |messages: &[NativeChatMessage], tool_use| {
+        let mut remote_turn = |messages: &[NativeChatMessage], tool_use| {
+            report_stage(
+                &app,
+                operation,
+                started,
+                &progress,
+                InvestigationStage::GeneratingExplanation,
+            );
+            let Some(model) = remote.as_ref() else {
+                return Err(ChatModelFailure::Failed);
+            };
+            model
+                .respond(messages, &tools_json, tool_use)
+                .map_err(|failure| {
+                    ChatModelFailure::Remote(match failure {
+                        crate::remote_model::RemoteModelError::Status(401 | 403, _) => {
+                            RemoteFailure::KeyRejected
+                        }
+                        crate::remote_model::RemoteModelError::Status(429, _) => {
+                            RemoteFailure::Limit
+                        }
+                        _ => RemoteFailure::Unavailable,
+                    })
+                })
+        };
+        let mut local_turn = |messages: &[NativeChatMessage], tool_use| {
             let Ok(_model_guard) = model_state.operation.try_lock() else {
                 return Err(ChatModelFailure::Busy);
             };
@@ -775,7 +836,12 @@ pub(super) async fn training_chat(
             started,
             progress: &progress,
         };
-        run_training_chat_turn(&mut session, message, &today, &mut model_turn, &mut tools)
+        let model_turn: &mut ChatModelTurn<'_> = if remote.is_some() {
+            &mut remote_turn
+        } else {
+            &mut local_turn
+        };
+        run_training_chat_turn(&mut session, message, &today, model_turn, &mut tools)
     })
     .await
     {
