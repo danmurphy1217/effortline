@@ -46,10 +46,10 @@ impl Provider {
 /// A remote model the app offers (founder, 2026-11-14). Each provider's default comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum RemoteModelId {
-    #[serde(rename = "gpt-6.1-sol")]
-    Gpt61Sol,
     #[serde(rename = "gpt-6.1-terra")]
     Gpt61Terra,
+    #[serde(rename = "gpt-6.1-sol")]
+    Gpt61Sol,
     #[serde(rename = "gpt-6-luna")]
     Gpt6Luna,
     #[serde(rename = "claude-opus-5-5")]
@@ -62,8 +62,8 @@ pub(crate) enum RemoteModelId {
 
 impl RemoteModelId {
     pub(crate) const ALL: [Self; 6] = [
-        Self::Gpt61Sol,
         Self::Gpt61Terra,
+        Self::Gpt61Sol,
         Self::Gpt6Luna,
         Self::ClaudeOpus55,
         Self::ClaudeSonnet55,
