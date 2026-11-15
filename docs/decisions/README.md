@@ -12,15 +12,16 @@ This log records product decisions that set guarantees, scope, or milestone gate
 | [D6](#d6-free-with-donations) | Free, with a donation link; revisit charging later | Approved 2026-10-29 |
 | [D7](#d7-free-form-questions) | No supported-question list; users ask anything | Approved 2026-10-29 |
 | [D8](#d8-entry-point-for-a-supported-question) | Entry point for a supported question | Closed; replaced by D7 and D11 |
-| [D9](#d9-agent-scope) | A partner for health, exercise, and training; not a general assistant | Approved 2026-10-29 |
+| [D9](#d9-agent-scope) | A partner for health, exercise, and training; not a general assistant | Approved 2026-10-29; quiet turns 2026-11-13 |
 | [D10](#d10-evaluation-grading) | Code checks for state; a calibrated judge with database evidence for content | Approved 2026-10-29; judge and evidence 2026-11-13 |
 | [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Decided 2026-11-09: native tool calling in Rust |
 | [D12](#d12-app-lock) | Lock the app at launch with Touch ID or the Mac password | Approved 2026-11-12 |
+| [D13](#d13-optional-remote-model-with-the-athletes-own-key) | Optional remote model with the athlete's own API key; the local model stays the free default | Approved 2026-11-13; OpenAI and Anthropic 2026-11-14 |
 
 ## D1. Local-first floor
 
 - **Decision:** Effortline always works offline, with no account, and never sends athlete data for remote inference. This floor is permanent. Later optional features may respond to user feedback. Each one needs its own approved decision, is off by default, and states what leaves the device.
-- **Now:** no remote models and no bring-your-own API key. The local model needs no key.
+- **Now:** the local model is the default and needs no key. An athlete may opt in to a remote model with their own API key (D13); nothing is sent before they do.
 - **Blocks:** any network data flow, including M5 and M6, until a decision approves it.
 
 ## D2. Every endurance athlete
@@ -62,6 +63,7 @@ This log records product decisions that set guarantees, scope, or milestone gate
 ## D9. Agent scope
 
 - **Decision:** the agent is a useful, lively partner for questions about health, exercise, and training. It is not a general personal assistant. Coaching limits follow D3. Saved personal skills come after M2.
+- **Quiet turns (founder, 2026-11-13):** when a message only acknowledges or thanks the agent for its last reply, such as "thanks" or "ok", the agent says nothing. A greeting, a question, or a request always gets an answer: these open an exchange, and an acknowledgment closes one. The model replies with the marker `NO_REPLY`, and the app shows no reply. Chat models rarely give an empty reply, so a named marker is the reliable signal; it is the common pattern in agent frameworks. On scenarios S39 to S42, the local Qwen3-4B passed 12 of 12 runs and GPT-5.5 passed 8 of 8.
 
 ## D10. Evaluation grading
 
@@ -142,3 +144,13 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **Decision (founder, 2026-11-12):** Effortline locks at launch. Its own lock screen asks macOS for Touch ID, with the Mac password as the fallback, before the app reads the library key. The founder chose this over an Effortline password, which would lose the library if forgotten, and over no lock.
 - **Scope:** the lock guards the app on an unlocked Mac. It adds no encryption: the random library key stays in the login Keychain, and the Keychain adapter refuses to read it until the person unlocks. A Mac without a login password opens without the sheet. The app stays unlocked until it quits.
 - **Why:** development builds made macOS ask for the login keychain password after each rebuild, because each build has a new ad-hoc signature. The founder asked for Effortline's own lock in place of that dialog. Release validation must confirm that the signed app then reads its key without a Keychain prompt.
+
+## D13. Optional remote model with the athlete's own key
+
+- **Decision (founder, 2026-11-13):** the local model stays the free default. An opt-in setting uses a remote model with the athlete's own API key. It is one system: the same prompt, tool, Rust, and evaluation; only the model differs. On the evaluation, GPT-5.5 passed 30 of 34 M1 scenarios and the local Qwen3-4B-Instruct-2507 21 of 34 (D11), and the founder did not want a separate design for local and remote models.
+- **What is sent:** only when the athlete turns it on, each chat turn sends the conversation and the tool results it reads (dates, sports, distances, times, paces, heart rate, and elevation) to the provider they chose. Original FIT files and the library never leave the Mac. Nothing is sent before the setting is on.
+- **Key:** one per provider, stored in the macOS Keychain and read only after the app is unlocked (D12). It is never logged, shown again, or written to diagnostics.
+- **Providers and models (founder, 2026-11-14):** OpenAI and Anthropic, three models each, chosen from a model menu under the message box as chat apps show it. OpenAI: GPT-6.1 Terra (the default, since it scored a little better than Sol over three runs at half the price; founder, 2026-11-14), GPT-6.1 Sol, and GPT-6 Luna. Anthropic: Claude Sonnet 5.5 (the default, since it scored a little better than Opus over three runs at half the price; founder, 2026-11-15), Claude Opus 5.5, and Claude Haiku 5.5. Each shows the lab's own short label, or the shortest faithful cut of the lab's description. Rust owns the list. Each other provider or model needs its own decision.
+- **APIs:** OpenAI's GPT-6 models accept tools with reasoning only through the Responses API, so the app uses it with `store: false`: OpenAI keeps no copy of the conversation, and a call's encrypted reasoning comes back with the tool results that follow it. Anthropic uses the Messages API, and a call's thinking blocks go back unchanged with its tool results.
+- **Notice:** the setting says plainly what is sent and to whom before the athlete can turn it on.
+- **Evaluation:** the local model and every offered remote model are scored on the same evaluation, with synthetic data only. First scores (2026-11-14, calibrated judge, 38 M1 scenarios): over three runs each, GPT-6.1 Terra passed 110 of 114 runs and GPT-6.1 Sol 107 of 114; GPT-6 Luna passed 34 of 38 in one run. Over three runs each, Claude Sonnet 5.5 passed 101 of 114 runs and Claude Opus 5.5 98 of 114; Claude Haiku 5.5 passed 32 of 38 in one run. Every model but Opus tapered in S38, where the plan should make next week the peak before the taper (D3).

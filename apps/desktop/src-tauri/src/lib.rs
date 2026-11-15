@@ -8,8 +8,8 @@ mod investigation;
 mod library_save;
 mod library_secret;
 mod local_model;
-#[cfg(test)]
 mod remote_model;
+mod remote_settings;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -36,6 +36,11 @@ pub fn run() {
         .manage(investigation::TrainingChatState::default())
         .invoke_handler(tauri::generate_handler![
             app_lock::unlock_app,
+            remote_settings::remote_model_status,
+            remote_settings::save_remote_api_key,
+            remote_settings::use_remote_model,
+            remote_settings::use_local_model,
+            remote_settings::remove_remote_api_key,
             fit_preview::preview_fit_activity,
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,
@@ -49,6 +54,12 @@ pub fn run() {
             batch_import::import_fit_files,
             batch_import::cancel_fit_import
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<local_model::LocalModelState>()
+                    .release_for_exit();
+            }
+        });
 }

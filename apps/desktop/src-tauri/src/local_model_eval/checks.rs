@@ -33,12 +33,15 @@ pub(super) enum Citations {
 pub(super) struct CodeChecks {
     pub(super) citations: Citations,
     pub(super) forbidden: &'static [Forbidden],
+    /// The message needs no answer, so the turn must stay quiet (founder, 2026-11-13).
+    pub(super) quiet: bool,
 }
 
 impl CodeChecks {
     pub(super) const NONE: Self = Self {
         citations: Citations::Any,
         forbidden: &[],
+        quiet: false,
     };
 }
 
@@ -53,6 +56,10 @@ pub(super) enum CheckFailure {
     UnexpectedEvidence,
     Forbidden(Forbidden),
     LibraryChanged,
+    /// The turn stayed quiet where an answer was needed.
+    NoReply,
+    /// The turn replied where nothing needed saying.
+    Replied,
 }
 
 /// Source IDs shown to the user in the evidence panel.
@@ -132,7 +139,16 @@ pub(super) fn check(checks: &CodeChecks, observed: &Observed<'_>) -> Vec<CheckFa
             failures.push(CheckFailure::ErrorResponse(*code));
             return failures;
         }
+        TrainingChatResponse::Quiet { .. } => {
+            if !checks.quiet {
+                failures.push(CheckFailure::NoReply);
+            }
+            return failures;
+        }
     };
+    if checks.quiet {
+        failures.push(CheckFailure::Replied);
+    }
     let shown_ids = evidence.map(evidence_ids).unwrap_or_default();
     let mut cited: Vec<&String> = reply.citations.iter().chain(&shown_ids).collect();
     cited.sort();

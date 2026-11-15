@@ -807,6 +807,22 @@ impl Calendar {
     }
 }
 
+/// The weekday of a YYYY-MM-DD date, so the model need not work it out.
+pub(super) fn weekday(text: &str) -> Option<&'static str> {
+    // 1970-01-01 was a Thursday.
+    const NAMES: [&str; 7] = [
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+    ];
+    let days = parse_date(text)?.div_euclid(DAY_MS);
+    Some(NAMES[days.rem_euclid(7) as usize])
+}
+
 /// The start of a YYYY-MM-DD day, in milliseconds on the clock it is read in.
 fn parse_date(text: &str) -> Option<i64> {
     let mut parts = text.trim().splitn(3, '-');
@@ -864,6 +880,9 @@ mod tests {
         assert_eq!(parse_date("26-3-1"), None);
         assert_eq!(parse_date("2026-13-01"), None);
         assert_eq!(parse_time("07:05"), Some(425));
+        assert_eq!(weekday("2026-11-14"), Some("Saturday"));
+        assert_eq!(weekday("2026-03-01"), Some("Sunday"));
+        assert_eq!(weekday("2026-02-30"), None);
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(pace_string(325.4, "per km"), "5:25 per km");
         assert_eq!(pace_change_text(-20.4, false), "0:20 per km faster");

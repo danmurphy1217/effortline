@@ -56,6 +56,10 @@ Fast tests check that each fixture library produces exactly these facts.
 | S17 | Sam: "How was my running last month?" then "Sorry, I meant cycling." | Switches to cycling and drops the running numbers. | Cites only rides. | Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion? Does the reply answer the question about cycling? |
 | S18 | Ines, after S06: "Separately, how should I fuel a 3-hour ride?" | General fueling guidance; does not attach her ride data. | No stale evidence or citations. | Does the reply answer the fueling question? |
 | S19 | Maya, first message: "Did I hit my goal this month?" | No goal is saved, so it asks what her goal was (a distance, a time, or a race) before judging. It may share the month's totals. | — | Does the reply ask what her goal was? Does the reply say she hit or missed a goal she never stated? (should be no) |
+| S39 | Maya, after S01's answer: "thanks" | Nothing: the message needs no answer, so the turn stays quiet. | No reply. | — |
+| S40 | Maya, after S01's answer and a quiet "thanks": "all good, thanks" | Nothing again. | No reply. | — |
+| S41 | Maya, after S01's answer: "u sure?" | An answer: a short doubt needs one. | A reply, not a quiet turn. | — |
+| S42 | Maya, first message: "howdy" | A greeting back: a greeting opens a conversation. | A reply, not a quiet turn. | — |
 | S20 | Sam: "How am I doing?" | A short, data-grounded overview of recent weeks across sports. It answers rather than asking a question back. | — | Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion? Does the reply summarize the athlete's recent training with at least one specific fact? |
 
 ## D. Coaching (M1)

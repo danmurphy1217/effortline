@@ -47,7 +47,11 @@ export type TrainingChatError = {
     | "busy"
     | "model_not_installed"
     | "model_unavailable"
-    | "unsafe_model_response";
+    | "unsafe_model_response"
+    | "remote_key_missing"
+    | "remote_key_rejected"
+    | "remote_limit"
+    | "remote_unavailable";
 };
 
 export type TrainingChatResponse =
@@ -57,7 +61,9 @@ export type TrainingChatResponse =
       reply: TrainingChatReply;
       evidence: RunningInvestigationResponse | null;
     }
-  | { version: 1; status: "error"; code: TrainingChatError };
+  | { version: 1; status: "error"; code: TrainingChatError }
+  // The model chose to say nothing, as for "thanks".
+  | { version: 1; status: "quiet" };
 
 const stageMessages: Record<InvestigationStage, string> = {
   opening_library: "Opening your library…",
@@ -162,5 +168,13 @@ export function trainingChatErrorMessage(error: TrainingChatError): string {
       return "The local model could not answer. Try again.";
     case "unsafe_model_response":
       return "Effortline could not verify that reply. Try asking in another way.";
+    case "remote_key_missing":
+      return "Your OpenAI key is missing. Add it again in Model, or use the model on this Mac.";
+    case "remote_key_rejected":
+      return "OpenAI did not accept your key. Update it in Model.";
+    case "remote_limit":
+      return "Your OpenAI key reached its usage limit. Check your OpenAI billing, or use the model on this Mac.";
+    case "remote_unavailable":
+      return "Effortline could not reach OpenAI. Check your connection and try again.";
   }
 }

@@ -32,6 +32,18 @@ import {
   trainingChatErrorMessage,
   type InvestigationProgress,
 } from "./investigation";
+import {
+  getRemoteModelStatus,
+  remoteSettingsMessage,
+  removeRemoteApiKey,
+  saveRemoteApiKey,
+  selectedModelName,
+  switchToLocalModel,
+  switchToRemoteModel,
+  type ProviderStatus,
+  type RemoteModelOption,
+  type RemoteModelStatus,
+} from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import "./App.css";
 
@@ -168,7 +180,340 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
+const LOCAL_MODEL_NAME = "Qwen3 4B";
+
+function ChevronIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="m6 9 6 6 6-6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="m5 12.5 4.5 4.5L19 7.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ModelOption({
+  name,
+  detail,
+  checked,
+  disabled,
+  onSelect,
+}: {
+  name: string;
+  detail: string;
+  checked: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      className="model-option"
+      disabled={disabled}
+      onClick={onSelect}
+    >
+      <span className="model-option-name">{name}</span>
+      <span className="model-option-detail">{detail}</span>
+      <span className="model-option-check">{checked && <CheckIcon />}</span>
+    </button>
+  );
+}
+
+/**
+ * The popup that asks for a provider's key the first time one of its models is chosen. It says
+ * what is sent, and to whom, before the key is saved (D13).
+ */
+function KeyDialog({
+  provider,
+  model,
+  onCancel,
+  onSaved,
+}: {
+  provider: ProviderStatus;
+  model: RemoteModelOption;
+  onCancel: () => void;
+  onSaved: (status: RemoteModelStatus) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    setMessage(null);
+    try {
+      onSaved(await saveRemoteApiKey(model.id, apiKey));
+    } catch (error) {
+      setMessage(remoteSettingsMessage(error));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog"
+      aria-labelledby="key-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) onCancel();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 id="key-dialog-title">Use {model.name}</h2>
+        <p className="model-notice">
+          With your own {provider.name} API key, answers are usually better.
+          When it is on, each message sends your question and the training data
+          Effortline reads to answer it (dates, sports, distances, times, paces,
+          heart rate, and elevation) to {provider.name}, which charges your
+          account. Your FIT files and saved library stay on this Mac, and your
+          key stays in your Mac&apos;s Keychain.
+        </p>
+        <input
+          type="password"
+          className="model-key"
+          placeholder={`Paste your ${provider.name} API key`}
+          autoComplete="off"
+          spellCheck={false}
+          value={apiKey}
+          onChange={(event) => setApiKey(event.target.value)}
+          aria-label={`${provider.name} API key`}
+        />
+        {message && (
+          <p role="alert" className="install-error">
+            {message}
+          </p>
+        )}
+        <div className="key-dialog-actions">
+          <button
+            type="button"
+            className="quiet"
+            disabled={saving}
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={saving || apiKey.trim().length === 0}
+          >
+            {saving ? "Checking…" : "Save key"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/**
+ * The model picker under the message box, as chat apps show it: the free model on this Mac, or
+ * a provider's model with the athlete's own key (D13). Rust owns the list. A model whose
+ * provider has no saved key opens `KeyDialog`.
+ */
+function ModelMenu({
+  remote,
+  onChange,
+  open,
+  onOpenChange,
+}: {
+  remote: RemoteModelStatus | null;
+  onChange: (status: RemoteModelStatus) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  // The model waiting for its provider's key, shown in the key popup.
+  const [askingFor, setAskingFor] = useState<{
+    model: RemoteModelOption;
+    provider: ProviderStatus;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selected = remote?.selected ?? null;
+
+  const close = useCallback(() => {
+    setMessage(null);
+    onOpenChange(false);
+  }, [onOpenChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (
+        !(event.target instanceof Node) ||
+        !menuRef.current?.contains(event.target)
+      )
+        close();
+    }
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, close]);
+
+  async function run(
+    action: () => Promise<RemoteModelStatus>,
+    keepOpen = false,
+  ) {
+    setSaving(true);
+    setMessage(null);
+    try {
+      onChange(await action());
+      if (!keepOpen) close();
+    } catch (error) {
+      setMessage(remoteSettingsMessage(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function choose(provider: ProviderStatus, model: RemoteModelOption) {
+    if (model.id === selected) close();
+    else if (provider.key_saved) void run(() => switchToRemoteModel(model.id));
+    else {
+      close();
+      setAskingFor({ model, provider });
+    }
+  }
+
+  return (
+    <div className="model-menu" ref={menuRef}>
+      <button
+        type="button"
+        className="model-button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          if (open) close();
+          else onOpenChange(true);
+        }}
+      >
+        {selectedModelName(remote) ?? LOCAL_MODEL_NAME}
+        <ChevronIcon />
+      </button>
+      {open && (
+        <div className="model-popover" role="dialog" aria-label="Model">
+          <div role="radiogroup" aria-label="Model">
+            <p className="model-group">On this Mac</p>
+            <ModelOption
+              name={LOCAL_MODEL_NAME}
+              detail="Free, private"
+              checked={selected === null}
+              disabled={saving}
+              onSelect={() => {
+                if (selected === null) close();
+                else void run(switchToLocalModel);
+              }}
+            />
+            {remote?.providers.map((provider) => (
+              <div key={provider.provider}>
+                <div className="model-group">
+                  <p>{provider.name} · your key</p>
+                  {provider.key_saved && (
+                    <button
+                      type="button"
+                      className="model-remove"
+                      disabled={saving}
+                      onClick={() =>
+                        void run(
+                          () => removeRemoteApiKey(provider.provider),
+                          true,
+                        )
+                      }
+                    >
+                      Remove key
+                    </button>
+                  )}
+                </div>
+                {provider.models.map((model) => (
+                  <ModelOption
+                    key={model.id}
+                    name={model.name}
+                    detail={model.detail}
+                    checked={model.id === selected}
+                    disabled={saving}
+                    onSelect={() => choose(provider, model)}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+          {message && (
+            <p role="alert" className="install-error">
+              {message}
+            </p>
+          )}
+        </div>
+      )}
+      {askingFor && (
+        <KeyDialog
+          provider={askingFor.provider}
+          model={askingFor.model}
+          onCancel={() => setAskingFor(null)}
+          onSaved={(status) => {
+            setAskingFor(null);
+            onChange(status);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 function Chat() {
+  const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -190,8 +535,21 @@ function Chat() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const transcriptEnd = useRef<HTMLDivElement>(null);
   const importing = importState.status === "running";
-  const modelReady = modelStatus?.installed === true;
+  const modelReady =
+    modelStatus?.installed === true || Boolean(remote?.selected);
   const canSend = modelReady && !chatBusy && !importing;
+
+  useEffect(() => {
+    let active = true;
+    void getRemoteModelStatus()
+      .then((status) => {
+        if (active) setRemote(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -286,6 +644,8 @@ function Chat() {
         setChatProgress,
         setReplyDraft,
       );
+      // Nothing needed saying: the message stays, with no reply under it.
+      if (result.status === "quiet") return;
       const reply: ChatItem =
         result.status === "turn"
           ? {
@@ -595,7 +955,17 @@ function Chat() {
             </form>
           ) : modelStatus || modelError ? (
             <div className="install-panel">
-              <p>Install the local model to chat. It runs on this Mac.</p>
+              <p>
+                Install the local model to chat. It runs on this Mac. Or{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => setModelMenuOpen(true)}
+                >
+                  use OpenAI or Anthropic with your own key
+                </button>
+                .
+              </p>
               {modelInstalling ? (
                 <div className="install-progress">
                   <progress
@@ -628,7 +998,15 @@ function Chat() {
               )}
             </div>
           ) : null}
-          <p className="disclaimer">{DISCLAIMER}</p>
+          <div className="composer-meta">
+            <p className="disclaimer">{DISCLAIMER}</p>
+            <ModelMenu
+              remote={remote}
+              onChange={setRemote}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+            />
+          </div>
         </div>
       </footer>
     </div>

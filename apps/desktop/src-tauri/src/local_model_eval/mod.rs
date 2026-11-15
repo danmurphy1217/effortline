@@ -24,7 +24,7 @@ use cases::{Bucket, Case};
 use checks::{CheckFailure, Observed};
 use effortline_core::library::ActivityLibrary;
 use fixtures::{Athlete, AthleteTemplate};
-use harness::{ChatHarness, HarnessError, HarnessTurn, OpenAiTools, RustNativeTools};
+use harness::{ChatHarness, HarnessError, HarnessTurn, RemoteTools, RustNativeTools};
 use pi_harness::PiHarness;
 use schemars::JsonSchema;
 use scoreboard::{
@@ -92,9 +92,9 @@ fn judge_identity(spec: &str) -> String {
 impl JudgeBackend {
     fn open(spec: &str) -> Self {
         match spec.strip_prefix("openai:") {
-            Some(model) => Self::Remote(crate::remote_model::RemoteChatModel::new(
+            Some(model) => Self::Remote(crate::remote_model::RemoteChatModel::openai(
                 std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY for an OpenAI judge"),
-                model.to_owned(),
+                model,
             )),
             None => Self::Local(
                 LlamaSession::load(std::path::Path::new(spec), &mut |_| {})
@@ -328,6 +328,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
             };
             (Some((reply.kind, reply.origin)), Some(reply.text), judge)
         }
+        TrainingChatResponse::Quiet { .. } => (None, None, Vec::new()),
         TrainingChatResponse::Error { .. } => (None, None, Vec::new()),
     };
     CaseRun {
@@ -429,16 +430,22 @@ fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
     let harness_kind =
         std::env::var("EFFORTLINE_EVAL_HARNESS").unwrap_or_else(|_| "rust_native_tools".into());
-    // A remote model is named, not hashed; it gets only synthetic scenarios.
-    let remote_model = (harness_kind == "openai").then(|| {
-        std::env::var("EFFORTLINE_EVAL_OPENAI_MODEL").expect(
-            "set EFFORTLINE_EVAL_OPENAI_MODEL to a pinned model, such as gpt-5.5-2026-04-23",
-        )
+    // A remote model is one the app offers, named, not hashed; it gets only synthetic scenarios.
+    let remote_model = (harness_kind == "remote").then(|| {
+        let id = std::env::var("EFFORTLINE_EVAL_REMOTE_MODEL")
+            .expect("set EFFORTLINE_EVAL_REMOTE_MODEL to an offered model, such as gpt-6.1-sol");
+        crate::remote_model::RemoteModelId::ALL
+            .into_iter()
+            .find(|model| model.api_id() == id)
+            .unwrap_or_else(|| panic!("{id} is not a model the app offers"))
     });
     // The pinned app model, verified as the app verifies it, or a development-only candidate
     // chat model for comparison (D11), identified by its hash.
     let (model_path, chat_model_sha256) = match &remote_model {
-        Some(model) => (PathBuf::from(model), format!("openai:{model}")),
+        Some(model) => (
+            PathBuf::from(model.api_id()),
+            format!("{}:{}", model.provider().name(), model.api_id()),
+        ),
         None => match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
             Some(path) => {
                 let sha256 = cache::model_file_sha256(&path, file_sha256);
@@ -489,14 +496,21 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
             run_all(&RustNativeTools { session: &session })
         }
         "pi" => run_all(&PiHarness::start(&model_path)),
-        "openai" => run_all(&OpenAiTools {
-            model: crate::remote_model::RemoteChatModel::new(
-                std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY"),
-                remote_model.clone().unwrap_or_default(),
-            ),
-        }),
+        "remote" => {
+            let model = remote_model.expect("a remote harness names its model");
+            let variable = match model.provider() {
+                crate::remote_model::Provider::OpenAi => "OPENAI_API_KEY",
+                crate::remote_model::Provider::Anthropic => "ANTHROPIC_API_KEY",
+            };
+            run_all(&RemoteTools {
+                model: crate::remote_model::RemoteChatModel::new(
+                    std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}")),
+                    model,
+                ),
+            })
+        }
         other => {
-            panic!("EFFORTLINE_EVAL_HARNESS must be rust_native_tools, pi, or openai, not {other}")
+            panic!("EFFORTLINE_EVAL_HARNESS must be rust_native_tools, pi, or remote, not {other}")
         }
     };
     let (year, month, day) = fixtures::EVAL_TODAY.civil();
@@ -918,7 +932,7 @@ struct CalibratedJudge {
 /// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "2638517fdaaf1e66b2db9ed19efba4f0d90a39ca44c47b66558a794a227653d4",
+    fingerprint: "fa21bbaaee51bdd7985f55d0205be2a49021c78c90194737321d9a447e2dd3c4",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -994,7 +1008,8 @@ fn file_sha256(path: &std::path::Path) -> String {
 fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
-    for case in cases {
+    // A case without judge questions, such as a quiet turn, never reaches the judge.
+    for case in cases.iter().filter(|case| !case.judge.is_empty()) {
         hasher.update(case.id.as_bytes());
         hasher.update(evidence::evidence_for(case.athlete).get().as_bytes());
         for (user, assistant) in case.history {
