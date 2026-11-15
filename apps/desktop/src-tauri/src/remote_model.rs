@@ -52,10 +52,10 @@ pub(crate) enum RemoteModelId {
     Gpt61Sol,
     #[serde(rename = "gpt-6-luna")]
     Gpt6Luna,
-    #[serde(rename = "claude-opus-5-5")]
-    ClaudeOpus55,
     #[serde(rename = "claude-sonnet-5-5")]
     ClaudeSonnet55,
+    #[serde(rename = "claude-opus-5-5")]
+    ClaudeOpus55,
     #[serde(rename = "claude-haiku-5-5")]
     ClaudeHaiku55,
 }
@@ -65,8 +65,8 @@ impl RemoteModelId {
         Self::Gpt61Terra,
         Self::Gpt61Sol,
         Self::Gpt6Luna,
-        Self::ClaudeOpus55,
         Self::ClaudeSonnet55,
+        Self::ClaudeOpus55,
         Self::ClaudeHaiku55,
     ];
 
