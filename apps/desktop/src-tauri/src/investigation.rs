@@ -513,10 +513,11 @@ pub(super) const MAX_TOOL_CALLS: usize = 8;
 /// this marker instead.
 pub(super) const QUIET_REPLY: &str = "NO_REPLY";
 
-/// True when the model chose to say nothing: the marker alone, or no text.
-pub(super) fn is_quiet(content: &str) -> bool {
+/// True when the model chose to say nothing: the marker alone, even after a read, or no text
+/// without a read. No text after a read is a failure, not a choice.
+pub(super) fn is_quiet(content: &str, read: bool) -> bool {
     let text = content.trim();
-    text.is_empty() || text == QUIET_REPLY
+    text == QUIET_REPLY || (text.is_empty() && !read)
 }
 
 /// The newest message as the model sees it: an app note with today's date and weekday, which Rust
@@ -598,12 +599,8 @@ pub(super) fn run_training_chat_turn(
         let cut_short = output.cut_short;
         let mut content = output.content.unwrap_or_default();
         if output.tool_calls.is_empty() {
-            // Nothing to say, and nothing read: the turn stays quiet. Silence after a read is a
-            // failure, not a choice.
-            if is_quiet(&content) {
-                if tool_calls > 0 {
-                    return error(TrainingChatError::UnsafeModelResponse);
-                }
+            // Nothing to say: the turn stays quiet.
+            if is_quiet(&content, tool_calls > 0) {
                 session.commit_turn(message, QUIET_REPLY.to_owned());
                 return TrainingChatResponse::Quiet { version: VERSION };
             }
@@ -1764,9 +1761,9 @@ mod tests {
             ],
         );
         assert_eq!(
-            code(read_then_quiet),
-            TrainingChatError::UnsafeModelResponse,
-            "the marker after a read is a failure, not silence"
+            read_then_quiet,
+            TrainingChatResponse::Quiet { version: VERSION },
+            "the marker is a choice even after a read, as after a check of the data"
         );
     }
 }

@@ -271,7 +271,7 @@ impl ChatHarness for PiHarness {
             Ok((reply, citations)) => HarnessTurn {
                 // The app's rule: silence without a read is a quiet turn.
                 response: match reply.as_deref().unwrap_or_default() {
-                    text if is_quiet(text) && tool_calls.is_empty() => {
+                    text if is_quiet(text, !tool_calls.is_empty()) => {
                         TrainingChatResponse::Quiet { version: VERSION }
                     }
                     text => free_text_chat_response(text, citations),
