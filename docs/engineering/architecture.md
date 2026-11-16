@@ -40,7 +40,7 @@ The agent is a useful, lively partner for questions about health, exercise, and 
 - **No direct access.** The model must not write or run arbitrary code, read the database or filesystem directly, use the network, or silently change its own rules. This holds whichever harness runs the model ([D11](../decisions/README.md#d11-agent-harness)).
 - **Later stages.** Saved personal skills may only combine approved tools, and they stay local, visible, and easy to edit or remove. User-created tools would need narrow capability grants, resource limits, data limits, and review and revocation by the athlete.
 
-Local privacy, consent, and evidence provenance are implementation requirements; do not turn them into a long list of refusals in every prompt. Today, the agent has one registered running-comparison tool and cannot create or save skills. See the [local model guide](local-model.md) for the current runtime and its limits.
+Local privacy, consent, and evidence provenance are implementation requirements; do not turn them into a long list of refusals in every prompt. Today, the agent has one read tool, `read_training_data` (D11), and cannot create or save skills. See the [local model guide](local-model.md) for the current runtime and its limits.
 
 ## Planned layers and boundaries
 
@@ -62,7 +62,7 @@ These rules extend [Data and evidence](#data-and-evidence) to the later layers:
 
 ### Toolset
 
-M1 replaces the single running comparison with three read tools in `crates/effortline-core/src/toolset.rs` (built in M1-6). The chat registers them as model tools with closed, typed arguments in `apps/desktop/src-tauri/src/chat_tools.rs` (M1-8). The desktop layer turns dates into time bounds on the athlete's local calendar (the Mac's time zone; UTC in tests and evaluations), passes the core a local-clock function for month and day groups, maps source IDs to short aliases for the model, and formats results; the core owns every rule:
+The core's read functions live in `crates/effortline-core/src/toolset.rs` (built in M1-6). The chat exposes them to the model as one tool with closed, typed arguments in `apps/desktop/src-tauri/src/chat_tools.rs` (D11). The desktop layer turns dates into time bounds on the athlete's local calendar (the Mac's time zone; UTC in tests and evaluations), passes the core a local-clock function for month and day groups, maps source IDs to short aliases for the model, and formats results; the core owns every rule:
 
 The model sees one tool built on these, `read_training_data` (D11): an `activities` read calls `read_activities`, which gives totals over every match, weekly volume, devices, and rows, and an `activity_detail` read calls `read_activity`. The core functions below remain the building blocks.
 

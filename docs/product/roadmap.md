@@ -13,7 +13,7 @@ Status labels:
 
 - **Active milestone:** M1. M0 closed on 2026-10-29, when the founder approved this doc set (PR #15).
 - **Done:** [M1-1](#m1-1-land-the-outcome-based-chat-evaluation), [M1-2](#m1-2-broad-evaluation-cases), [M1-8](#m1-8-ship-reliable-tool-use-in-chat) (2026-11-12: 31 of 34 M1 scenarios in all 3 runs on Qwen3-4B-Instruct-2507).
-- **Next slice:** [M1-9](#m1-9-coaching-with-a-no-liability-statement): the no-liability statement before the first coaching reply. The harness trial (M1-7) is decided in [D11](../decisions/README.md#d11-agent-harness): the chat uses native tool calling in Rust.
+- **Next:** the [first tester build](#first-tester-build-d14) ([D14](../decisions/README.md#d14-first-tester-build)), starting with a check that the app can sign in to Garmin and COROS and download a FIT file. The harness trial (M1-7) is decided in [D11](../decisions/README.md#d11-agent-harness): the chat uses native tool calling in Rust.
 - **Order:** on 2026-10-29 the founder moved the evaluation work (M1-2 to M1-4) ahead of the product slices. The harness trial needs a trustworthy scoreboard first, even if many cases fail at the start. After M1-4, the product slices follow in their listed order.
 
 ## Dependency order
@@ -39,7 +39,7 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
 ## M1: trustworthy local training companion
 
 - **Scope:** free-form chat over the athlete's own data with a small, sport-agnostic toolset ([D2](../decisions/README.md#d2-every-endurance-athlete), [D7](../decisions/README.md#d7-free-form-questions)). FIT import for every sport, with provenance. Rust-calculated, versioned measures with citations. Coaching with a no-liability statement ([D3](../decisions/README.md#d3-coaching-and-liability)). Library browsing. Saved answers. Encrypted backup and restore. Export and deletion of any data ([D4](../decisions/README.md#d4-backup-export-and-deletion)). A donation link ([D6](../decisions/README.md#d6-free-with-donations)). Apple Silicon macOS only.
-- **Non-goals:** structured goals and memory (M2), scheduling or plan changes, social features, routes, remote inference, provider integrations, and Windows or Linux packaging.
+- **Non-goals:** structured goals and memory (M2), scheduling or plan changes, social features, routes, remote inference beyond the athlete's opt-in ([D13](../decisions/README.md#d13-optional-remote-model-with-the-athletes-own-key)), provider integrations beyond Garmin and COROS sign-in ([D14](../decisions/README.md#d14-first-tester-build)), and Windows or Linux packaging.
 - **Exit gate:**
   - A tester imports FIT files from several sports and asks free-form questions.
   - Answers use the tester's data through the toolset, cite their sources, and state missing data.
@@ -50,18 +50,35 @@ Earlier docs used "M0" for the initial setup work. From this roadmap on, M0 mean
   - The chat evaluation across varied athletes and sports meets the thresholds set in M1-8.
   - Evaluations E and G pass.
 
-### M1 status on `main` (commit `496cdfd`)
+### First tester build (D14)
+
+The founder drew this line on 2026-11-16. It comes before the M1 exit gate; library browsing, saved answers, backup and restore, export, and the donation link follow it.
+
+| Condition | Work | Status |
+| --- | --- | --- |
+| Installs and runs on a clean Mac | Signed, notarized build ([M1-18](#m1-18-about-screen-and-release-readiness), part) | Planned |
+| No-liability statement | The line under the message box; the founder reviews its wording ([M1-9](#m1-9-coaching-with-a-no-liability-statement)) | Partial |
+| Licenses | Published GPLv3 source and an in-app license list ([M1-18](#m1-18-about-screen-and-release-readiness), part) | Planned |
+| Real files work | [M1-17](#m1-17-real-device-coverage-check) | Planned |
+| Delete everything | Delete the library and its Keychain key ([M1-16](#m1-16-export-and-delete-any-data), part) | Planned |
+| Chat quality floor | The evaluation on the pinned models | Measured on the latest runs; recheck on the release build |
+| Diagnostics audit | The [pre-release gate](../engineering/delivery.md#pre-release-gate) | Passed for the chat MVP; recheck on the release build |
+| Send feedback | An email draft to the founder's chosen address | Planned |
+| Garmin and COROS in one step | Sign-in check, then sync, zip and folder import | Planned |
+
+### M1 status on `main` (commit `ca46e8d`)
 
 | Capability | Status | Evidence | Gap |
 | --- | --- | --- | --- |
 | Preview and save one FIT file | Removed from the UI (2026-11-12) | `fit_preview.rs`, `library_save.rs`; synthetic tests; signed debug app checks in [testing](../engineering/testing.md) | Developer builds only |
 | Batch import, up to 32 files | Shipped | `batch_import.rs` and its tests | None for M1 |
 | Encrypted library, Keychain key, duplicate check, corrupt-original detection | Shipped | `crates/effortline-core/src/library.rs`, `apps/desktop/src-tauri/src/library_secret.rs`, core library tests | None for M1 |
-| Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | Only running is analyzed until the M1-6 toolset. No cadence or power yet |
+| Every sport | Imported (M1-5) | `canonical_sport` in `fit_import.rs` maps FIT sport and sub-sport to running, cycling, swimming, walking, hiking, rowing, cross-country skiing, other, or unknown; samples keep altitude when present | No cadence or power yet |
 | Rust measures with citations | Built (M1-6) | `crates/effortline-core/src/toolset.rs` and its tests: find, read, and compute for every sport, with `ANALYSIS_VERSION` | No device, cadence, or power measures. The old running comparison command is still registered but unused by the UI |
-| Free-form chat grounded in the athlete's data | Partial | `training_chat` and `chat_tools.rs` in `apps/desktop/src-tauri/src/`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | Three read tools (M1-8). Chat-only code checks pass in 29 of 38 scenarios, with semantic checks unscored. Wrong windows for phrases such as "last month". Chat needs the local model |
+| Free-form chat grounded in the athlete's data | Built | `training_chat` and `chat_tools.rs` in `apps/desktop/src-tauri/src/`; the [chat evaluation](../engineering/agent-evaluations.md#current-chat-evaluation) | One read tool keyed by kind ([D11](../decisions/README.md#d11-agent-harness)) and quiet turns ([D9](../decisions/README.md#d9-agent-scope)). The latest scores for each model are in D11 and D13. S38 (peak week) is open |
 | Local model install, verification, and removal | Shipped | `local_model.rs` and tests | None for M1 |
-| Coaching with a no-liability statement | Planned | Prompts and Rust checks forbid prescriptions | Not built |
+| Optional remote models | Shipped | `remote_model.rs` and `remote_settings.rs`: OpenAI and Anthropic with the athlete's own key ([D13](../decisions/README.md#d13-optional-remote-model-with-the-athletes-own-key)) | None for M1 |
+| Coaching with a no-liability statement | Partial | The prompt coaches ([D3](../decisions/README.md#d3-coaching-and-liability)); the no-liability line shows under the message box | The founder reviews its wording; typed reply checks (M1-9) |
 | Library browsing | Planned | None | Not built |
 | Saved answers | Planned | Chat history is in memory only | Not built |
 | Encrypted backup and restore | Planned | None | Not built |
@@ -213,7 +230,7 @@ Each slice is one reviewable PR. Do them in this order unless the prerequisites 
 #### M1-18 About screen and release readiness
 
 - **Prerequisites:** M1-9, [D4](../decisions/README.md#d4-backup-export-and-deletion), [D6](../decisions/README.md#d6-free-with-donations).
-- **Change:** an About screen with the no-liability statement, the third-party license list, a link to the source code, and the donation link. The donation link opens the browser only when the athlete selects it and sends no app data. Also a Developer ID signed, notarized build; the published GPLv3 source for that build; and legal review of the statement and licenses.
+- **Change:** an About screen with the no-liability statement, the third-party license list, a link to the source code, and the donation link. The donation link opens the browser only when the athlete selects it and sends no app data. Also a Developer ID signed, notarized build; the published GPLv3 source for that build; and the founder's review of the statement and licenses ([D14](../decisions/README.md#d14-first-tester-build); no lawyer review).
 - **Acceptance:** a tester can install the build on a clean Mac. The source and licenses match the build. The diagnostics audit in the [pre-release gate](../engineering/delivery.md#pre-release-gate) passes.
 - **Docs:** README, [testing](../engineering/testing.md).
 
