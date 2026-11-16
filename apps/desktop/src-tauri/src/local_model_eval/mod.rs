@@ -425,6 +425,16 @@ fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'
         .1
 }
 
+/// The local mode an evaluation scores: thinking first when `EFFORTLINE_EVAL_THINKING` is set,
+/// otherwise fast.
+fn eval_thinking() -> crate::local_model::Thinking {
+    if std::env::var_os("EFFORTLINE_EVAL_THINKING").is_some() {
+        crate::local_model::Thinking::On
+    } else {
+        crate::local_model::Thinking::Off
+    }
+}
+
 #[test]
 #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
@@ -493,7 +503,10 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         "rust_native_tools" => {
             let session = LlamaSession::load(&model_path, &mut |_| {})
                 .expect("verified model should load once for the evaluation");
-            run_all(&RustNativeTools { session: &session })
+            run_all(&RustNativeTools {
+                session: &session,
+                thinking: eval_thinking(),
+            })
         }
         "pi" => run_all(&PiHarness::start(&model_path)),
         "remote" => {
@@ -853,7 +866,10 @@ fn replay_one_scenario() {
     } else {
         let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
         print(run_case(
-            &RustNativeTools { session: &session },
+            &RustNativeTools {
+                session: &session,
+                thinking: eval_thinking(),
+            },
             &fixture,
             case,
         ));
@@ -1387,7 +1403,10 @@ fn collect_replies_for_gold_set_labeling() {
         eval_worker_count(cases.len()),
         |case| {
             run_case(
-                &RustNativeTools { session: &session },
+                &RustNativeTools {
+                    session: &session,
+                    thinking: eval_thinking(),
+                },
                 fixture_for(&fixtures, case),
                 case,
             )

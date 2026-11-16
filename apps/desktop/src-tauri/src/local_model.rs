@@ -18,17 +18,81 @@ const RUNNING_COMPARISON_SPARSE_PROMPT: &str =
     include_str!("../prompts/running-comparison-sparse.md");
 const RUNNING_COMPARISON_PROMPT: &str = include_str!("../prompts/running-comparison.md");
 
-pub const MODEL_FILE_NAME: &str = "Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
-const MODEL_BYTES: u64 = 2_497_280_736;
-const MODEL_SHA256: &str = "2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e";
-const MODEL_URL: &str = "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf?download=true";
+/// Qwen3.5-4B, which answers fast or thinks first (founder, 2026-11-16; D11).
+pub const MODEL_FILE_NAME: &str = "Qwen3.5-4B-Q4_K_M.gguf";
+const MODEL_BYTES: u64 = 2_740_937_888;
+const MODEL_SHA256: &str = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4";
+const MODEL_URL: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf?download=true";
+/// Model files from earlier versions, removed once the current one is installed.
+const PREVIOUS_MODEL_FILES: [&str; 2] = [
+    "Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
+];
 const MODEL_VERSION: u8 = 1;
 /// Greedy sampling, so a reply is repeatable for the same input.
 pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
 pub(crate) const MAX_OUTPUT_TOKENS: usize = 1200;
-/// The chat model's context: the prompt, tool results, and a reply of up to `MAX_OUTPUT_TOKENS`.
-/// A week's plan with tips needs more than 512 reply tokens (founder, 2026-11-13).
-pub(crate) const CHAT_CONTEXT_TOKENS: usize = 6144;
+
+/// Whether the local model thinks before it replies. Thinking needs room for its reasoning as
+/// well as the reply. A week's plan with tips needs more than 512 reply tokens (founder,
+/// 2026-11-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Thinking {
+    Off,
+    On,
+}
+
+impl Thinking {
+    /// The context: the prompt, tool results, and the output.
+    pub(crate) fn context_tokens(self) -> usize {
+        match self {
+            Self::Off => 6_144,
+            Self::On => 12_288,
+        }
+    }
+
+    /// The most the model may write in one call, reasoning included.
+    pub(crate) fn output_tokens(self) -> usize {
+        match self {
+            Self::Off => MAX_OUTPUT_TOKENS,
+            Self::On => 6_144,
+        }
+    }
+}
+
+/// The two ways the athlete can use the model on this Mac (founder, 2026-11-16).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LocalMode {
+    #[default]
+    Fast,
+    Thinking,
+}
+
+impl LocalMode {
+    pub(crate) const ALL: [Self; 2] = [Self::Fast, Self::Thinking];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "Qwen3.5 4B",
+            Self::Thinking => "Qwen3.5 4B Thinking",
+        }
+    }
+
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Thinking => "Smarter, slower",
+        }
+    }
+
+    pub(crate) fn thinking(self) -> Thinking {
+        match self {
+            Self::Fast => Thinking::Off,
+            Self::Thinking => Thinking::On,
+        }
+    }
+}
 /// Set when the app quits, so a reply in progress stops at its next token and no model loads.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -303,12 +367,24 @@ fn install_model(
     drop(file);
     std::fs::rename(partial, destination).map_err(|_| LocalModelError::DownloadFailed)?;
     partial_cleanup.keep = true;
+    remove_previous_models(destination);
     let _ = progress.send(ModelInstallProgress {
         downloaded_bytes: count,
         total_bytes: MODEL_BYTES,
         stage: ModelInstallStage::Installed,
     });
     Ok(())
+}
+
+/// Remove model files from earlier versions next to the installed model. A file that cannot be
+/// removed stays; it is only unused disk space.
+fn remove_previous_models(installed: &Path) {
+    let Some(directory) = installed.parent() else {
+        return;
+    };
+    for name in PREVIOUS_MODEL_FILES {
+        let _ = std::fs::remove_file(directory.join(name));
+    }
 }
 
 #[tauri::command]
@@ -967,17 +1043,20 @@ mod llama_runtime {
             messages: &[NativeChatMessage],
             tools_json: &str,
             tool_use: ToolUse,
+            thinking: super::Thinking,
             on_stage: &mut dyn FnMut(LocalModelStage),
             on_reply: &mut dyn FnMut(&str),
         ) -> Result<NativeAssistantOutput, NativeChatError> {
             let vocab = self.model.get_vocab();
+            let context_tokens = thinking.context_tokens();
+            let output_tokens = thinking.output_tokens();
             let mut context = self
                 .model
                 .new_context(
                     &self.backend,
                     LlamaContextParams::default()
-                        .with_n_ctx(NonZeroU32::new(super::CHAT_CONTEXT_TOKENS as u32))
-                        .with_n_batch(super::CHAT_CONTEXT_TOKENS as u32),
+                        .with_n_ctx(NonZeroU32::new(context_tokens as u32))
+                        .with_n_batch(context_tokens as u32),
                 )
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
             let messages_json =
@@ -990,7 +1069,7 @@ mod llama_runtime {
                         &ChatApplyParams::new(messages_json.clone())
                             .with_tools(tools_json)
                             .with_tool_choice(choice)
-                            .with_enable_thinking(false),
+                            .with_enable_thinking(thinking == super::Thinking::On),
                     )
                     .map_err(|_| LocalModelError::InferenceFailed)
             };
@@ -1012,10 +1091,10 @@ mod llama_runtime {
             if tokens.is_empty() {
                 return Err(LocalModelError::InferenceFailed.into());
             }
-            if tokens.len() > super::CHAT_CONTEXT_TOKENS - super::MAX_OUTPUT_TOKENS {
+            if tokens.len() > context_tokens - output_tokens {
                 return Err(NativeChatError::ContextFull);
             }
-            let mut batch = LlamaBatch::new(super::CHAT_CONTEXT_TOKENS, 1);
+            let mut batch = LlamaBatch::new(context_tokens, 1);
             for (index, token) in tokens.iter().copied().enumerate() {
                 batch
                     .add(token, index as i32, &[0], index + 1 == tokens.len())
@@ -1055,7 +1134,7 @@ mod llama_runtime {
             let mut output = Vec::new();
             let mut reply_so_far = String::new();
             let mut ended = false;
-            for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
+            for position in tokens.len()..tokens.len() + output_tokens {
                 if super::QUITTING.load(Ordering::Relaxed) {
                     break;
                 }
@@ -1218,17 +1297,18 @@ impl ChatModel {
         messages: &[NativeChatMessage],
         tools_json: &str,
         tool_use: ToolUse,
+        thinking: Thinking,
         on_stage: &mut dyn FnMut(LocalModelStage),
         on_reply: &mut dyn FnMut(&str),
     ) -> Result<NativeAssistantOutput, NativeChatError> {
         #[cfg(target_os = "macos")]
         {
             self.session
-                .native_chat(messages, tools_json, tool_use, on_stage, on_reply)
+                .native_chat(messages, tools_json, tool_use, thinking, on_stage, on_reply)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (messages, tools_json, tool_use, on_stage, on_reply);
+            let _ = (messages, tools_json, tool_use, thinking, on_stage, on_reply);
             Err(LocalModelError::InferenceFailed.into())
         }
     }
@@ -1320,6 +1400,24 @@ mod tests {
     use crate::investigation::{
         DeviceHistory, HeartRateResult, InsufficientDataReason, ModelComparedInput, PaceResult,
     };
+
+    #[test]
+    fn installing_the_model_removes_only_earlier_model_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let installed = directory.path().join(MODEL_FILE_NAME);
+        let kept = directory.path().join("notes.txt");
+        for name in PREVIOUS_MODEL_FILES {
+            std::fs::write(directory.path().join(name), b"old").unwrap();
+        }
+        std::fs::write(&installed, b"new").unwrap();
+        std::fs::write(&kept, b"other").unwrap();
+        remove_previous_models(&installed);
+        for name in PREVIOUS_MODEL_FILES {
+            assert!(!directory.path().join(name).exists(), "{name} is removed");
+        }
+        assert!(installed.exists(), "the installed model stays");
+        assert!(kept.exists(), "other files stay");
+    }
 
     #[test]
     #[cfg(unix)]

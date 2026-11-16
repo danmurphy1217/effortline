@@ -90,6 +90,8 @@ impl<T: ChatToolbox> ChatToolbox for Recording<T> {
 /// The app's chat turn, `run_training_chat_turn`, with the in-process model.
 pub(super) struct RustNativeTools<'a> {
     pub(super) session: &'a LlamaSession,
+    /// The local mode under test: fast, or thinking first.
+    pub(super) thinking: crate::local_model::Thinking,
 }
 
 impl ChatHarness for RustNativeTools<'_> {
@@ -119,6 +121,7 @@ impl ChatHarness for RustNativeTools<'_> {
                     messages,
                     &tools_json,
                     tool_use,
+                    self.thinking,
                     &mut on_stage,
                     &mut |draft| drafts.push(draft.to_owned()),
                 ) {

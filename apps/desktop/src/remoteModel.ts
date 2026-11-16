@@ -16,6 +16,15 @@ export type Provider = "openai" | "anthropic";
 
 export type RemoteModelOption = { id: string; name: string; detail: string };
 
+/** How the model on this Mac answers: fast, or thinking first. */
+export type LocalMode = "fast" | "thinking";
+
+export type LocalModelOption = {
+  mode: LocalMode;
+  name: string;
+  detail: string;
+};
+
 export type ProviderStatus = {
   provider: Provider;
   name: string;
@@ -29,6 +38,9 @@ export type RemoteModelStatus = {
   status: "ok";
   /** The remote model the chat uses, or null for the model on this Mac. */
   selected: string | null;
+  /** How the model on this Mac answers when it is the one in use. */
+  local_mode: LocalMode;
+  local_models: LocalModelOption[];
   providers: ProviderStatus[];
 };
 
@@ -83,8 +95,10 @@ export function switchToRemoteModel(model: string): Promise<RemoteModelStatus> {
   return command("use_remote_model", { model });
 }
 
-export function switchToLocalModel(): Promise<RemoteModelStatus> {
-  return command("use_local_model", {});
+export function switchToLocalModel(
+  mode: LocalMode,
+): Promise<RemoteModelStatus> {
+  return command("use_local_model", { mode });
 }
 
 export function removeRemoteApiKey(
@@ -93,11 +107,16 @@ export function removeRemoteApiKey(
   return command("remove_remote_api_key", { provider });
 }
 
-/** The selected remote model's name, or null for the model on this Mac. */
+/** The name of the model the chat uses, or null before the status loads. */
 export function selectedModelName(
   status: RemoteModelStatus | null,
 ): string | null {
-  if (!status?.selected) return null;
+  if (!status) return null;
+  if (!status.selected)
+    return (
+      status.local_models.find((model) => model.mode === status.local_mode)
+        ?.name ?? null
+    );
   for (const provider of status.providers)
     for (const model of provider.models)
       if (model.id === status.selected) return model.name;

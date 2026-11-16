@@ -32,6 +32,8 @@ pub(super) enum InvestigationStage {
     AnalyzingActivities,
     VerifyingModel,
     LoadingModel,
+    /// The local model reasons before it replies.
+    Thinking,
     GeneratingExplanation,
 }
 
@@ -775,6 +777,8 @@ pub(super) async fn training_chat(
             }
             None => None,
         };
+        // How the local model answers: fast, or thinking first.
+        let thinking = crate::remote_settings::local_mode(&app).thinking();
         if remote.is_none() && !model_path.exists() {
             return TrainingChatResponse::Error {
                 version: VERSION,
@@ -785,6 +789,11 @@ pub(super) async fn training_chat(
         let mut on_stage = |stage| {
             let stage = match stage {
                 crate::local_model::LocalModelStage::Loading => InvestigationStage::LoadingModel,
+                crate::local_model::LocalModelStage::Generating
+                    if thinking == crate::local_model::Thinking::On =>
+                {
+                    InvestigationStage::Thinking
+                }
                 crate::local_model::LocalModelStage::Generating
                 | crate::local_model::LocalModelStage::ParsingOutput
                 | crate::local_model::LocalModelStage::OutputMalformedJson => {
@@ -851,6 +860,7 @@ pub(super) async fn training_chat(
                     messages,
                     &tools_json,
                     tool_use,
+                    thinking,
                     &mut on_stage,
                     &mut on_reply,
                 )
