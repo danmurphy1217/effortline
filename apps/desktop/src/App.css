@@ -179,47 +179,55 @@ button:focus-visible {
   color: var(--accent);
 }
 
-/* Secure storage (D14) */
+/* Onboarding: the messages that open every chat (founder, 2026-11-16) */
 
-.with-icon {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.secure-panel {
+.onboarding-messages {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.9rem;
+  margin-bottom: 0.9rem;
 }
 
-.secure-title {
+.bubble.onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 30rem;
+}
+
+.setup-step {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.4rem;
+  font-weight: 600;
 }
 
-.secure-rows {
+.setup-done {
+  color: var(--accent);
+}
+
+.setup-card {
   border: 1px solid var(--border);
   border-radius: 0.75rem;
+  background: var(--surface);
 }
 
-.secure-row {
-  padding: 0.7rem 0.85rem;
+.setup-row {
+  padding: 0.6rem 0.8rem;
 }
 
-.secure-row + .secure-row {
+.setup-row + .setup-row {
   border-top: 1px solid var(--border);
 }
 
-.secure-row-main {
+.setup-row-main {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
 }
 
-.secure-name {
+.setup-name {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -227,7 +235,7 @@ button:focus-visible {
   font-weight: 500;
 }
 
-.secure-username {
+.setup-detail {
   overflow: hidden;
   color: var(--muted);
   font-size: 0.76rem;
@@ -236,17 +244,39 @@ button:focus-visible {
   white-space: nowrap;
 }
 
-.secure-actions {
+.setup-actions {
   display: inline-flex;
   flex: none;
   gap: 0.4rem;
 }
 
-.secure-note {
-  margin-top: 0.4rem;
+.setup-note {
+  margin-top: 0.35rem;
   color: var(--muted);
   font-size: 0.78rem;
   line-height: 1.4;
+}
+
+.setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.setup-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.setup-footnote {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.suggestions.start {
+  justify-content: flex-start;
 }
 
 .key-dialog {
@@ -722,8 +752,7 @@ button:focus-visible {
   padding: 0.5rem 0 0.75rem;
 }
 
-.composer-box,
-.install-panel {
+.composer-box {
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--surface);
@@ -790,14 +819,6 @@ button:focus-visible {
 
 .send:disabled {
   opacity: 0.35;
-}
-
-.install-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.6rem;
-  padding: 0.9rem 1.1rem;
 }
 
 .install-progress {

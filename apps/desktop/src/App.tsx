@@ -45,11 +45,8 @@ import {
   type RemoteModelStatus,
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
-import {
-  LockIcon,
-  SecureStoragePanel,
-  useSecureStorage,
-} from "./SecureStoragePanel";
+import { Avatar, Onboarding } from "./Onboarding";
+import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
 
 const DISCLAIMER =
@@ -93,14 +90,6 @@ function downloadMessage(progress: LocalModelProgress | null): string {
   const downloaded = (progress.downloaded_bytes / 1_000_000).toFixed(0);
   const total = (progress.total_bytes / 1_000_000).toFixed(0);
   return `${downloaded} of ${total} MB`;
-}
-
-function Avatar() {
-  return (
-    <span className="avatar" aria-hidden="true">
-      E
-    </span>
-  );
 }
 
 function SendIcon() {
@@ -528,7 +517,6 @@ function Chat() {
   const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const secureStorage = useSecureStorage();
-  const [secureStorageOpen, setSecureStorageOpen] = useState(false);
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -628,6 +616,16 @@ function Chat() {
     } finally {
       setModelInstalling(false);
       setModelProgress(null);
+    }
+  }
+
+  /** Go back to the model on this Mac, from the onboarding. */
+  async function chooseLocalModel() {
+    if (!remote) return;
+    try {
+      setRemote(await switchToLocalModel(remote.local_mode));
+    } catch (error) {
+      setModelError(remoteSettingsMessage(error));
     }
   }
 
@@ -793,22 +791,6 @@ function Chat() {
         <div className="header-actions">
           <button
             type="button"
-            className="quiet with-icon"
-            onClick={() => setSecureStorageOpen(true)}
-          >
-            <LockIcon />
-            {secureStorage.syncing ? "Syncing…" : "Secure storage"}
-          </button>
-          <button
-            type="button"
-            className="quiet"
-            onClick={() => void addFitFiles()}
-            disabled={importing || chatBusy}
-          >
-            Add FIT files
-          </button>
-          <button
-            type="button"
             className="quiet"
             onClick={() => void startNewChat()}
             disabled={chatBusy}
@@ -857,35 +839,24 @@ function Chat() {
 
       <main className="chat">
         <div className="chat-column">
-          {messages.length === 0 && (
-            <div className="welcome">
-              <span className="avatar large" aria-hidden="true">
-                E
-              </span>
-              <h2>Hi! Ask me anything about your training.</h2>
-              <div className="suggestions">
-                {SUGGESTIONS.map((suggestion) => (
-                  <button
-                    type="button"
-                    className="chip"
-                    key={suggestion}
-                    onClick={() => void sendMessage(suggestion, false)}
-                    disabled={!canSend}
-                  >
-                    {suggestion}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="chip with-icon"
-                  onClick={() => setSecureStorageOpen(true)}
-                >
-                  <LockIcon />
-                  Connect Garmin or COROS
-                </button>
-              </div>
-            </div>
-          )}
+          <Onboarding
+            modelStatus={modelStatus}
+            modelInstalling={modelInstalling}
+            modelProgress={modelProgress}
+            downloadText={downloadMessage(modelProgress)}
+            modelError={modelError}
+            onInstall={() => void installModel()}
+            onCancelInstall={() => void cancelModelInstall()}
+            remote={remote}
+            onUseLocal={() => void chooseLocalModel()}
+            onChooseKey={() => setModelMenuOpen(true)}
+            storage={secureStorage}
+            importing={importing || chatBusy}
+            onAddFiles={() => void addFitFiles()}
+            suggestions={SUGGESTIONS}
+            canSend={canSend}
+            onAsk={(text) => void sendMessage(text, false)}
+          />
           <div className="transcript" role="log" aria-label="Conversation">
             {messages.map((item) =>
               item.role === "user" ? (
@@ -954,83 +925,40 @@ function Chat() {
 
       <footer className="composer">
         <div className="chat-column">
-          {modelReady ? (
-            <form
-              className="composer-box"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void sendMessage(draft, true);
-              }}
+          <form
+            className="composer-box"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendMessage(draft, true);
+            }}
+          >
+            <label htmlFor="chat-message" className="visually-hidden">
+              Message
+            </label>
+            <textarea
+              ref={inputRef}
+              id="chat-message"
+              rows={1}
+              value={draft}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={handleMessageKeyDown}
+              placeholder={
+                modelReady
+                  ? "Message Effortline"
+                  : "Pick a model above to start"
+              }
+              disabled={!modelReady}
+              maxLength={MAX_CHAT_MESSAGE_CHARS}
+            />
+            <button
+              type="submit"
+              className="send"
+              aria-label="Send"
+              disabled={!canSend || draft.trim().length === 0}
             >
-              <label htmlFor="chat-message" className="visually-hidden">
-                Message
-              </label>
-              <textarea
-                ref={inputRef}
-                id="chat-message"
-                rows={1}
-                value={draft}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-                onKeyDown={handleMessageKeyDown}
-                placeholder="Message Effortline"
-                maxLength={MAX_CHAT_MESSAGE_CHARS}
-              />
-              <button
-                type="submit"
-                className="send"
-                aria-label="Send"
-                disabled={!canSend || draft.trim().length === 0}
-              >
-                <SendIcon />
-              </button>
-            </form>
-          ) : modelStatus || modelError ? (
-            <div className="install-panel">
-              <p>
-                Install the local model to chat. It runs on this Mac. Or{" "}
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => setModelMenuOpen(true)}
-                >
-                  use OpenAI or Anthropic with your own key
-                </button>
-                .
-              </p>
-              {modelInstalling ? (
-                <div className="install-progress">
-                  <progress
-                    value={modelProgress?.downloaded_bytes}
-                    max={modelProgress?.total_bytes}
-                    aria-label="Model download"
-                  />
-                  <span>{downloadMessage(modelProgress)}</span>
-                  <button
-                    type="button"
-                    className="quiet small"
-                    onClick={() => void cancelModelInstall()}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void installModel()}
-                >
-                  {modelStatus
-                    ? `Install model (about ${(modelStatus.download_bytes / 1e9).toFixed(1)} GB)`
-                    : "Install model"}
-                </button>
-              )}
-              {modelError && (
-                <p role="alert" className="install-error">
-                  {modelError}
-                </p>
-              )}
-            </div>
-          ) : null}
+              <SendIcon />
+            </button>
+          </form>
           <div className="composer-meta">
             <p className="disclaimer">{DISCLAIMER}</p>
             <ModelMenu
@@ -1042,12 +970,6 @@ function Chat() {
           </div>
         </div>
       </footer>
-      {secureStorageOpen && (
-        <SecureStoragePanel
-          storage={secureStorage}
-          onClose={() => setSecureStorageOpen(false)}
-        />
-      )}
     </div>
   );
 }
