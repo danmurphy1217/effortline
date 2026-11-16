@@ -1,0 +1,1 @@
+Classify the newest message. acknowledgment: it only thanks you or acknowledges your last reply, such as "thanks", "ok", or "got it". greeting: it greets you, such as "hi" or "good morning". question: it asks something, including a doubt such as "u sure?". request: it asks you to do something. other: anything else.

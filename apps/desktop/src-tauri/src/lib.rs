@@ -5,6 +5,7 @@ mod batch_import;
 mod chat_memory;
 mod chat_tools;
 mod coros;
+mod decision;
 mod fit_preview;
 mod garmin;
 mod investigation;

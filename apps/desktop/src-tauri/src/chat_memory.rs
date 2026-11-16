@@ -5,7 +5,6 @@
 //! `KEEP_TURNS` and `KEEP_CHARS` word for word. This follows the common pattern: summarize after a
 //! reply, not before the next one, and keep a short tail verbatim.
 
-use crate::investigation::QUIET_REPLY;
 use crate::library_save::LibraryState;
 use crate::library_secret::KeychainSecret;
 use crate::local_model::{ModelChatMessage, ModelChatRole, NativeChatMessage};
@@ -45,7 +44,8 @@ fn cut(text: &str, max_chars: usize) -> String {
 
 fn reply_text(reply: &TurnReply) -> String {
     match reply {
-        TurnReply::Quiet => QUIET_REPLY.to_owned(),
+        // A quiet turn is an empty reply, as the model saw it.
+        TurnReply::Quiet => String::new(),
         TurnReply::Text { text, .. } => cut(text, MAX_REPLY_CHARS),
     }
 }
