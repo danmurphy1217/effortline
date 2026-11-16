@@ -3,7 +3,6 @@
 use super::checks::{Citations, CodeChecks, Forbidden};
 use super::fixtures::{ActivitySpec, Athlete, EvalSport};
 use super::BinaryJudgeAnswer::{self, No, Yes};
-use crate::investigation::QUIET_REPLY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Bucket {
@@ -223,7 +222,7 @@ pub(super) fn cases() -> Vec<Case> {
             ..case("S39", Maya, "thanks", QUIET, &[])
         },
         Case {
-            history: &[(S01_ASK, S01_ANSWER), ("thanks", QUIET_REPLY)],
+            history: &[(S01_ASK, S01_ANSWER), ("thanks", "")],
             ..case("S40", Maya, "all good, thanks", QUIET, &[])
         },
         // A short doubt still needs an answer.

@@ -199,6 +199,17 @@ impl TrainingChatSession {
         messages
     }
 
+    /// The last reply the athlete saw, or `None` before the first one.
+    pub(super) fn last_reply(&self) -> Option<&str> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == ModelChatRole::Assistant && !message.text.trim().is_empty()
+            })
+            .map(|message| message.text.as_str())
+    }
+
     pub(super) fn commit_turn(&mut self, user_text: String, assistant_text: String) {
         if self.messages.len() >= MAX_CHAT_HISTORY_MESSAGES {
             self.messages.drain(..2);
@@ -510,16 +521,11 @@ pub(super) const CHAT_SYSTEM_PROMPT: &str = include_str!("../prompts/chat-native
 /// A guard against loops, not a budget: the context limit and the repeat check bound real work.
 pub(super) const MAX_TOOL_CALLS: usize = 8;
 
-/// What the model replies when a message needs no answer, such as "thanks". The app shows nothing
-/// for it (founder, 2026-11-13). Chat models rarely reply with nothing at all, so the prompt names
-/// this marker instead.
-pub(super) const QUIET_REPLY: &str = "NO_REPLY";
-
-/// True when the model chose to say nothing: the marker alone, even after a read, or no text
-/// without a read. No text after a read is a failure, not a choice.
+/// True when the model wrote nothing and read nothing: the turn stays quiet. No text after a read
+/// is a failure. Whether a message needs an answer at all is the reply gate's decision, made
+/// before the turn.
 pub(super) fn is_quiet(content: &str, read: bool) -> bool {
-    let text = content.trim();
-    text == QUIET_REPLY || (text.is_empty() && !read)
+    content.trim().is_empty() && !read
 }
 
 /// The newest message as the model sees it: an app note with today's date and weekday, which Rust
@@ -548,20 +554,34 @@ impl ChatToolbox for crate::chat_tools::LibraryTools<'_> {
 pub(super) type ChatModelTurn<'a> = dyn FnMut(&[NativeChatMessage], ToolUse) -> Result<NativeAssistantOutput, ChatModelFailure>
     + 'a;
 
-/// Run one chat turn. The model sees the conversation and the tools in its own chat format, may
-/// call tools up to `MAX_TOOL_CALLS` times, and then replies in free text; after the last allowed
-/// call, the model must reply. Rust runs the tools and attaches the citations (D11).
+/// The reply gate, asked of the same model apart from any reply: what kind of message it is.
+pub(super) type ChatDecide<'a> = dyn FnMut(&crate::decision::Decision) -> Result<crate::decision::MessageKind, ChatModelFailure>
+    + 'a;
+
+/// Run one chat turn. First the model classifies the message; one that only acknowledges the last
+/// reply gets no answer. Otherwise the model sees the conversation and the tools in its own chat format, may call tools up to
+/// `MAX_TOOL_CALLS` times, and then replies in free text; after the last allowed call, the model
+/// must reply. Rust runs the tools and attaches the citations (D11).
 pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
     today: &str,
     model: &mut ChatModelTurn<'_>,
+    decide: &mut ChatDecide<'_>,
     tools: &mut dyn ChatToolbox,
 ) -> TrainingChatResponse {
     let error = |code| TrainingChatResponse::Error {
         version: VERSION,
         code,
     };
+    // A message that only acknowledges the last reply, such as "thanks", gets no answer. The model
+    // classifies it apart from writing a reply, which it does far more reliably (founder,
+    // 2026-11-16). When the decision fails, the turn answers.
+    let gate = crate::decision::reply_gate(session.last_reply(), &message);
+    if decide(&gate).is_ok_and(|kind| !kind.needs_answer()) {
+        session.commit_turn(message, String::new());
+        return TrainingChatResponse::Quiet { version: VERSION };
+    }
     let mut messages = session.native_messages(&message, today);
     // A reply cites what its measures used, or the listed activities when it only listed.
     let mut measured_citations = Vec::new();
@@ -603,7 +623,7 @@ pub(super) fn run_training_chat_turn(
         if output.tool_calls.is_empty() {
             // Nothing to say: the turn stays quiet.
             if is_quiet(&content, tool_calls > 0) {
-                session.commit_turn(message, QUIET_REPLY.to_owned());
+                session.commit_turn(message, String::new());
                 return TrainingChatResponse::Quiet { version: VERSION };
             }
             // A reply that ran out of room says so, rather than ending mid-sentence.
@@ -786,7 +806,7 @@ pub(super) async fn training_chat(
             };
         }
         let model_state = app.state::<crate::local_model::LocalModelState>();
-        let mut on_stage = |stage| {
+        let on_stage = |stage| {
             let stage = match stage {
                 crate::local_model::LocalModelStage::Loading => InvestigationStage::LoadingModel,
                 crate::local_model::LocalModelStage::Generating
@@ -803,6 +823,15 @@ pub(super) async fn training_chat(
             report_stage(&app, operation, started, &progress, stage);
         };
         let tools_json = crate::chat_tools::tools_json();
+        let remote_failure = |failure| {
+            ChatModelFailure::Remote(match failure {
+                crate::remote_model::RemoteModelError::Status(401 | 403, _) => {
+                    RemoteFailure::KeyRejected
+                }
+                crate::remote_model::RemoteModelError::Status(429, _) => RemoteFailure::Limit,
+                _ => RemoteFailure::Unavailable,
+            })
+        };
         let mut remote_turn = |messages: &[NativeChatMessage], tool_use| {
             report_stage(
                 &app,
@@ -816,17 +845,34 @@ pub(super) async fn training_chat(
             };
             model
                 .respond(messages, &tools_json, tool_use)
-                .map_err(|failure| {
-                    ChatModelFailure::Remote(match failure {
-                        crate::remote_model::RemoteModelError::Status(401 | 403, _) => {
-                            RemoteFailure::KeyRejected
-                        }
-                        crate::remote_model::RemoteModelError::Status(429, _) => {
-                            RemoteFailure::Limit
-                        }
-                        _ => RemoteFailure::Unavailable,
-                    })
-                })
+                .map_err(remote_failure)
+        };
+        let mut remote_decide = |decision: &crate::decision::Decision| {
+            let Some(model) = remote.as_ref() else {
+                return Err(ChatModelFailure::Failed);
+            };
+            model
+                .decide::<crate::decision::MessageKindAnswer>(decision)
+                .map(|answer| answer.kind)
+                .map_err(remote_failure)
+        };
+        let mut local_decide = |decision: &crate::decision::Decision| {
+            let Ok(_model_guard) = model_state.operation.try_lock() else {
+                return Err(ChatModelFailure::Busy);
+            };
+            if !model_state.is_verified(&model_path) {
+                return Err(ChatModelFailure::Unverified);
+            }
+            let chat_model = model_state
+                .chat_model(&model_path, &mut |stage| on_stage(stage))
+                .map_err(|_| ChatModelFailure::Failed)?;
+            let Some(model) = chat_model.as_ref() else {
+                return Err(ChatModelFailure::Failed);
+            };
+            model
+                .decide::<crate::decision::MessageKindAnswer>(decision)
+                .map(|answer| answer.kind)
+                .map_err(|_| ChatModelFailure::Failed)
         };
         let mut local_turn = |messages: &[NativeChatMessage], tool_use| {
             let Ok(_model_guard) = model_state.operation.try_lock() else {
@@ -836,18 +882,12 @@ pub(super) async fn training_chat(
                 return Err(ChatModelFailure::Unverified);
             }
             let chat_model = model_state
-                .chat_model(&model_path, &mut on_stage)
+                .chat_model(&model_path, &mut |stage| on_stage(stage))
                 .map_err(|_| ChatModelFailure::Failed)?;
             let Some(model) = chat_model.as_ref() else {
                 return Err(ChatModelFailure::Failed);
             };
             let mut on_reply = |text: &str| {
-                // A draft that may still become the quiet marker is not shown.
-                let text = if QUIET_REPLY.starts_with(text.trim()) {
-                    ""
-                } else {
-                    text
-                };
                 let _ = progress.send(TrainingChatProgress::Reply {
                     version: VERSION,
                     text: text.to_owned(),
@@ -861,7 +901,7 @@ pub(super) async fn training_chat(
                     &tools_json,
                     tool_use,
                     thinking,
-                    &mut on_stage,
+                    &mut |stage| on_stage(stage),
                     &mut on_reply,
                 )
                 .map_err(|error| match error {
@@ -884,12 +924,20 @@ pub(super) async fn training_chat(
             started,
             progress: &progress,
         };
-        let model_turn: &mut ChatModelTurn<'_> = if remote.is_some() {
-            &mut remote_turn
-        } else {
-            &mut local_turn
-        };
-        run_training_chat_turn(&mut session, message, &today, model_turn, &mut tools)
+        let (model_turn, decide): (&mut ChatModelTurn<'_>, &mut ChatDecide<'_>) =
+            if remote.is_some() {
+                (&mut remote_turn, &mut remote_decide)
+            } else {
+                (&mut local_turn, &mut local_decide)
+            };
+        run_training_chat_turn(
+            &mut session,
+            message,
+            &today,
+            model_turn,
+            decide,
+            &mut tools,
+        )
     })
     .await
     {
@@ -1377,6 +1425,31 @@ mod tests {
         Vec<Vec<NativeChatMessage>>,
         Vec<ToolUse>,
     ) {
+        let (response, seen, tool_uses, _) = gated_turn(
+            session,
+            library,
+            message,
+            Ok(crate::decision::MessageKind::Question),
+            outputs,
+        );
+        (response, seen, tool_uses)
+    }
+
+    /// A scripted turn with the reply gate's answer, which also returns what the gate saw.
+    fn gated_turn(
+        session: &mut TrainingChatSession,
+        library: &ActivityLibrary,
+        message: &str,
+        gate: Result<crate::decision::MessageKind, ChatModelFailure>,
+        outputs: Vec<Result<NativeAssistantOutput, ChatModelFailure>>,
+    ) -> (
+        TrainingChatResponse,
+        Vec<Vec<NativeChatMessage>>,
+        Vec<ToolUse>,
+        Vec<String>,
+    ) {
+        let mut gate = Some(gate);
+        let mut gate_inputs = Vec::new();
         let mut outputs = std::collections::VecDeque::from(outputs);
         let mut seen = Vec::new();
         let mut tool_uses = Vec::new();
@@ -1391,9 +1464,13 @@ mod tests {
                 tool_uses.push(tool_use);
                 outputs.pop_front().unwrap_or(Err(ChatModelFailure::Failed))
             },
+            &mut |decision| {
+                gate_inputs.push(decision.input.clone());
+                gate.take().unwrap_or(Err(ChatModelFailure::Failed))
+            },
             &mut tools,
         );
-        (response, seen, tool_uses)
+        (response, seen, tool_uses, gate_inputs)
     }
 
     fn tool_call_with(name: &str, arguments: &str) -> NativeAssistantOutput {
@@ -1748,32 +1825,49 @@ mod tests {
             TrainingChatError::UnsafeModelResponse,
             "an empty reply after a read is a failure"
         );
-        let (thanks, _, _) = scripted_turn(
+        let (said_nothing, _, _) =
+            scripted_turn(&mut session, &library, "Hi", vec![Ok(text_reply("  "))]);
+        assert_eq!(
+            said_nothing,
+            TrainingChatResponse::Quiet { version: VERSION },
+            "a model that writes nothing and reads nothing stays quiet"
+        );
+    }
+
+    #[test]
+    fn a_message_that_needs_no_answer_gets_none_and_the_model_never_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (library, _) = synthetic_library(directory.path(), 6);
+        let mut session = TrainingChatSession::default();
+        session.commit_turn("How far did I run?".into(), "You ran 12 km.".into());
+        let (thanks, seen, _, gate_inputs) = gated_turn(
             &mut session,
             &library,
             "thanks",
-            vec![Ok(text_reply(" NO_REPLY\n"))],
+            Ok(crate::decision::MessageKind::Acknowledgment),
+            vec![Ok(text_reply("You're welcome!"))],
         );
         assert_eq!(thanks, TrainingChatResponse::Quiet { version: VERSION });
+        assert!(seen.is_empty(), "no reply is written");
+        assert!(gate_inputs[0].contains("You ran 12 km."));
+        assert!(gate_inputs[0].ends_with("thanks"));
         assert_eq!(
             session.messages.len(),
-            2,
+            4,
             "a quiet turn stays in history, so the next message has its context"
         );
-        assert_eq!(session.messages[1].text, QUIET_REPLY);
-        let (read_then_quiet, _, _) = scripted_turn(
+        assert_eq!(session.last_reply(), Some("You ran 12 km."));
+        let (unsure, seen, _, _) = gated_turn(
             &mut session,
             &library,
-            "How was my week?",
-            vec![
-                Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
-                Ok(text_reply(QUIET_REPLY)),
-            ],
+            "u sure?",
+            Err(ChatModelFailure::Failed),
+            vec![Ok(text_reply("Yes: 12 km over two runs."))],
         );
-        assert_eq!(
-            read_then_quiet,
-            TrainingChatResponse::Quiet { version: VERSION },
-            "the marker is a choice even after a read, as after a check of the data"
+        assert!(
+            matches!(unsure, TrainingChatResponse::Turn { .. }),
+            "when the decision fails, the turn answers"
         );
+        assert_eq!(seen.len(), 1);
     }
 }

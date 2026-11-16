@@ -21,6 +21,8 @@ const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Room for a reply and the thinking before it; the Messages API requires a limit.
 const ANTHROPIC_MAX_TOKENS: u32 = 16_000;
+/// Room for a decision and any thinking before it, which counts toward the limit.
+const ANTHROPIC_DECISION_MAX_TOKENS: u32 = 2_048;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A provider whose models the athlete can use with their own key.
@@ -249,6 +251,27 @@ impl RemoteChatModel {
         Ok(output)
     }
 
+    /// One decision, apart from any reply, in the provider's structured output.
+    pub(crate) fn decide<T: serde::de::DeserializeOwned>(
+        &self,
+        decision: &crate::decision::Decision,
+    ) -> Result<T, RemoteModelError> {
+        let schema = RawValue::from_string(decision.schema.to_owned())
+            .map_err(|_| RemoteModelError::InvalidRequest)?;
+        let (output, _) = match self.provider {
+            Provider::OpenAi => {
+                let body = openai::decision_request(&self.model, decision, &schema)?;
+                openai::output(&self.post(OPENAI_RESPONSES_URL, &body)?)?
+            }
+            Provider::Anthropic => {
+                let body = anthropic::decision_request(&self.model, decision, &schema)?;
+                anthropic::output(&self.post(ANTHROPIC_MESSAGES_URL, &body)?)?
+            }
+        };
+        serde_json::from_str(output.content.unwrap_or_default().trim())
+            .map_err(|_| RemoteModelError::InvalidResponse)
+    }
+
     /// One answer to `user` that follows `schema`, a strict JSON schema the provider enforces,
     /// through OpenAI's chat completions, as the calibrated judge was recorded (D10).
     #[cfg(test)]
@@ -384,6 +407,77 @@ mod openai {
     pub(super) enum ToolChoice {
         Auto,
         None,
+    }
+
+    /// A decision: one input, an answer in a strict JSON schema, and no reasoning, which keeps it
+    /// fast.
+    #[derive(Serialize)]
+    struct DecisionRequest<'a> {
+        model: &'a str,
+        instructions: &'a str,
+        input: [InputItem<'a>; 1],
+        text: TextConfig<'a>,
+        reasoning: ReasoningConfig,
+        store: bool,
+    }
+
+    #[derive(Serialize)]
+    struct TextConfig<'a> {
+        format: TextFormat<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct TextFormat<'a> {
+        #[serde(rename = "type")]
+        kind: FormatKind,
+        name: &'static str,
+        schema: &'a RawValue,
+        strict: bool,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum FormatKind {
+        JsonSchema,
+    }
+
+    #[derive(Serialize)]
+    struct ReasoningConfig {
+        effort: ReasoningEffort,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "lowercase")]
+    enum ReasoningEffort {
+        None,
+    }
+
+    pub(super) fn decision_request(
+        model: &str,
+        decision: &crate::decision::Decision,
+        schema: &RawValue,
+    ) -> Result<String, RemoteModelError> {
+        serde_json::to_string(&DecisionRequest {
+            model,
+            instructions: decision.instructions,
+            input: [InputItem::Message {
+                role: Role::User,
+                content: &decision.input,
+            }],
+            text: TextConfig {
+                format: TextFormat {
+                    kind: FormatKind::JsonSchema,
+                    name: "decision",
+                    schema,
+                    strict: true,
+                },
+            },
+            reasoning: ReasoningConfig {
+                effort: ReasoningEffort::None,
+            },
+            store: false,
+        })
+        .map_err(|_| RemoteModelError::InvalidRequest)
     }
 
     /// A reasoning item, kept exactly as it arrived so it can be sent back.
@@ -564,7 +658,9 @@ mod openai {
 /// Anthropic's Messages API. A model call that thinks before its tool calls must get its
 /// thinking blocks back, unchanged, with the tool results.
 mod anthropic {
-    use super::{ChatTool, RemoteModelError, Replay, ANTHROPIC_MAX_TOKENS};
+    use super::{
+        ChatTool, RemoteModelError, Replay, ANTHROPIC_DECISION_MAX_TOKENS, ANTHROPIC_MAX_TOKENS,
+    };
     use crate::local_model::{
         NativeAssistantOutput, NativeChatMessage, NativeFunctionCall, NativeToolCall,
         NativeToolCallKind, ToolUse,
@@ -634,6 +730,67 @@ mod anthropic {
     enum ToolChoice {
         Auto,
         None,
+    }
+
+    /// A decision: one message, an answer in a JSON schema, at low effort, which keeps it fast.
+    #[derive(Serialize)]
+    struct DecisionRequest<'a> {
+        model: &'a str,
+        max_tokens: u32,
+        system: &'a str,
+        messages: [Message; 1],
+        output_config: OutputConfig<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct OutputConfig<'a> {
+        effort: Effort,
+        format: OutputFormat<'a>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Effort {
+        Low,
+    }
+
+    #[derive(Serialize)]
+    struct OutputFormat<'a> {
+        #[serde(rename = "type")]
+        kind: FormatKind,
+        schema: &'a RawValue,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum FormatKind {
+        JsonSchema,
+    }
+
+    pub(super) fn decision_request(
+        model: &str,
+        decision: &crate::decision::Decision,
+        schema: &RawValue,
+    ) -> Result<String, RemoteModelError> {
+        serde_json::to_string(&DecisionRequest {
+            model,
+            max_tokens: ANTHROPIC_DECISION_MAX_TOKENS,
+            system: decision.instructions,
+            messages: [Message {
+                role: Role::User,
+                content: vec![RequestBlock::Text {
+                    text: decision.input.clone(),
+                }],
+            }],
+            output_config: OutputConfig {
+                effort: Effort::Low,
+                format: OutputFormat {
+                    kind: FormatKind::JsonSchema,
+                    schema,
+                },
+            },
+        })
+        .map_err(|_| RemoteModelError::InvalidRequest)
     }
 
     /// The parts of a response that the chat uses. A content block is read field by field,
@@ -1025,6 +1182,31 @@ mod tests {
         .unwrap();
         assert_eq!(reply.content.as_deref(), Some("You ran 12 km."));
         assert!(reply.cut_short);
+    }
+
+    #[test]
+    fn a_decision_asks_each_provider_for_a_constrained_answer_at_low_effort() {
+        let decision = crate::decision::reply_gate(Some("You ran 12 km."), "thanks");
+        let schema = RawValue::from_string(decision.schema.into()).unwrap();
+        let openai: serde_json::Value = serde_json::from_str(
+            &openai::decision_request("gpt-6.1-terra", &decision, &schema).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(openai["text"]["format"]["type"], "json_schema");
+        assert_eq!(openai["text"]["format"]["strict"], true);
+        assert_eq!(openai["reasoning"]["effort"], "none");
+        assert_eq!(openai["store"], false);
+        assert_eq!(openai["input"][0]["role"], "user");
+        let anthropic: serde_json::Value = serde_json::from_str(
+            &anthropic::decision_request("claude-sonnet-5-5", &decision, &schema).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anthropic["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(anthropic["output_config"]["effort"], "low");
+        assert!(anthropic["system"]
+            .as_str()
+            .unwrap()
+            .contains("acknowledgment"));
     }
 
     /// Checks a real key and a bad one with each provider. It sends no athlete data.

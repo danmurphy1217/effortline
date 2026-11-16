@@ -3,6 +3,7 @@ use tauri::Manager;
 mod app_lock;
 mod batch_import;
 mod chat_tools;
+mod decision;
 mod fit_preview;
 mod investigation;
 mod library_save;

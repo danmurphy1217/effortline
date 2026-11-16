@@ -149,6 +149,12 @@ impl ChatHarness for RustNativeTools<'_> {
                     },
                 }
             },
+            &mut |decision| {
+                self.session
+                    .decide::<crate::decision::MessageKindAnswer>(decision)
+                    .map(|answer| answer.kind)
+                    .map_err(|_| ChatModelFailure::Failed)
+            },
         )
     }
 }
@@ -191,6 +197,15 @@ impl ChatHarness for RemoteTools {
                     }
                 }
             },
+            &mut |decision| {
+                self.model
+                    .decide::<crate::decision::MessageKindAnswer>(decision)
+                    .map(|answer| answer.kind)
+                    .map_err(|failure| {
+                        eprintln!("remote harness: decision failed: {failure}");
+                        ChatModelFailure::Failed
+                    })
+            },
         )
     }
 }
@@ -212,6 +227,7 @@ fn harness_turn(
     history: &[(&'static str, &'static str)],
     message: &str,
     model: &mut ModelTurnFn<'_>,
+    decide: &mut crate::investigation::ChatDecide<'_>,
 ) -> HarnessTurn {
     let mut chat = TrainingChatSession::default();
     for (user, assistant) in history {
@@ -222,6 +238,7 @@ fn harness_turn(
         results: Vec::new(),
     };
     let mut decisions = Vec::new();
+    let mut stayed_quiet = false;
     let mut tool_calls = Vec::new();
     let mut error = None;
     let mut stages = Vec::new();
@@ -249,8 +266,16 @@ fn harness_turn(
             }
             turn.result
         },
+        &mut |decision| {
+            let answer = decide(decision);
+            stayed_quiet = answer.is_ok_and(|kind| !kind.needs_answer());
+            answer
+        },
         &mut tools,
     );
+    if stayed_quiet {
+        decisions.push("stay_quiet");
+    }
     HarnessTurn {
         response,
         decisions,

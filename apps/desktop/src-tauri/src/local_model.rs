@@ -945,9 +945,42 @@ mod llama_runtime {
             Ok(Self { model, backend })
         }
 
+        /// One decision, its answer constrained by the decision's schema. Thinking stays off.
+        pub(super) fn decide<T: DeserializeOwned>(
+            &self,
+            decision: &crate::decision::Decision,
+        ) -> Result<T, LocalModelError> {
+            self.generate_json_with_schema(
+                &[
+                    ChatTemplateMessage {
+                        role: ChatTemplateRole::System,
+                        content: decision.instructions.to_owned(),
+                    },
+                    ChatTemplateMessage {
+                        role: ChatTemplateRole::User,
+                        content: decision.input.clone(),
+                    },
+                ],
+                decision.schema.to_owned(),
+                &mut |_| {},
+            )
+        }
+
         fn generate_typed_json<T: DeserializeOwned + JsonSchema>(
             &self,
             messages: &[ChatTemplateMessage],
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<T, LocalModelError> {
+            let schema_json = serde_json::to_string(&schemars::schema_for!(T))
+                .map_err(|_| LocalModelError::InferenceFailed)?;
+            self.generate_json_with_schema(messages, schema_json, on_stage)
+        }
+
+        /// Output that follows `schema_json`, a JSON schema llama.cpp turns into a grammar.
+        fn generate_json_with_schema<T: DeserializeOwned>(
+            &self,
+            messages: &[ChatTemplateMessage],
+            schema_json: String,
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<T, LocalModelError> {
             let vocab = self.model.get_vocab();
@@ -962,9 +995,6 @@ mod llama_runtime {
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
             let messages_json =
                 serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
-            let schema = schemars::schema_for!(T);
-            let schema_json =
-                serde_json::to_string(&schema).map_err(|_| LocalModelError::InferenceFailed)?;
             let templates = ChatTemplates::from_model(&self.model, None)
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
             let chat_params = templates
@@ -1288,6 +1318,22 @@ impl ChatModel {
         {
             let _ = (model_path, on_stage);
             Err(LocalModelError::ModelLoadFailed)
+        }
+    }
+
+    /// One decision, apart from any reply.
+    pub(crate) fn decide<T: DeserializeOwned>(
+        &self,
+        decision: &crate::decision::Decision,
+    ) -> Result<T, LocalModelError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.session.decide(decision)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = decision;
+            Err(LocalModelError::InferenceFailed)
         }
     }
 

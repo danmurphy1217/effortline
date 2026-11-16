@@ -10,6 +10,7 @@ mod evidence;
 mod fixtures;
 mod harness;
 mod pi_harness;
+mod reply_gate;
 mod scoreboard;
 
 use super::llama_runtime::LlamaSession;
