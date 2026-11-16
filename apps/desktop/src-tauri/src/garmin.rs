@@ -115,7 +115,11 @@ pub(crate) fn open_sign_in(app: &tauri::AppHandle, login: &Login, channel: Chann
             if payload.event() == PageLoadEvent::Finished && signed_in(payload.url()) {
                 finished.store(true, std::sync::atomic::Ordering::SeqCst);
                 notify(&channel, SignInStatus::SignedIn);
-                let _ = window.close();
+                // Closing inside the window's own page-load callback would re-enter Tauri's
+                // window table, so the close is queued from another thread.
+                std::thread::spawn(move || {
+                    let _ = window.close();
+                });
             }
         }
     };
@@ -155,8 +159,14 @@ pub(crate) fn open_sign_in(app: &tauri::AppHandle, login: &Login, channel: Chann
     });
 }
 
-/// Forget the Garmin session: clear the window's cookie store and close it.
+/// Forget the Garmin session: clear the window's cookie store and close it. The work runs on its
+/// own thread, so window changes are queued rather than made inside a command on the main thread.
 pub(crate) fn forget_session(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || clear_session(&app));
+}
+
+fn clear_session(app: &tauri::AppHandle) {
     let window = match app.get_webview_window(WINDOW_LABEL) {
         Some(window) => window,
         None => {
