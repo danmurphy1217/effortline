@@ -526,6 +526,9 @@ pub(crate) fn start_sync(
         .initialization_script(sync_script(&nonce, start_day))
         .on_navigation(allowed)
         .on_download(on_download)
+        // macOS suspends a hidden web view's work, which stopped a sync after a few files
+        // (2026-11-16). The sync window stays hidden, so it must keep running.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .build()
         .map_err(|_| ())?;
     window.on_window_event(move |event| {
