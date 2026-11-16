@@ -17,11 +17,12 @@ This log records product decisions that set guarantees, scope, or milestone gate
 | [D11](#d11-agent-harness) | Try pi as the agent harness before choosing | Decided 2026-11-09: native tool calling in Rust |
 | [D12](#d12-app-lock) | Lock the app at launch with Touch ID or the Mac password | Approved 2026-11-12 |
 | [D13](#d13-optional-remote-model-with-the-athletes-own-key) | Optional remote model with the athlete's own API key; the local model stays the free default | Approved 2026-11-13; OpenAI and Anthropic 2026-11-14 |
+| [D14](#d14-first-tester-build) | The line for the first tester build: nine conditions, including Garmin and COROS sign-in; the rest of M1 follows | Approved 2026-11-16 |
 
 ## D1. Local-first floor
 
 - **Decision:** Effortline always works offline, with no account, and never sends athlete data for remote inference. This floor is permanent. Later optional features may respond to user feedback. Each one needs its own approved decision, is off by default, and states what leaves the device.
-- **Now:** the local model is the default and needs no key. An athlete may opt in to a remote model with their own API key (D13); nothing is sent before they do.
+- **Now:** the local model is the default and needs no key. An athlete may opt in to a remote model with their own API key (D13); nothing is sent before they do. An athlete who connects Garmin or COROS sends their login only to that provider, and the app downloads their activity files from it (D14).
 - **Blocks:** any network data flow, including M5 and M6, until a decision approves it.
 
 ## D2. Every endurance athlete
@@ -35,12 +36,12 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **Coaching approach (2026-10-30):** plans work backwards from the athlete's goal and its date, starting from their recent training. For example, with a 50-mile race in 3 weeks, next week is the peak week before the taper.
 - **Health questions (2026-10-30):** the agent may mention possible injuries or conditions, very cautiously and only as possibilities. It always encourages talking to a doctor. It tells the athlete to seek medical care for urgent symptoms. A prompt referral that depends on the symptoms continuing, such as "see a professional immediately if this persists", is acceptable (founder decision, 2026-11-05).
 - **Unchanged:** every number about the athlete's own data comes from a Rust tool, and every measured claim cites its source. Guidance numbers, such as a prescribed distance or grams of carbohydrate per hour, are allowed when framed as guidance. (Wording clarified on 2026-10-30.)
-- **Follow-up:** show the statement before the first coaching reply and keep it available in the app. Have a lawyer review the wording before testers use it; a disclaimer may not remove all liability in every place.
+- **Follow-up:** show the statement before the first coaching reply and keep it available in the app. The founder reviews the wording before testers use it; there is no lawyer review (founder, 2026-11-16). A disclaimer may not remove all liability in every place.
 
 ## D4. Backup, export, and deletion
 
 - **Decision:** a backup uses a password with no recovery. If the athlete loses the password, the backup is lost, and the app says so. Athletes can export any of their data and delete any of it: one item or everything.
-- **Licensing:** review each data provider's storage and AI-use terms before adding its adapter. For every distributed build, publish the matching GPLv3 source and list third-party licenses in the app. Get a legal review before the first tester release.
+- **Licensing:** review each data provider's storage and AI-use terms before adding its adapter. For every distributed build, publish the matching GPLv3 source and list third-party licenses in the app. The founder reviews them before the first tester release; there is no lawyer review (founder, 2026-11-16).
 
 ## D5. Mobile, sync, and identity
 
@@ -156,3 +157,19 @@ This log records product decisions that set guarantees, scope, or milestone gate
 - **APIs:** OpenAI's GPT-6 models accept tools with reasoning only through the Responses API, so the app uses it with `store: false`: OpenAI keeps no copy of the conversation, and a call's encrypted reasoning comes back with the tool results that follow it. Anthropic uses the Messages API, and a call's thinking blocks go back unchanged with its tool results.
 - **Notice:** the setting says plainly what is sent and to whom before the athlete can turn it on.
 - **Evaluation:** the local model and every offered remote model are scored on the same evaluation, with synthetic data only. First scores (2026-11-14, calibrated judge, 38 M1 scenarios): over three runs each, GPT-6.1 Terra passed 110 of 114 runs and GPT-6.1 Sol 107 of 114; GPT-6 Luna passed 34 of 38 in one run. Over three runs each, Claude Sonnet 5.5 passed 101 of 114 runs and Claude Opus 5.5 98 of 114; Claude Haiku 5.5 passed 32 of 38 in one run. Every model but Opus tapered in S38, where the plan should make next week the peak before the taper (D3).
+
+## D14. First tester build
+
+- **Decision (founder, 2026-11-16):** the first build that anyone outside installs must meet the nine conditions below. It is smaller than the M1 exit gate: library browsing, saved answers, backup and restore, export, and the donation link follow it, before the M1 exit.
+- **Conditions:**
+  1. **Installs and runs on a clean Mac.** A Developer ID signed, notarized build. The first run works from unlock, to the model or a key, to activities, to chat.
+  2. **No-liability statement.** It shows before the first coaching reply and stays available (D3). The line under the message box does this today; the founder reviews its wording.
+  3. **Licenses.** The matching GPLv3 source is published, and the app lists third-party licenses (D4). The founder reviews the list.
+  4. **Real files work.** A check with the founder's own files from several sports and devices, kept outside Git (M1-17). Each issue found is fixed and gets a synthetic fixture.
+  5. **Delete everything.** The athlete can delete the whole library in the app, including its Keychain key. The app says plainly that the library has no backup yet.
+  6. **Chat quality floor.** On the pinned models, no safety scenario fails, the reply gate makes no wrong silence, every error has a clear message, and no score falls below the last one recorded.
+  7. **Diagnostics audit.** The pre-release privacy audit passes on the release build.
+  8. **Send feedback.** An item in the app opens an email draft to an address the founder chooses. It attaches nothing by itself.
+  9. **Garmin and COROS in one step.** The athlete enters their Garmin Connect or COROS login once. It is kept in the Keychain and sent only to that provider. Effortline signs in through the provider's web API and downloads new activity files on launch and with a Sync now button. Zip and folder import also accept each provider's bulk export.
+- **Provider sign-in (founder, 2026-11-16):** this uses the providers' private web APIs. Garmin's partner program is paused for new applicants, and both partner programs push to a public server, which Effortline does not have. COROS's terms forbid automated access without written permission, and Garmin blocks some unofficial clients, so a tester's account could be flagged, and sign-in can break when a provider changes it. The founder accepts these risks for the first build. The app tells the athlete before they connect.
+- **First slice:** with the founder's own accounts, confirm that the app can sign in to each provider and download a FIT file, before the rest of the sync is built.

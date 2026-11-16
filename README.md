@@ -20,7 +20,8 @@ Known limits:
 - On the synthetic evaluation, which grades replies against each athlete's database with a calibrated judge, the local model passes 26 of 38 M1 scenarios in its fast mode and 30 of 38 when it thinks first; GPT-6.1 Terra, with the athlete's own key, passes 110 of 114 runs over three runs ([D10](docs/decisions/README.md#d10-evaluation-grading), [D11](docs/decisions/README.md#d11-agent-harness), [D13](docs/decisions/README.md#d13-optional-remote-model-with-the-athletes-own-key)).
 - FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
-- The no-liability line under the chat box still needs a lawyer's review before testers use the app (D3).
+- The no-liability line under the chat box still needs the founder's review before testers use the app (D3, D14).
+- The first tester build is defined in [D14](docs/decisions/README.md#d14-first-tester-build); it is not built yet.
 
 ## First product slice
 
