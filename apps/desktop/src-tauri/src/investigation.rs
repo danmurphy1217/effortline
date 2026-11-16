@@ -1757,7 +1757,7 @@ mod tests {
         };
         assert!(
             detail.contains(r#""date":"2023-11-20","start_time":"22:13""#)
-                && detail.contains(r#""device":"manufacturer 1, product "#)
+                && detail.contains(r#""device":"Garmin, product "#)
                 && detail.contains(r#""samples":["#),
             "the latest run in depth, named by its date and time: {detail}"
         );

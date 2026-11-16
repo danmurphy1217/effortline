@@ -595,11 +595,15 @@ impl<'a> LibraryTools<'a> {
     }
 }
 
+/// A device as the FIT profile names its maker, such as "Coros, product 824", or by number.
 fn device_name(device: DeviceId) -> String {
-    format!(
-        "manufacturer {}, product {}",
-        device.manufacturer, device.product
-    )
+    match device.manufacturer_name() {
+        Some(maker) => format!("{maker}, product {}", device.product),
+        None => format!(
+            "manufacturer {}, product {}",
+            device.manufacturer, device.product
+        ),
+    }
 }
 
 /// A pace change in words: lower seconds per km is faster.
