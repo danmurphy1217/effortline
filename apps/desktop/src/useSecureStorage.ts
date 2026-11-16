@@ -22,14 +22,17 @@ export type SecureStorage = {
 };
 
 /**
- * The logins for Garmin Connect and COROS, kept in the Keychain (D14). A COROS login syncs new
- * activities when it is saved and when the app starts.
+ * The logins for Garmin Connect and COROS, kept in the Keychain (D14). Each service syncs new
+ * activities when the app starts; COROS when its login is saved, and Garmin Connect once its
+ * sign-in finishes.
  */
 export function useSecureStorage(): SecureStorage {
   const [status, setStatus] = useState<SecureStorageStatus | null>(null);
   const [notes, setNotes] = useState<Partial<Record<Service, string>>>({});
   const [syncing, setSyncing] = useState<Service | null>(null);
   const launchSyncDone = useRef(false);
+  const statusRef = useRef<SecureStorageStatus | null>(null);
+  statusRef.current = status;
 
   const note = useCallback((service: Service, text: string) => {
     setNotes((current) => ({ ...current, [service]: text }));
@@ -62,13 +65,14 @@ export function useSecureStorage(): SecureStorage {
       .then((loaded) => {
         if (!active) return;
         setStatus(loaded);
-        // New activities arrive on launch for a service that syncs today.
+        // New activities arrive on launch, one service at a time.
         if (launchSyncDone.current) return;
         launchSyncDone.current = true;
-        const coros = loaded.services.find(
-          (service) => service.service === "coros" && service.username,
-        );
-        if (coros) void sync(coros);
+        void (async () => {
+          for (const service of loaded.services) {
+            if (service.username) await sync(service);
+          }
+        })();
       })
       .catch(() => {});
     return () => {
@@ -102,14 +106,18 @@ export function useSecureStorage(): SecureStorage {
   );
 
   const signedIn = useCallback(
-    (event: SignInEvent) =>
-      note(
-        event.service,
-        event.status === "signed_in"
-          ? "Signed in to Garmin Connect."
-          : "Garmin Connect sign-in did not finish. Remove the login and add it again to retry.",
-      ),
-    [note],
+    (event: SignInEvent) => {
+      const service = statusRef.current?.services.find(
+        (entry) => entry.service === event.service,
+      );
+      if (event.status === "signed_in" && service) void sync(service);
+      else
+        note(
+          event.service,
+          "Garmin Connect sign-in did not finish. Remove the login and add it again to retry.",
+        );
+    },
+    [note, sync],
   );
 
   return { status, syncing, notes, sync, remove, saved, signedIn };
