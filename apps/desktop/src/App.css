@@ -275,6 +275,11 @@ button:focus-visible {
   font-size: 0.8rem;
 }
 
+.setup-manage {
+  align-self: flex-start;
+  margin-left: -0.5rem;
+}
+
 .suggestions.start {
   justify-content: flex-start;
 }

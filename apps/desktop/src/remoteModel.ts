@@ -123,6 +123,18 @@ export function selectedModelName(
   return status.selected;
 }
 
+/** The provider of the selected remote model, such as "OpenAI", or null for the local model. */
+export function selectedProviderName(
+  status: RemoteModelStatus | null,
+): string | null {
+  if (!status?.selected) return null;
+  return (
+    status.providers.find((provider) =>
+      provider.models.some((model) => model.id === status.selected),
+    )?.name ?? null
+  );
+}
+
 export function remoteSettingsMessage(error: unknown): string {
   const code = error instanceof RemoteSettingsFailure ? error.code : null;
   switch (code) {

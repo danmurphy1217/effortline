@@ -5,7 +5,11 @@ import {
   secureStorageMessage,
   type ServiceStatus,
 } from "./secureStorage";
-import { selectedModelName, type RemoteModelStatus } from "./remoteModel";
+import {
+  selectedModelName,
+  selectedProviderName,
+  type RemoteModelStatus,
+} from "./remoteModel";
 import type { SecureStorage } from "./useSecureStorage";
 
 export function Avatar() {
@@ -247,6 +251,20 @@ export function Onboarding({
   const sizeGb = modelStatus
     ? (modelStatus.download_bytes / 1e9).toFixed(1)
     : null;
+  const [managing, setManaging] = useState(false);
+  // A finished step collapses to one line; the data step reopens with Manage.
+  const modelSummary =
+    !modelReady || modelInstalling
+      ? null
+      : remoteName
+        ? `I'm using ${remoteName} with your ${selectedProviderName(remote) ?? "own"} key.`
+        : `I'm running ${localName} on this Mac, free and private.`;
+  const connectedNames = services
+    .filter((service) => service.username !== null)
+    .map((service) => service.name);
+  const dataNotes = services
+    .map((service) => storage.notes[service.service])
+    .filter((text): text is string => Boolean(text));
 
   return (
     <div className="onboarding-messages">
@@ -256,111 +274,151 @@ export function Onboarding({
           Two quick steps:
         </p>
         <StepTitle done={modelReady}>1 · Pick how I think</StepTitle>
-        <div className="setup-card">
-          <div className="setup-row">
-            <div className="setup-row-main">
-              <span className="setup-name">
-                {localName}
-                <span className="setup-detail">Free, private</span>
-              </span>
-              {modelInstalling ? null : !installed ? (
-                <button
-                  type="button"
-                  className="primary small"
-                  onClick={onInstall}
-                >
-                  {sizeGb ? `Install · ${sizeGb} GB` : "Install"}
-                </button>
-              ) : remoteName === null ? (
-                <span className="setup-detail">✓ In use</span>
-              ) : (
-                <button
-                  type="button"
-                  className="quiet small"
-                  onClick={onUseLocal}
-                >
-                  Use
-                </button>
-              )}
-            </div>
-            {modelInstalling && (
-              <div className="install-progress">
-                <progress
-                  value={modelProgress?.downloaded_bytes}
-                  max={modelProgress?.total_bytes}
-                  aria-label="Model download"
-                />
-                <span>{downloadText}</span>
-                <button
-                  type="button"
-                  className="quiet small"
-                  onClick={onCancelInstall}
-                >
-                  Cancel
-                </button>
+        {modelSummary ? (
+          <p>{modelSummary} Switch any time with the model name below.</p>
+        ) : (
+          <>
+            <div className="setup-card">
+              <div className="setup-row">
+                <div className="setup-row-main">
+                  <span className="setup-name">
+                    {localName}
+                    <span className="setup-detail">Free, private</span>
+                  </span>
+                  {modelInstalling ? null : !installed ? (
+                    <button
+                      type="button"
+                      className="primary small"
+                      onClick={onInstall}
+                    >
+                      {sizeGb ? `Install · ${sizeGb} GB` : "Install"}
+                    </button>
+                  ) : remoteName === null ? (
+                    <span className="setup-detail">✓ In use</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="quiet small"
+                      onClick={onUseLocal}
+                    >
+                      Use
+                    </button>
+                  )}
+                </div>
+                {modelInstalling && (
+                  <div className="install-progress">
+                    <progress
+                      value={modelProgress?.downloaded_bytes}
+                      max={modelProgress?.total_bytes}
+                      aria-label="Model download"
+                    />
+                    <span>{downloadText}</span>
+                    <button
+                      type="button"
+                      className="quiet small"
+                      onClick={onCancelInstall}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-          <div className="setup-row">
-            <div className="setup-row-main">
-              {remoteName ? (
-                <span className="setup-name">
-                  {remoteName}
-                  <span className="setup-detail">✓ In use, with your key</span>
-                </span>
-              ) : (
-                <span className="setup-name">
-                  Or use your own OpenAI or Anthropic key
-                </span>
-              )}
-              <button
-                type="button"
-                className="quiet small"
-                onClick={onChooseKey}
-              >
-                {remoteName ? "Change ›" : "Choose ›"}
-              </button>
+              <div className="setup-row">
+                <div className="setup-row-main">
+                  {remoteName ? (
+                    <span className="setup-name">
+                      {remoteName}
+                      <span className="setup-detail">
+                        ✓ In use, with your key
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="setup-name">
+                      Or use your own OpenAI or Anthropic key
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="quiet small"
+                    onClick={onChooseKey}
+                  >
+                    {remoteName ? "Change ›" : "Choose ›"}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        {modelError && (
-          <p role="alert" className="install-error">
-            {modelError}
-          </p>
+            {modelError && (
+              <p role="alert" className="install-error">
+                {modelError}
+              </p>
+            )}
+            <p className="setup-footnote">
+              Switch any time with the model name below.
+            </p>
+          </>
         )}
-        <p className="setup-footnote">
-          Switch any time with the model name below.
-        </p>
       </OnboardingMessage>
 
       <OnboardingMessage>
         <StepTitle done={connected}>2 · Bring in your training</StepTitle>
-        <div className="setup-card">
-          {services.map((service) => (
-            <ServiceRow
-              key={service.service}
-              service={service}
-              storage={storage}
-            />
-          ))}
-          <div className="setup-row">
-            <div className="setup-row-main">
-              <span className="setup-name">FIT files, any device</span>
+        {connected && !managing ? (
+          <>
+            <p>
+              Connected to {connectedNames.join(" and ")}. New activities sync
+              each time you open me.
+            </p>
+            {dataNotes.map((text) => (
+              <p className="setup-note" role="status" key={text}>
+                {text}
+              </p>
+            ))}
+            <button
+              type="button"
+              className="quiet small setup-manage"
+              onClick={() => setManaging(true)}
+            >
+              Manage
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="setup-card">
+              {services.map((service) => (
+                <ServiceRow
+                  key={service.service}
+                  service={service}
+                  storage={storage}
+                />
+              ))}
+              <div className="setup-row">
+                <div className="setup-row-main">
+                  <span className="setup-name">FIT files, any device</span>
+                  <button
+                    type="button"
+                    className="quiet small"
+                    disabled={importing}
+                    onClick={onAddFiles}
+                  >
+                    Add files
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p className="setup-footnote">
+              New activities sync each time you open me. Logins stay encrypted
+              on this Mac.
+            </p>
+            {connected && (
               <button
                 type="button"
-                className="quiet small"
-                disabled={importing}
-                onClick={onAddFiles}
+                className="quiet small setup-manage"
+                onClick={() => setManaging(false)}
               >
-                Add files
+                Done
               </button>
-            </div>
-          </div>
-        </div>
-        <p className="setup-footnote">
-          New activities sync each time you open me. Logins stay encrypted on
-          this Mac.
-        </p>
+            )}
+          </>
+        )}
       </OnboardingMessage>
 
       <OnboardingMessage>

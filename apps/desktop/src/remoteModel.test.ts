@@ -4,6 +4,7 @@ import {
   RemoteSettingsFailure,
   remoteSettingsMessage,
   selectedModelName,
+  selectedProviderName,
   type RemoteModelStatus,
 } from "./remoteModel.ts";
 
@@ -58,4 +59,6 @@ void test("the model in use shows by the name Rust gives it", () => {
     "with no remote model, the local mode in use",
   );
   assert.equal(selectedModelName(null), null);
+  assert.equal(selectedProviderName(status), "Anthropic");
+  assert.equal(selectedProviderName({ ...status, selected: null }), null);
 });
