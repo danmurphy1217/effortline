@@ -45,6 +45,7 @@ import {
   type RemoteModelStatus,
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { SecureStorageMenu } from "./SecureStorageMenu";
 import "./App.css";
 
 const DISCLAIMER =
@@ -1009,6 +1010,7 @@ function Chat() {
             </div>
           ) : null}
           <div className="composer-meta">
+            <SecureStorageMenu />
             <p className="disclaimer">{DISCLAIMER}</p>
             <ModelMenu
               remote={remote}

@@ -179,6 +179,57 @@ button:focus-visible {
   color: var(--accent);
 }
 
+/* Secure storage (D14) */
+
+.secure-menu {
+  position: relative;
+  flex: none;
+}
+
+.secure-popover {
+  right: auto;
+  left: 0;
+}
+
+.secure-intro {
+  padding: 0 0.7rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.secure-row {
+  padding: 0.45rem 0.7rem;
+  border-top: 1px solid var(--border);
+}
+
+.secure-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.secure-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.secure-actions .model-option-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secure-note {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
 .key-dialog {
   width: min(26rem, calc(100vw - 2rem));
   padding: 1.25rem;

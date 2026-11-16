@@ -865,6 +865,7 @@ dependencies = [
  "effortline-core",
  "getrandom 0.4.3",
  "llama-cpp-4",
+ "md-5",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
@@ -2115,6 +2116,16 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms",
+]
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
 ]
 
 [[package]]
