@@ -41,7 +41,8 @@ export type SyncError =
   | "no_login"
   | "login_rejected"
   | "unreachable"
-  | "not_yet_available"
+  | "sign_in_unfinished"
+  | "service_changed"
   | "library_unavailable";
 
 export type SyncResult =
@@ -151,8 +152,10 @@ export function syncMessage(name: string, result: SyncResult): string {
       : `${added} ${result.failed} could not be read.`;
   }
   switch (result.code) {
-    case "not_yet_available":
-      return "Signed in to Garmin Connect. Downloading Garmin activities comes next.";
+    case "sign_in_unfinished":
+      return `${name} needs you to finish signing in. Use Sync now to try again.`;
+    case "service_changed":
+      return `${name} did not answer as expected, so Effortline could not sync. Try again later.`;
     case "no_login":
       return `Add your ${name} login first.`;
     case "login_rejected":

@@ -1,7 +1,9 @@
 //! Sync activities from a connected service into the library (D14). Each new activity's original
 //! FIT file goes through the same import as "Add FIT files", so a file already saved is skipped.
 //! The first sync reads the last `FIRST_SYNC_DAYS`; later syncs start a day before the last one.
+//! COROS is read from Rust; Garmin Connect from its own window (`garmin.rs`).
 
+use crate::garmin::{SyncEvent, SyncFile, SyncList, SyncReport, SyncStatus};
 use crate::library_save::{save_bytes_in_session, LibraryState};
 use crate::library_secret::KeychainSecret;
 use crate::secure_storage::{load_login, Service};
@@ -12,6 +14,12 @@ use tauri::{ipc::Channel, Manager};
 const VERSION: u8 = 1;
 const SYNC_FILE: &str = "service-sync.json";
 const FIRST_SYNC_DAYS: u64 = 180;
+/// The longest a Garmin sync waits for the athlete to finish signing in, such as with a code.
+const GARMIN_SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+/// The longest a Garmin sync waits for its next file once the list has arrived.
+const GARMIN_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// A Garmin original archive larger than this is not an activity.
+const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,8 +36,10 @@ pub(super) enum SyncError {
     NoLogin,
     LoginRejected,
     Unreachable,
-    /// Garmin Connect downloads arrive in the next slice; sign-in works today.
-    NotYetAvailable,
+    /// Garmin Connect needs the athlete to finish signing in, or the window was closed first.
+    SignInUnfinished,
+    /// The service no longer answers as its website did, so the sync stopped.
+    ServiceChanged,
     LibraryUnavailable,
 }
 
@@ -127,17 +137,181 @@ pub(super) async fn sync_service(
         return error(SyncError::Locked);
     }
     let service = request.service;
-    if service == Service::Garmin {
-        return error(SyncError::NotYetAvailable);
-    }
     let login = match load_login(service) {
         Ok(Some(login)) => login,
         Ok(None) => return error(SyncError::NoLogin),
         Err(()) => return error(SyncError::Locked),
     };
-    tauri::async_runtime::spawn_blocking(move || sync_coros(&app, &login, &on_progress))
-        .await
-        .unwrap_or(error(SyncError::Unreachable))
+    tauri::async_runtime::spawn_blocking(move || match service {
+        Service::Coros => sync_coros(&app, &login, &on_progress),
+        Service::Garmin => sync_garmin(&app, &login, &on_progress),
+    })
+    .await
+    .unwrap_or(error(SyncError::Unreachable))
+}
+
+/// Where synced files are imported, and the counts so far.
+struct Importer<'a> {
+    app: &'a tauri::AppHandle,
+    directory: std::path::PathBuf,
+    imported: usize,
+    already_present: usize,
+    failed: usize,
+}
+
+impl<'a> Importer<'a> {
+    fn new(app: &'a tauri::AppHandle) -> Option<Self> {
+        let directory = app.path().app_local_data_dir().ok()?.join("library");
+        Some(Self {
+            app,
+            directory,
+            imported: 0,
+            already_present: 0,
+            failed: 0,
+        })
+    }
+
+    /// Import one FIT file. The library is held only while it saves, so the chat can read it
+    /// meanwhile.
+    fn import(&mut self, bytes: &[u8]) {
+        let provider = KeychainSecret {
+            directory: &self.directory,
+            service: "com.danmurphy.effortline.library.v1",
+            account: "primary",
+        };
+        let library_state = self.app.state::<LibraryState>();
+        let saved = library_state.0.lock().ok().and_then(|mut library| {
+            save_bytes_in_session(&mut library, bytes, &self.directory, &provider, &mut |_| {}).ok()
+        });
+        match saved.map(|result| result.status) {
+            Some(ImportStatus::Saved) => self.imported += 1,
+            Some(ImportStatus::AlreadyPresent) => self.already_present += 1,
+            None => self.failed += 1,
+        }
+    }
+
+    fn done(self, service: Service) -> SyncResponse {
+        SyncResponse::Done {
+            version: VERSION,
+            service,
+            imported: self.imported,
+            already_present: self.already_present,
+            failed: self.failed,
+        }
+    }
+}
+
+/// The first day to sync as YYYY-MM-DD, for Garmin Connect's list.
+fn iso_day(day: u32) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        day / 10_000,
+        day / 100 % 100,
+        day % 100
+    )
+}
+
+fn sync_garmin(
+    app: &tauri::AppHandle,
+    login: &crate::secure_storage::Login,
+    on_progress: &Channel<SyncProgress>,
+) -> SyncResponse {
+    let today = chrono::Local::now().date_naive();
+    let mut state = load_state(app);
+    let (Some(mut importer), Ok(cache)) = (Importer::new(app), app.path().app_cache_dir()) else {
+        return error(SyncError::LibraryUnavailable);
+    };
+    let start = iso_day(start_day(state.garmin, today));
+    let Ok(sync) = crate::garmin::start_sync(app, login, &start, cache.join("garmin-sync")) else {
+        return error(SyncError::Unreachable);
+    };
+    let started = std::time::Instant::now();
+    let mut shown = false;
+    let mut total = None;
+    let mut archives = 0;
+    let mut report: Option<SyncReport> = None;
+    loop {
+        if report
+            .as_ref()
+            .is_some_and(|report| archives >= report.saved)
+        {
+            break;
+        }
+        let wait = match total {
+            None if !shown => crate::garmin::SHOW_AFTER.saturating_sub(started.elapsed()),
+            None => GARMIN_SIGN_IN_WAIT.saturating_sub(started.elapsed()),
+            Some(_) => GARMIN_FILE_WAIT,
+        };
+        match sync.events.recv_timeout(wait) {
+            Ok(SyncEvent::File(SyncFile::List, path)) => {
+                let Some(list) = crate::garmin::read_note::<SyncList>(&path) else {
+                    return error(SyncError::ServiceChanged);
+                };
+                total = Some(list.count);
+                let _ = on_progress.send(SyncProgress {
+                    version: VERSION,
+                    done: 0,
+                    total: list.count,
+                });
+            }
+            Ok(SyncEvent::File(SyncFile::Archive, path)) => {
+                archives += 1;
+                let bytes = std::fs::File::open(&path).ok().and_then(|file| {
+                    let mut bytes = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(file, MAX_ARCHIVE_BYTES + 1),
+                        &mut bytes,
+                    )
+                    .ok()
+                    .filter(|_| bytes.len() as u64 <= MAX_ARCHIVE_BYTES)
+                    .map(|_| bytes)
+                });
+                let _ = std::fs::remove_file(&path);
+                match bytes.map(|bytes| effortline_core::fit_archive::fit_files_in_zip(&bytes)) {
+                    Some(Ok(files)) if !files.is_empty() => {
+                        for file in files {
+                            importer.import(&file);
+                        }
+                    }
+                    _ => importer.failed += 1,
+                }
+                let _ = on_progress.send(SyncProgress {
+                    version: VERSION,
+                    done: archives,
+                    total: total.unwrap_or(archives).max(archives),
+                });
+            }
+            Ok(SyncEvent::File(SyncFile::Done, path)) => {
+                let Some(done) = crate::garmin::read_note::<SyncReport>(&path) else {
+                    return error(SyncError::ServiceChanged);
+                };
+                match done.status {
+                    SyncStatus::Done => {
+                        importer.failed += done.failed;
+                        report = Some(done);
+                    }
+                    SyncStatus::NoToken | SyncStatus::ListFailed | SyncStatus::Failed => {
+                        return error(SyncError::ServiceChanged)
+                    }
+                }
+            }
+            // Garmin is asking for something the saved login cannot answer, such as a code.
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if total.is_none() && !shown => {
+                sync.show();
+                shown = true;
+            }
+            Err(_) if total.is_none() => return error(SyncError::SignInUnfinished),
+            Ok(SyncEvent::Closed) => return error(SyncError::SignInUnfinished),
+            Err(_) => return error(SyncError::Unreachable),
+        }
+    }
+    drop(sync);
+    // A later sync starts from today only when every file came through.
+    if importer.failed == 0 {
+        state.garmin = Some(day_number(today));
+        store_state(app, &state);
+    }
+    importer.done(Service::Garmin)
 }
 
 fn sync_coros(
@@ -156,31 +330,14 @@ fn sync_coros(
         Ok(items) => items,
         Err(_) => return error(SyncError::Unreachable),
     };
-    let Ok(directory) = app
-        .path()
-        .app_local_data_dir()
-        .map(|path| path.join("library"))
-    else {
+    let Some(mut importer) = Importer::new(app) else {
         return error(SyncError::LibraryUnavailable);
     };
-    let provider = KeychainSecret {
-        directory: &directory,
-        service: "com.danmurphy.effortline.library.v1",
-        account: "primary",
-    };
-    let library_state = app.state::<LibraryState>();
     let total = items.len();
-    let (mut imported, mut already_present, mut failed) = (0, 0, 0);
     for (done, item) in items.iter().enumerate() {
-        // The library is held only while one file saves, so the chat can read it meanwhile.
-        let saved = session.download_fit(item).ok().and_then(|bytes| {
-            let mut library = library_state.0.lock().ok()?;
-            save_bytes_in_session(&mut library, &bytes, &directory, &provider, &mut |_| {}).ok()
-        });
-        match saved.map(|result| result.status) {
-            Some(ImportStatus::Saved) => imported += 1,
-            Some(ImportStatus::AlreadyPresent) => already_present += 1,
-            None => failed += 1,
+        match session.download_fit(item) {
+            Ok(bytes) => importer.import(&bytes),
+            Err(_) => importer.failed += 1,
         }
         let _ = on_progress.send(SyncProgress {
             version: VERSION,
@@ -189,17 +346,11 @@ fn sync_coros(
         });
     }
     // A later sync starts from today only when every file came through.
-    if failed == 0 {
+    if importer.failed == 0 {
         state.coros = Some(day_number(today));
         store_state(app, &state);
     }
-    SyncResponse::Done {
-        version: VERSION,
-        service: Service::Coros,
-        imported,
-        already_present,
-        failed,
-    }
+    importer.done(Service::Coros)
 }
 
 #[cfg(test)]
@@ -217,6 +368,12 @@ mod tests {
             20260520,
             "a bad day reads as none"
         );
+    }
+
+    #[test]
+    fn garmin_reads_the_first_day_as_an_iso_date() {
+        assert_eq!(iso_day(20260520), "2026-05-20");
+        assert_eq!(iso_day(20261109), "2026-11-09");
     }
 
     #[test]

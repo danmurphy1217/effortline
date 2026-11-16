@@ -61,7 +61,7 @@ function ServiceRow({
         </span>
         {service.username ? (
           <span className="setup-actions">
-            {service.service === "coros" && (
+            {service.username && (
               <button
                 type="button"
                 className="quiet small"
