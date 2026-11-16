@@ -30,7 +30,6 @@ pub(super) enum SyncError {
     Unreachable,
     /// Garmin Connect downloads arrive in the next slice; sign-in works today.
     NotYetAvailable,
-    LibraryBusy,
     LibraryUnavailable,
 }
 
@@ -170,20 +169,18 @@ fn sync_coros(
         account: "primary",
     };
     let library_state = app.state::<LibraryState>();
-    let Ok(mut library) = library_state.0.try_lock() else {
-        return error(SyncError::LibraryBusy);
-    };
     let total = items.len();
     let (mut imported, mut already_present, mut failed) = (0, 0, 0);
     for (done, item) in items.iter().enumerate() {
-        match session.download_fit(item).map(|bytes| {
-            save_bytes_in_session(&mut library, &bytes, &directory, &provider, &mut |_| {})
-        }) {
-            Ok(Ok(result)) => match result.status {
-                ImportStatus::Saved => imported += 1,
-                ImportStatus::AlreadyPresent => already_present += 1,
-            },
-            Ok(Err(_)) | Err(_) => failed += 1,
+        // The library is held only while one file saves, so the chat can read it meanwhile.
+        let saved = session.download_fit(item).ok().and_then(|bytes| {
+            let mut library = library_state.0.lock().ok()?;
+            save_bytes_in_session(&mut library, &bytes, &directory, &provider, &mut |_| {}).ok()
+        });
+        match saved.map(|result| result.status) {
+            Some(ImportStatus::Saved) => imported += 1,
+            Some(ImportStatus::AlreadyPresent) => already_present += 1,
+            None => failed += 1,
         }
         let _ = on_progress.send(SyncProgress {
             version: VERSION,

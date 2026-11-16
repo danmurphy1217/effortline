@@ -1,6 +1,9 @@
 //! Storage tests use only synthetic FIT bytes and disposable secrets.
 mod support;
 
+use effortline_core::conversation::{
+    Conversation, ConversationSummary, ConversationTurn, TurnReply,
+};
 use effortline_core::fit_import::import_fit_activity;
 use effortline_core::fit_import::{ActivitySummary, Sport};
 use effortline_core::library::{
@@ -221,7 +224,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 3;").unwrap();
+    database.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -232,7 +235,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
 }
 
@@ -434,6 +437,8 @@ fn downgrade_to_version_1(directory: &std::path::Path) {
              ALTER TABLE activities DROP COLUMN fit_sport;
              ALTER TABLE activities DROP COLUMN fit_sub_sport;
              ALTER TABLE samples DROP COLUMN altitude_m;
+             DROP TABLE conversation_turns;
+             DROP TABLE conversation_summary;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -452,7 +457,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 2);
+    assert_eq!(schema_version(directory.path()), 3);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -523,10 +528,78 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 2);
+    assert_eq!(schema_version(directory.path()), 3);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
         Some(ride)
     );
+}
+
+fn turn(user: &str, reply: TurnReply) -> ConversationTurn {
+    ConversationTurn {
+        day: "2026-11-16".to_owned(),
+        user: user.to_owned(),
+        reply,
+    }
+}
+
+#[test]
+fn the_chat_is_kept_in_order_with_its_summary_and_a_retried_save_cannot_add_a_turn_twice() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(library.conversation().unwrap(), Conversation::default());
+    let turns = vec![
+        turn(
+            "How was my week?",
+            TurnReply::Text {
+                text: "Three runs.".to_owned(),
+                citations: vec!["a1".to_owned(), "b2".to_owned()],
+            },
+        ),
+        turn("thanks", TurnReply::Quiet),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+    assert!(matches!(
+        library.append_conversation_turns(0, &turns[..1]),
+        Err(LibraryError::Incomplete)
+    ));
+    let summary = ConversationSummary {
+        text: "The athlete asked about the week.".to_owned(),
+        turns_covered: 1,
+    };
+    library.save_conversation_summary(&summary).unwrap();
+    assert!(matches!(
+        library.save_conversation_summary(&ConversationSummary {
+            text: String::new(),
+            turns_covered: 3,
+        }),
+        Err(LibraryError::Incomplete)
+    ));
+    drop(library);
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(
+        library.conversation().unwrap(),
+        Conversation {
+            turns,
+            summary: Some(summary),
+        }
+    );
+}
+
+#[test]
+fn a_version_2_library_upgrades_with_an_empty_chat() {
+    let directory = tempdir().unwrap();
+    drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
+    open_test_database(directory.path())
+        .execute_batch(
+            "DROP TABLE conversation_turns;
+             DROP TABLE conversation_summary;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 3);
+    assert_eq!(library.conversation().unwrap(), Conversation::default());
 }

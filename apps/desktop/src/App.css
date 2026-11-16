@@ -275,9 +275,30 @@ button:focus-visible {
   font-size: 0.8rem;
 }
 
-.setup-manage {
-  align-self: flex-start;
-  margin-left: -0.5rem;
+.sources-menu {
+  position: relative;
+}
+
+.sources-popover {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: min(34rem, 75vh);
+  overflow-y: auto;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.sources-popover .setup-footnote {
+  padding: 0 0.2rem;
 }
 
 .suggestions.start {

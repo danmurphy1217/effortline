@@ -42,7 +42,6 @@ export type SyncError =
   | "login_rejected"
   | "unreachable"
   | "not_yet_available"
-  | "library_busy"
   | "library_unavailable";
 
 export type SyncResult =
@@ -160,8 +159,6 @@ export function syncMessage(name: string, result: SyncResult): string {
       return `${name} did not accept the saved login. Remove it and add it again.`;
     case "unreachable":
       return `Effortline could not reach ${name}. Try again later.`;
-    case "library_busy":
-      return "Another import is running. Try again when it finishes.";
     case "locked":
       return "Unlock Effortline first.";
     default:

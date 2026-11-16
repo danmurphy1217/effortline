@@ -27,7 +27,7 @@ import {
 import {
   investigationProgressMessage,
   MAX_CHAT_MESSAGE_CHARS,
-  resetTrainingChat,
+  loadTrainingChat,
   sendTrainingChatMessage,
   trainingChatErrorMessage,
   type InvestigationProgress,
@@ -46,6 +46,7 @@ import {
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Avatar, Onboarding } from "./Onboarding";
+import { SourcesMenu } from "./Sources";
 import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
 
@@ -75,7 +76,7 @@ type ImportState =
   | { status: "done"; result: ImportResultMessages }
   | { status: "error"; message: string };
 
-const MAX_VISIBLE_CHAT_ITEMS = 24;
+const MAX_VISIBLE_CHAT_ITEMS = 240;
 
 function appendChatItems(
   current: ChatItem[],
@@ -542,6 +543,47 @@ function Chat() {
     modelStatus?.installed === true || Boolean(remote?.selected);
   const canSend = modelReady && !chatBusy && !importing;
 
+  // The one long-running chat: show its saved turns, above anything sent while they load.
+  useEffect(() => {
+    let active = true;
+    void loadTrainingChat()
+      .then((turns) => {
+        if (!active) return;
+        const saved: ChatItem[] = turns.flatMap((turn): ChatItem[] => {
+          const user: ChatItem = {
+            id: nextId.current++,
+            role: "user",
+            text: turn.user,
+          };
+          return turn.reply
+            ? [
+                user,
+                {
+                  id: nextId.current++,
+                  role: "assistant",
+                  text: turn.reply.text,
+                  citationCount: turn.reply.citation_count,
+                },
+              ]
+            : [user];
+        });
+        setMessages((current) => appendChatItems(saved, ...current));
+      })
+      .catch(() => {
+        if (!active) return;
+        setMessages((current) =>
+          appendChatItems(current, {
+            id: nextId.current++,
+            role: "error",
+            text: "Effortline could not open your saved chat.",
+          }),
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     void getRemoteModelStatus()
@@ -706,24 +748,6 @@ function Chat() {
     void sendMessage(draft, true);
   }
 
-  async function startNewChat() {
-    if (chatBusy) return;
-    try {
-      await resetTrainingChat();
-      setMessages([]);
-      setChatProgress(null);
-      inputRef.current?.focus();
-    } catch {
-      setMessages((current) =>
-        appendChatItems(current, {
-          id: nextId.current++,
-          role: "error",
-          text: "Effortline could not start a new chat. Try again.",
-        }),
-      );
-    }
-  }
-
   async function addFitFiles() {
     if (importing || chatBusy) return;
     setImportState({
@@ -789,14 +813,11 @@ function Chat() {
       <header className="app-header">
         <h1 className="wordmark">Effortline</h1>
         <div className="header-actions">
-          <button
-            type="button"
-            className="quiet"
-            onClick={() => void startNewChat()}
-            disabled={chatBusy}
-          >
-            New chat
-          </button>
+          <SourcesMenu
+            storage={secureStorage}
+            importing={importing || chatBusy}
+            onAddFiles={() => void addFitFiles()}
+          />
         </div>
       </header>
 

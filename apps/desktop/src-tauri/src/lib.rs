@@ -2,6 +2,7 @@ mod diagnostics;
 use tauri::Manager;
 mod app_lock;
 mod batch_import;
+mod chat_memory;
 mod chat_tools;
 mod coros;
 mod fit_preview;
@@ -53,7 +54,7 @@ pub fn run() {
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,
             investigation::training_chat,
-            investigation::reset_training_chat,
+            investigation::load_training_chat,
             investigation::investigate_recent_running,
             local_model::local_model_status,
             local_model::install_local_model,

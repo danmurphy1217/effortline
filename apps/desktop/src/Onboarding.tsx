@@ -1,15 +1,11 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { LocalModelProgress, LocalModelStatus } from "./localModel";
-import {
-  saveServiceLogin,
-  secureStorageMessage,
-  type ServiceStatus,
-} from "./secureStorage";
 import {
   selectedModelName,
   selectedProviderName,
   type RemoteModelStatus,
 } from "./remoteModel";
+import { SourceRows } from "./Sources";
 import type { SecureStorage } from "./useSecureStorage";
 
 export function Avatar() {
@@ -49,160 +45,7 @@ function StepTitle({ done, children }: { done: boolean; children: string }) {
 }
 
 /**
- * A service's row: connected, with its sync note, or a Connect button that opens its login
- * fields in place. The fields say what the sign-in does before the login is saved (D14).
- */
-function ServiceRow({
-  service,
-  storage,
-}: {
-  service: ServiceStatus;
-  storage: SecureStorage;
-}) {
-  const [adding, setAdding] = useState(false);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const note = storage.notes[service.service];
-
-  function close() {
-    setAdding(false);
-    setUsername("");
-    setPassword("");
-    setMessage(null);
-  }
-
-  async function save() {
-    setSaving(true);
-    setMessage(null);
-    try {
-      const next = await saveServiceLogin(
-        service.service,
-        username,
-        password,
-        storage.signedIn,
-      );
-      storage.saved(service, next);
-      close();
-    } catch (error) {
-      setMessage(secureStorageMessage(service.name, error));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="setup-row">
-      <div className="setup-row-main">
-        <span className="setup-name">
-          {service.name}
-          {service.username && (
-            <span className="setup-detail">✓ {service.username}</span>
-          )}
-        </span>
-        {service.username ? (
-          <span className="setup-actions">
-            {service.service === "coros" && (
-              <button
-                type="button"
-                className="quiet small"
-                disabled={storage.syncing !== null}
-                onClick={() => void storage.sync(service)}
-              >
-                Sync now
-              </button>
-            )}
-            <button
-              type="button"
-              className="quiet small"
-              disabled={storage.syncing !== null}
-              onClick={() => void storage.remove(service)}
-            >
-              Remove
-            </button>
-          </span>
-        ) : (
-          !adding && (
-            <button
-              type="button"
-              className="primary small"
-              onClick={() => setAdding(true)}
-            >
-              Connect
-            </button>
-          )
-        )}
-      </div>
-      {note && (
-        <p className="setup-note" role="status">
-          {note}
-        </p>
-      )}
-      {adding && (
-        <form
-          className="setup-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          <p className="setup-note">
-            {service.name} has no official way in for apps like this, so
-            Effortline signs in the way its website does. {service.name} could
-            block this or flag your account.
-          </p>
-          <input
-            type="email"
-            className="model-key"
-            placeholder="Email"
-            autoComplete="username"
-            spellCheck={false}
-            value={username}
-            onChange={(event) => setUsername(event.target.value)}
-            aria-label={`${service.name} email`}
-          />
-          <input
-            type="password"
-            className="model-key"
-            placeholder="Password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            aria-label={`${service.name} password`}
-          />
-          {message && (
-            <p role="alert" className="install-error">
-              {message}
-            </p>
-          )}
-          <div className="setup-form-actions">
-            <button
-              type="button"
-              className="quiet small"
-              disabled={saving}
-              onClick={close}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="primary small"
-              disabled={
-                saving || username.trim().length === 0 || password.length === 0
-              }
-            >
-              {saving ? "Checking…" : "Save and connect"}
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
-  );
-}
-
-/**
- * The messages that open every chat (founder, 2026-11-16): pick a model, bring in training, then
+ * The messages that open the chat (founder, 2026-11-16): pick a model, bring in training, then
  * ask. Each step carries its own actions and shows a check mark once it is done.
  */
 export function Onboarding({
@@ -251,7 +94,6 @@ export function Onboarding({
   const sizeGb = modelStatus
     ? (modelStatus.download_bytes / 1e9).toFixed(1)
     : null;
-  const [managing, setManaging] = useState(false);
   // A finished step collapses to one line; the data step reopens with Manage.
   const modelSummary =
     !modelReady || modelInstalling
@@ -361,62 +203,30 @@ export function Onboarding({
 
       <OnboardingMessage>
         <StepTitle done={connected}>2 · Bring in your training</StepTitle>
-        {connected && !managing ? (
+        {connected ? (
           <>
             <p>
               Connected to {connectedNames.join(" and ")}. New activities sync
-              each time you open me.
+              each time you open me. Manage them any time with Sources at the
+              top right.
             </p>
             {dataNotes.map((text) => (
               <p className="setup-note" role="status" key={text}>
                 {text}
               </p>
             ))}
-            <button
-              type="button"
-              className="quiet small setup-manage"
-              onClick={() => setManaging(true)}
-            >
-              Manage
-            </button>
           </>
         ) : (
           <>
-            <div className="setup-card">
-              {services.map((service) => (
-                <ServiceRow
-                  key={service.service}
-                  service={service}
-                  storage={storage}
-                />
-              ))}
-              <div className="setup-row">
-                <div className="setup-row-main">
-                  <span className="setup-name">FIT files, any device</span>
-                  <button
-                    type="button"
-                    className="quiet small"
-                    disabled={importing}
-                    onClick={onAddFiles}
-                  >
-                    Add files
-                  </button>
-                </div>
-              </div>
-            </div>
+            <SourceRows
+              storage={storage}
+              importing={importing}
+              onAddFiles={onAddFiles}
+            />
             <p className="setup-footnote">
               New activities sync each time you open me. Logins stay encrypted
-              on this Mac.
+              on this Mac. Manage them any time with Sources at the top right.
             </p>
-            {connected && (
-              <button
-                type="button"
-                className="quiet small setup-manage"
-                onClick={() => setManaging(false)}
-              >
-                Done
-              </button>
-            )}
           </>
         )}
       </OnboardingMessage>

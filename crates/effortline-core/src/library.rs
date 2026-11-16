@@ -1,5 +1,6 @@
 //! Encrypted, local activity storage. The caller owns the library directory and secret source.
 
+use crate::conversation::{Conversation, ConversationSummary, ConversationTurn, TurnReply};
 use crate::fit_import::{
     import_fit_activity, ActivityData, ActivitySample, ActivitySource, ActivitySummary,
     FitProvenance, ImportError, ImportedActivity, SourceIdentity, Sport, MAX_FIT_BYTES,
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const OBJECT_MAGIC: &[u8; 6] = b"ELFIT1";
 const NONCE_BYTES: usize = 24;
 const OBJECT_OVERHEAD: usize = OBJECT_MAGIC.len() + NONCE_BYTES + 16;
@@ -210,7 +211,7 @@ impl ActivityLibrary {
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .map_err(|_| LibraryError::CannotUnlock)?;
             if existing {
-                if version != SCHEMA_VERSION && version != 1 {
+                if !(1..=SCHEMA_VERSION).contains(&version) {
                     return Err(LibraryError::UnsupportedSchema);
                 }
             } else {
@@ -228,6 +229,9 @@ impl ActivityLibrary {
             library.recover_orphans()?;
             if existing && version == 1 {
                 library.upgrade_from_version_1()?;
+            }
+            if existing && version <= 2 {
+                library.upgrade_to_version_3()?;
             }
             Ok(library)
         })
@@ -581,8 +585,144 @@ impl ActivityLibrary {
                 }
             }
         }
+        transaction.execute_batch("PRAGMA user_version = 2;")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Version 3 adds the chat, which starts empty.
+    fn upgrade_to_version_3(&mut self) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        transaction.execute_batch(CONVERSATION_SCHEMA)?;
         transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// The whole chat: every turn in order, and the summary of the older ones.
+    pub fn conversation(&self) -> Result<Conversation, LibraryError> {
+        let mut statement = self.database.prepare(
+            "SELECT turn_index, day, user_text, reply_text, citations \
+             FROM conversation_turns ORDER BY turn_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut turns = Vec::new();
+        for row in rows {
+            let (index, day, user, reply_text, citations) = row?;
+            if usize::try_from(index).ok() != Some(turns.len()) {
+                return Err(LibraryError::Incomplete);
+            }
+            turns.push(ConversationTurn {
+                day,
+                user,
+                reply: match reply_text {
+                    None => TurnReply::Quiet,
+                    Some(text) => TurnReply::Text {
+                        text,
+                        citations: citations
+                            .split('\n')
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    },
+                },
+            });
+        }
+        let summary = self
+            .database
+            .query_row(
+                "SELECT summary_text, turns_covered FROM conversation_summary WHERE id = 1",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?
+            .map(|(text, covered)| {
+                usize::try_from(covered)
+                    .ok()
+                    .filter(|covered| *covered <= turns.len())
+                    .map(|turns_covered| ConversationSummary {
+                        text,
+                        turns_covered,
+                    })
+                    .ok_or(LibraryError::Incomplete)
+            })
+            .transpose()?;
+        Ok(Conversation { turns, summary })
+    }
+
+    /// Add turns at the end of the chat. `first_index` is the index of the first one, so a
+    /// retried save cannot add a turn twice.
+    pub fn append_conversation_turns(
+        &mut self,
+        first_index: usize,
+        turns: &[ConversationTurn],
+    ) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        let count: i64 =
+            transaction.query_row("SELECT count(*) FROM conversation_turns", [], |row| {
+                row.get(0)
+            })?;
+        if usize::try_from(count).ok() != Some(first_index) {
+            return Err(LibraryError::Incomplete);
+        }
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO conversation_turns (turn_index, day, user_text, reply_text, \
+                 citations) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (offset, turn) in turns.iter().enumerate() {
+                let (reply_text, citations) = match &turn.reply {
+                    TurnReply::Quiet => (None, String::new()),
+                    TurnReply::Text { text, citations } => {
+                        if citations
+                            .iter()
+                            .any(|id| id.is_empty() || id.contains('\n'))
+                        {
+                            return Err(LibraryError::Incomplete);
+                        }
+                        (Some(text.as_str()), citations.join("\n"))
+                    }
+                };
+                insert.execute(params![
+                    (first_index + offset) as i64,
+                    turn.day,
+                    turn.user,
+                    reply_text,
+                    citations,
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Replace the summary of the older turns.
+    pub fn save_conversation_summary(
+        &mut self,
+        summary: &ConversationSummary,
+    ) -> Result<(), LibraryError> {
+        let count: i64 =
+            self.database
+                .query_row("SELECT count(*) FROM conversation_turns", [], |row| {
+                    row.get(0)
+                })?;
+        if usize::try_from(count).map_or(true, |count| summary.turns_covered > count) {
+            return Err(LibraryError::Incomplete);
+        }
+        self.database.execute(
+            "INSERT INTO conversation_summary (id, summary_text, turns_covered) \
+             VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET \
+             summary_text = excluded.summary_text, turns_covered = excluded.turns_covered",
+            params![summary.text, summary.turns_covered as i64],
+        )?;
         Ok(())
     }
 
@@ -632,6 +772,20 @@ fn set_database_key(database: &Connection, key: &[u8; 32]) -> Result<(), Library
     Ok(())
 }
 
+/// The chat (version 3). A quiet turn has no reply text. Citations are source ids, one per line.
+const CONVERSATION_SCHEMA: &str = "CREATE TABLE conversation_turns (
+        turn_index INTEGER PRIMARY KEY CHECK(turn_index >= 0),
+        day TEXT NOT NULL,
+        user_text TEXT NOT NULL,
+        reply_text TEXT,
+        citations TEXT NOT NULL
+    );
+    CREATE TABLE conversation_summary (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        summary_text TEXT NOT NULL,
+        turns_covered INTEGER NOT NULL CHECK(turns_covered >= 0)
+    );";
+
 fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
     let transaction = database.transaction()?;
     transaction.execute_batch(
@@ -658,8 +812,10 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
             altitude_m REAL,
             PRIMARY KEY(source_sha256, sample_index)
         );
-        PRAGMA user_version = 2;",
+        ",
     )?;
+    transaction.execute_batch(CONVERSATION_SCHEMA)?;
+    transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     transaction.commit()?;
     Ok(())
 }
