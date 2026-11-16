@@ -179,6 +179,132 @@ button:focus-visible {
   color: var(--accent);
 }
 
+/* Onboarding: the messages that open every chat (founder, 2026-11-16) */
+
+.onboarding-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-bottom: 0.9rem;
+}
+
+.bubble.onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 30rem;
+}
+
+.setup-step {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+}
+
+.setup-done {
+  color: var(--accent);
+}
+
+.setup-card {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.setup-row {
+  padding: 0.6rem 0.8rem;
+}
+
+.setup-row + .setup-row {
+  border-top: 1px solid var(--border);
+}
+
+.setup-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.setup-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.setup-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 0.4rem;
+}
+
+.setup-note {
+  margin-top: 0.35rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.setup-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.setup-footnote {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.sources-menu {
+  position: relative;
+}
+
+.sources-popover {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: min(34rem, 75vh);
+  overflow-y: auto;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.sources-popover .setup-footnote {
+  padding: 0 0.2rem;
+}
+
+.suggestions.start {
+  justify-content: flex-start;
+}
+
 .key-dialog {
   width: min(26rem, calc(100vw - 2rem));
   padding: 1.25rem;
@@ -312,6 +438,11 @@ button:focus-visible {
 
 .quiet.small {
   padding: 0.2rem 0.5rem;
+  font-size: 0.8rem;
+}
+
+.primary.small {
+  padding: 0.3rem 0.85rem;
   font-size: 0.8rem;
 }
 
@@ -647,8 +778,7 @@ button:focus-visible {
   padding: 0.5rem 0 0.75rem;
 }
 
-.composer-box,
-.install-panel {
+.composer-box {
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--surface);
@@ -715,14 +845,6 @@ button:focus-visible {
 
 .send:disabled {
   opacity: 0.35;
-}
-
-.install-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.6rem;
-  padding: 0.9rem 1.1rem;
 }
 
 .install-progress {

@@ -229,10 +229,7 @@ fn harness_turn(
     model: &mut ModelTurnFn<'_>,
     decide: &mut crate::investigation::ChatDecide<'_>,
 ) -> HarnessTurn {
-    let mut chat = TrainingChatSession::default();
-    for (user, assistant) in history {
-        chat.commit_turn((*user).into(), (*assistant).into());
-    }
+    let mut chat = TrainingChatSession::with_history(history);
     let mut tools = Recording {
         inner: LibraryTools::new(library, Calendar::Utc),
         results: Vec::new(),

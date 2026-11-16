@@ -3,11 +3,12 @@
 //! estimating them, and cites the source activities it used. Sport is a parameter, so a new
 //! sport needs no new tool.
 
-use crate::fit_import::{ImportedActivity, SourceIdentity, Sport};
+use crate::fit_import::{timed_duration_ms, ImportedActivity, SourceIdentity, Sport};
 use crate::library::{ActivityLibrary, ActivityOverview, DeviceId, LibraryError};
 
 /// Bump this when any measure's rule changes. A test pins the measures to this version.
-pub const ANALYSIS_VERSION: u32 = 1;
+/// Version 2 times activities by their timer time, which leaves out pauses (2026-11-16).
+pub const ANALYSIS_VERSION: u32 = 2;
 pub const MAX_FIND_RESULTS: usize = 50;
 pub const MAX_READ_SAMPLES: usize = 200;
 /// An activity needs this many heart-rate samples before its median heart rate counts.
@@ -70,7 +71,7 @@ impl ActivityFilter {
     }
 
     fn matches(&self, activity: &ActivityOverview) -> bool {
-        let duration = duration_seconds(activity.start_unix_ms, activity.end_unix_ms);
+        let duration = duration_seconds(activity);
         let within = |value: Option<f64>, min: Option<f64>, max: Option<f64>| match value {
             Some(value) => min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max),
             None => min.is_none() && max.is_none(),
@@ -117,7 +118,7 @@ impl From<&ActivityOverview> for ActivityRow {
             source_id: source_id(&activity.identity),
             sport: activity.sport,
             start_unix_ms: activity.start_unix_ms,
-            duration_seconds: duration_seconds(activity.start_unix_ms, activity.end_unix_ms),
+            duration_seconds: duration_seconds(activity),
             distance_m: activity.total_distance_m,
             sample_count: activity.sample_count,
             heart_rate_coverage: coverage(activity.heart_rate_samples),
@@ -753,7 +754,7 @@ fn period_summary(
                     .sum(),
                 duration_seconds: in_week
                     .iter()
-                    .map(|activity| duration_seconds(activity.start_unix_ms, activity.end_unix_ms))
+                    .map(|activity| duration_seconds(activity))
                     .sum(),
             }
         })
@@ -782,10 +783,10 @@ fn measure_value(
             Measure::Count => Some(1.0),
             Measure::TotalDistance | Measure::LongestDistance => overview.total_distance_m,
             Measure::TotalDuration | Measure::LongestDuration => {
-                Some(duration_seconds(overview.start_unix_ms, overview.end_unix_ms) as f64)
+                Some(duration_seconds(overview) as f64)
             }
             Measure::MedianPace => {
-                let duration = duration_seconds(overview.start_unix_ms, overview.end_unix_ms);
+                let duration = duration_seconds(overview);
                 overview
                     .total_distance_m
                     .filter(|distance| *distance > 0.0 && duration > 0)
@@ -904,8 +905,12 @@ fn downsample(len: usize, max: usize) -> impl Iterator<Item = usize> {
     })
 }
 
-fn duration_seconds(start_unix_ms: i64, end_unix_ms: i64) -> u64 {
-    (end_unix_ms.saturating_sub(start_unix_ms).max(0) / 1000) as u64
+fn duration_seconds(activity: &ActivityOverview) -> u64 {
+    (timed_duration_ms(
+        activity.start_unix_ms,
+        activity.end_unix_ms,
+        activity.timer_seconds,
+    ) / 1000) as u64
 }
 
 /// The lowercase hex SHA-256 of the source bytes, as citations write it.

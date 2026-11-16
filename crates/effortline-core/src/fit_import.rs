@@ -138,7 +138,28 @@ pub struct ActivityData {
     pub start_unix_ms: i64,
     pub end_unix_ms: i64,
     pub total_distance_m: Option<f64>,
+    /// The session's timer time in seconds, which leaves out pauses, when the file records it.
+    pub timer_seconds: Option<f64>,
     pub samples: Vec<ActivitySample>,
+}
+
+impl ActivityData {
+    /// See [`timed_duration_ms`].
+    pub fn duration_ms(&self) -> i64 {
+        timed_duration_ms(self.start_unix_ms, self.end_unix_ms, self.timer_seconds)
+    }
+}
+
+/// An activity's duration as the device shows it: the session's timer time, which leaves out
+/// pauses and stops, or the elapsed time when the file has no timer time. Pace and every
+/// duration measure use it, so they match the athlete's watch (founder, 2026-11-16).
+pub fn timed_duration_ms(start_unix_ms: i64, end_unix_ms: i64, timer_seconds: Option<f64>) -> i64 {
+    let elapsed = end_unix_ms.saturating_sub(start_unix_ms).max(0);
+    timer_seconds
+        .filter(|seconds| *seconds > 0.0)
+        .map_or(elapsed, |seconds| {
+            ((seconds * 1000.0).round() as i64).min(elapsed)
+        })
 }
 
 /// Small, derived activity details for import results and previews.
@@ -154,8 +175,7 @@ impl From<&ActivityData> for ActivitySummary {
     fn from(data: &ActivityData) -> Self {
         Self {
             sport: data.sport,
-            duration_seconds: data.end_unix_ms.saturating_sub(data.start_unix_ms).max(0) as u64
-                / 1000,
+            duration_seconds: data.duration_ms() as u64 / 1000,
             distance_m: data.total_distance_m,
             sample_count: data.samples.len(),
         }
@@ -194,6 +214,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
     let mut session_end = None;
     let mut session_count = 0;
     let mut total_distance_m = None;
+    let mut timer_seconds = None;
     let mut samples = Vec::new();
 
     while !remaining.is_empty() {
@@ -299,6 +320,8 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                 let has_start_time = raw.contains_key(&2);
                 let has_created_at = raw.contains_key(&4);
                 let has_total_distance = raw.contains_key(&9);
+                // Field 8 is a session's timer time and a record's compressed speed and distance.
+                let has_timer_time = raw.contains_key(&8);
                 let has_compressed_speed_distance = raw.contains_key(&8);
                 let invalid_timestamp = message
                     .fields()
@@ -351,6 +374,9 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                             .flatten();
                         total_distance_m = has_total_distance
                             .then(|| standard_field(standard, 9, "m").and_then(nonnegative))
+                            .flatten();
+                        timer_seconds = has_timer_time
+                            .then(|| standard_field(standard, 8, "s").and_then(nonnegative))
                             .flatten();
                     }
                     MesgNum::Record => {
@@ -431,6 +457,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
             start_unix_ms,
             end_unix_ms,
             total_distance_m,
+            timer_seconds,
             samples,
         },
     })

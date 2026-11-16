@@ -92,7 +92,7 @@ fn compare_activities(activities: &[ImportedActivity]) -> RunningInvestigation {
                     .data
                     .total_distance_m
                     .is_some_and(|distance| distance > 0.0)
-                && activity.data.end_unix_ms > activity.data.start_unix_ms
+                && activity.data.duration_ms() > 0
         })
         .take(RUNS_PER_PERIOD * 2)
         .collect();
@@ -207,10 +207,7 @@ fn compare_activities(activities: &[ImportedActivity]) -> RunningInvestigation {
 
 fn evidence(activity: &ImportedActivity) -> ActivityEvidence {
     let distance_m = activity.data.total_distance_m.unwrap_or_default();
-    let duration_ms = activity
-        .data
-        .end_unix_ms
-        .saturating_sub(activity.data.start_unix_ms);
+    let duration_ms = activity.data.duration_ms();
     let duration_seconds = (duration_ms / 1000) as u64;
     let heart_rates: Vec<_> = activity
         .data
@@ -294,6 +291,7 @@ mod tests {
                 start_unix_ms: start,
                 end_unix_ms: start + duration_ms,
                 total_distance_m: Some(distance_m),
+                timer_seconds: None,
                 samples,
             },
         }

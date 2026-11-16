@@ -52,8 +52,20 @@ export type TrainingChatError = {
     | "remote_key_missing"
     | "remote_key_rejected"
     | "remote_limit"
-    | "remote_unavailable";
+    | "remote_unavailable"
+    | "history_unavailable";
 };
+
+/** One saved turn of the chat, as the app shows it when it opens. */
+export type ShownTurn = {
+  user: string;
+  /** The reply, or null when nothing needed saying. */
+  reply: { text: string; citation_count: number } | null;
+};
+
+type TrainingChatHistory =
+  | { version: 1; status: "ok"; turns: ShownTurn[] }
+  | { version: 1; status: "error" };
 
 export type TrainingChatResponse =
   | {
@@ -153,9 +165,14 @@ export async function sendTrainingChatMessage(
   return response;
 }
 
-export async function resetTrainingChat(): Promise<void> {
-  const reset = await invoke<boolean>("reset_training_chat");
-  if (!reset) throw new Error("Training chat could not be reset");
+/** The newest turns of the one long-running chat, oldest first. */
+export async function loadTrainingChat(): Promise<ShownTurn[]> {
+  const history = await invoke<TrainingChatHistory>("load_training_chat");
+  if (history.version !== 1)
+    throw new Error("Unsupported training chat history version");
+  if (history.status === "error")
+    throw new Error("The saved chat could not be read");
+  return history.turns;
 }
 
 export function trainingChatErrorMessage(error: TrainingChatError): string {
@@ -178,5 +195,7 @@ export function trainingChatErrorMessage(error: TrainingChatError): string {
       return "Your OpenAI key reached its usage limit. Check your OpenAI billing, or use the model on this Mac.";
     case "remote_unavailable":
       return "Effortline could not reach OpenAI. Check your connection and try again.";
+    case "history_unavailable":
+      return "Effortline could not open your saved chat. Try again.";
   }
 }

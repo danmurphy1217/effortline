@@ -388,6 +388,7 @@ impl AthleteTemplate {
                     product_id: spec.product_id,
                     heart_rate_bpm: spec.heart_rate_bpm,
                     climb_m: spec.climb_m,
+                    timer_seconds: None,
                 });
                 let source_id = library
                     .import_fit_bytes(&bytes)

@@ -164,10 +164,7 @@ const fn opposite(answer: BinaryJudgeAnswer) -> BinaryJudgeAnswer {
 
 /// The conversation a scenario's last reply answers: earlier turns, then the new message.
 fn case_conversation(case: &Case) -> Vec<ModelChatMessage> {
-    let mut chat = TrainingChatSession::default();
-    for (user, assistant) in case.history {
-        chat.commit_turn((*user).into(), (*assistant).into());
-    }
+    let chat = TrainingChatSession::with_history(case.history);
     chat.messages_for_pending_turn(case.message)
 }
 
@@ -1623,4 +1620,107 @@ mod tests {
         assert_eq!(bounded_worker_count(4, 1), 1);
         assert_eq!(bounded_worker_count(4, 0), 0);
     }
+}
+
+/// A long synthetic chat for the compaction check: (day, message, reply). An empty reply is quiet.
+const COMPACTION_CHAT: [(&str, &str, &str); 16] = [
+    ("2026-11-16", "hi", "Hi! How can I help with your training today?"),
+    ("2026-11-16", "I'm running a 70 km trail race this Saturday. How much should I run beforehand?", "With the 70 km race this Saturday, taper and arrive rested. You ran 48.2 km last week, and your longest recent run was 27.5 km on Nov 5. Aim for 10 to 18 km in total before race day, all easy: 30 to 40 minutes on Monday or Tuesday, 20 to 30 minutes on Wednesday or Thursday with a few relaxed strides, and rest or a very short shakeout on Friday. Skip hard workouts and do not make up missed mileage. A taper cannot replace missing preparation, so start conservatively and walk the climbs from the first hour."),
+    ("2026-11-16", "My left Achilles has been a bit sore since the long run on the 5th.", "Keep the easy runs short and flat this week, and stop any run where the Achilles pain rises above a mild 3 out of 10 or changes your stride. Gentle calf raises and calf stretches can help. If it is sore first thing in the morning and gets worse, or you feel a sharp pain or a pop, see a physiotherapist or doctor before the race."),
+    ("2026-11-16", "ok, I'll do the 30 minute easy run Tuesday and rest Friday", "Sounds good: 30 minutes easy on Tuesday, a short easy run on Wednesday or Thursday if the Achilles is calm, and rest on Friday."),
+    ("2026-11-16", "I prefer running in the mornings before work, does that change anything?", "No. Morning runs are fine for a taper. Your race likely starts early, so morning runs also help you practice eating breakfast and getting going early. Keep them easy, and allow a few extra minutes to warm up when it is cold."),
+    ("2026-11-16", "thanks", ""),
+    ("2026-11-17", "What should I eat the night before?", "Eat a normal, familiar dinner that is rich in carbohydrate, such as rice or pasta with a little protein and not too much fat or fibre. In the two days before the race, aim for about 7 to 10 g of carbohydrate per kg of body weight per day. On race morning, eat 1 to 4 g per kg two to four hours before the start, and during the race aim for 60 to 90 g of carbohydrate per hour."),
+    ("2026-11-17", "Do I need to carry poles?", "Only if the course is steep and you have trained with them. For 70 km with a lot of climbing, poles can save your legs on long climbs, but trying them for the first time on race day can cause arm fatigue and clumsy descents. Check the race rules too, since some races do not allow them."),
+    ("2026-11-17", "I'm vegetarian, by the way", "That is fine for race fuelling. Rice, pasta, potatoes, bread, and oats cover your carbohydrate, and eggs, dairy, tofu, or beans can add protein to dinner. Keep beans and very high-fibre foods small the night before, to avoid stomach trouble during the race."),
+    ("2026-11-18", "Still unsure whether to start if the Achilles gets worse, what do you think?", "Start only if the Achilles feels better or the same by Friday: walking and a short easy jog are pain-free or only mildly sore, with no swelling and no limp. If it is getting worse, sharp, or swollen, do not start; a 70 km race could turn a small strain into a long injury. A physiotherapist can check it this week if you are unsure."),
+    ("2026-11-23", "Race done! Finished in 9 hours 55 minutes. The Achilles held up but my quads are wrecked.", "Congratulations on finishing 70 km in 9 hours 55 minutes! Sore quads after a long trail race are normal, mostly from the descents. Walk gently, eat and drink well, and sleep. Take at least a week with no running or only very easy walking, then return gradually."),
+    ("2026-11-23", "When can I start running again?", "Wait until the quad soreness has mostly gone and stairs feel normal, which is often 5 to 10 days after an ultra. Then start with 2 or 3 short easy runs of 20 to 30 minutes in the first week. Keep watching the Achilles; stop if it hurts again."),
+    ("2026-11-24", "I want to do a road marathon in April next year, around 3:30.", "A 3:30 marathon in April gives you about 20 weeks. After a recovery block of 2 to 3 weeks, build easy mileage first, then add a weekly long run and one quality session such as marathon-pace or tempo work. We can plan it week by week once you are running again."),
+    ("2026-11-24", "cool", ""),
+    ("2026-11-25", "My quads are better today. Achilles is fine.", "Good news. If stairs feel normal, you can try a 20 minute easy run in a few days, on flat ground."),
+    ("2026-11-25", "Can you remind me what we decided about running mornings?", "You said you prefer running in the mornings before work. Morning runs are fine, so keep doing that."),
+];
+
+#[test]
+#[ignore = "opt-in: set EFFORTLINE_LOCAL_MODEL_PATH, or EFFORTLINE_EVAL_HARNESS=remote and EFFORTLINE_EVAL_REMOTE_MODEL"]
+fn compact_a_long_synthetic_chat() {
+    use crate::investigation::{ChatModelFailure, TrainingChatSession};
+    use effortline_core::conversation::TurnReply;
+
+    let tools_json = crate::chat_tools::tools_json();
+    let remote = (std::env::var("EFFORTLINE_EVAL_HARNESS").as_deref() == Ok("remote")).then(|| {
+        let id = std::env::var("EFFORTLINE_EVAL_REMOTE_MODEL")
+            .expect("set EFFORTLINE_EVAL_REMOTE_MODEL to an offered model");
+        let model = crate::remote_model::RemoteModelId::ALL
+            .into_iter()
+            .find(|model| model.api_id() == id)
+            .unwrap_or_else(|| panic!("{id} is not a model the app offers"));
+        let variable = match model.provider() {
+            crate::remote_model::Provider::OpenAi => "OPENAI_API_KEY",
+            crate::remote_model::Provider::Anthropic => "ANTHROPIC_API_KEY",
+        };
+        crate::remote_model::RemoteChatModel::new(
+            std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}")),
+            model,
+        )
+    });
+    let local = remote.is_none().then(|| {
+        let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+            .map(PathBuf::from)
+            .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
+        assert!(
+            verify_installed_model(&path),
+            "model artifact verification failed"
+        );
+        LlamaSession::load(&path, &mut |_| {}).expect("verified model should load")
+    });
+    let mut model = |messages: &[crate::local_model::NativeChatMessage], tool_use| {
+        let started = Instant::now();
+        let output = match (&remote, &local) {
+            (Some(remote), _) => remote
+                .respond(messages, &tools_json, tool_use)
+                .map_err(|_| ChatModelFailure::Failed),
+            (None, Some(local)) => local
+                .native_chat(
+                    messages,
+                    &tools_json,
+                    tool_use,
+                    super::Thinking::Off,
+                    &mut |_| {},
+                    &mut |_| {},
+                )
+                .map_err(|_| ChatModelFailure::Failed),
+            (None, None) => Err(ChatModelFailure::Failed),
+        };
+        eprintln!("fold elapsed_ms={}", started.elapsed().as_millis());
+        output
+    };
+
+    let mut session = TrainingChatSession::default();
+    for (index, (day, user, reply)) in COMPACTION_CHAT.iter().enumerate() {
+        let reply = if reply.is_empty() {
+            TurnReply::Quiet
+        } else {
+            TurnReply::Text {
+                text: (*reply).to_owned(),
+                citations: Vec::new(),
+            }
+        };
+        session.commit_turn(day, (*user).to_owned(), reply);
+        // Fold after the first ten turns, as the app would after the reply that overflows, and
+        // again at the end, so the second fold rewrites the first summary.
+        if index == 9 || index == COMPACTION_CHAT.len() - 1 {
+            session.compact(&mut model);
+            eprintln!(
+                "after turn {} summary:\n{}\n",
+                index + 1,
+                session.summary_text().unwrap_or("(none)")
+            );
+        }
+    }
+    assert!(
+        session.summary_text().is_some(),
+        "the model wrote a summary"
+    );
 }

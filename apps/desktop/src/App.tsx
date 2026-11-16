@@ -27,7 +27,7 @@ import {
 import {
   investigationProgressMessage,
   MAX_CHAT_MESSAGE_CHARS,
-  resetTrainingChat,
+  loadTrainingChat,
   sendTrainingChatMessage,
   trainingChatErrorMessage,
   type InvestigationProgress,
@@ -45,6 +45,9 @@ import {
   type RemoteModelStatus,
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { Avatar, Onboarding } from "./Onboarding";
+import { SourcesMenu } from "./Sources";
+import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
 
 const DISCLAIMER =
@@ -73,7 +76,7 @@ type ImportState =
   | { status: "done"; result: ImportResultMessages }
   | { status: "error"; message: string };
 
-const MAX_VISIBLE_CHAT_ITEMS = 24;
+const MAX_VISIBLE_CHAT_ITEMS = 240;
 
 function appendChatItems(
   current: ChatItem[],
@@ -88,14 +91,6 @@ function downloadMessage(progress: LocalModelProgress | null): string {
   const downloaded = (progress.downloaded_bytes / 1_000_000).toFixed(0);
   const total = (progress.total_bytes / 1_000_000).toFixed(0);
   return `${downloaded} of ${total} MB`;
-}
-
-function Avatar() {
-  return (
-    <span className="avatar" aria-hidden="true">
-      E
-    </span>
-  );
 }
 
 function SendIcon() {
@@ -522,6 +517,7 @@ function ModelMenu({
 function Chat() {
   const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const secureStorage = useSecureStorage();
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -546,6 +542,47 @@ function Chat() {
   const modelReady =
     modelStatus?.installed === true || Boolean(remote?.selected);
   const canSend = modelReady && !chatBusy && !importing;
+
+  // The one long-running chat: show its saved turns, above anything sent while they load.
+  useEffect(() => {
+    let active = true;
+    void loadTrainingChat()
+      .then((turns) => {
+        if (!active) return;
+        const saved: ChatItem[] = turns.flatMap((turn): ChatItem[] => {
+          const user: ChatItem = {
+            id: nextId.current++,
+            role: "user",
+            text: turn.user,
+          };
+          return turn.reply
+            ? [
+                user,
+                {
+                  id: nextId.current++,
+                  role: "assistant",
+                  text: turn.reply.text,
+                  citationCount: turn.reply.citation_count,
+                },
+              ]
+            : [user];
+        });
+        setMessages((current) => appendChatItems(saved, ...current));
+      })
+      .catch(() => {
+        if (!active) return;
+        setMessages((current) =>
+          appendChatItems(current, {
+            id: nextId.current++,
+            role: "error",
+            text: "Effortline could not open your saved chat.",
+          }),
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -621,6 +658,16 @@ function Chat() {
     } finally {
       setModelInstalling(false);
       setModelProgress(null);
+    }
+  }
+
+  /** Go back to the model on this Mac, from the onboarding. */
+  async function chooseLocalModel() {
+    if (!remote) return;
+    try {
+      setRemote(await switchToLocalModel(remote.local_mode));
+    } catch (error) {
+      setModelError(remoteSettingsMessage(error));
     }
   }
 
@@ -701,24 +748,6 @@ function Chat() {
     void sendMessage(draft, true);
   }
 
-  async function startNewChat() {
-    if (chatBusy) return;
-    try {
-      await resetTrainingChat();
-      setMessages([]);
-      setChatProgress(null);
-      inputRef.current?.focus();
-    } catch {
-      setMessages((current) =>
-        appendChatItems(current, {
-          id: nextId.current++,
-          role: "error",
-          text: "Effortline could not start a new chat. Try again.",
-        }),
-      );
-    }
-  }
-
   async function addFitFiles() {
     if (importing || chatBusy) return;
     setImportState({
@@ -784,22 +813,11 @@ function Chat() {
       <header className="app-header">
         <h1 className="wordmark">Effortline</h1>
         <div className="header-actions">
-          <button
-            type="button"
-            className="quiet"
-            onClick={() => void addFitFiles()}
-            disabled={importing || chatBusy}
-          >
-            Add FIT files
-          </button>
-          <button
-            type="button"
-            className="quiet"
-            onClick={() => void startNewChat()}
-            disabled={chatBusy}
-          >
-            New chat
-          </button>
+          <SourcesMenu
+            storage={secureStorage}
+            importing={importing || chatBusy}
+            onAddFiles={() => void addFitFiles()}
+          />
         </div>
       </header>
 
@@ -842,27 +860,24 @@ function Chat() {
 
       <main className="chat">
         <div className="chat-column">
-          {messages.length === 0 && (
-            <div className="welcome">
-              <span className="avatar large" aria-hidden="true">
-                E
-              </span>
-              <h2>Hi! Ask me anything about your training.</h2>
-              <div className="suggestions">
-                {SUGGESTIONS.map((suggestion) => (
-                  <button
-                    type="button"
-                    className="chip"
-                    key={suggestion}
-                    onClick={() => void sendMessage(suggestion, false)}
-                    disabled={!canSend}
-                  >
-                    {suggestion}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          <Onboarding
+            modelStatus={modelStatus}
+            modelInstalling={modelInstalling}
+            modelProgress={modelProgress}
+            downloadText={downloadMessage(modelProgress)}
+            modelError={modelError}
+            onInstall={() => void installModel()}
+            onCancelInstall={() => void cancelModelInstall()}
+            remote={remote}
+            onUseLocal={() => void chooseLocalModel()}
+            onChooseKey={() => setModelMenuOpen(true)}
+            storage={secureStorage}
+            importing={importing || chatBusy}
+            onAddFiles={() => void addFitFiles()}
+            suggestions={SUGGESTIONS}
+            canSend={canSend}
+            onAsk={(text) => void sendMessage(text, false)}
+          />
           <div className="transcript" role="log" aria-label="Conversation">
             {messages.map((item) =>
               item.role === "user" ? (
@@ -931,83 +946,40 @@ function Chat() {
 
       <footer className="composer">
         <div className="chat-column">
-          {modelReady ? (
-            <form
-              className="composer-box"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void sendMessage(draft, true);
-              }}
+          <form
+            className="composer-box"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendMessage(draft, true);
+            }}
+          >
+            <label htmlFor="chat-message" className="visually-hidden">
+              Message
+            </label>
+            <textarea
+              ref={inputRef}
+              id="chat-message"
+              rows={1}
+              value={draft}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={handleMessageKeyDown}
+              placeholder={
+                modelReady
+                  ? "Message Effortline"
+                  : "Pick a model above to start"
+              }
+              disabled={!modelReady}
+              maxLength={MAX_CHAT_MESSAGE_CHARS}
+            />
+            <button
+              type="submit"
+              className="send"
+              aria-label="Send"
+              disabled={!canSend || draft.trim().length === 0}
             >
-              <label htmlFor="chat-message" className="visually-hidden">
-                Message
-              </label>
-              <textarea
-                ref={inputRef}
-                id="chat-message"
-                rows={1}
-                value={draft}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-                onKeyDown={handleMessageKeyDown}
-                placeholder="Message Effortline"
-                maxLength={MAX_CHAT_MESSAGE_CHARS}
-              />
-              <button
-                type="submit"
-                className="send"
-                aria-label="Send"
-                disabled={!canSend || draft.trim().length === 0}
-              >
-                <SendIcon />
-              </button>
-            </form>
-          ) : modelStatus || modelError ? (
-            <div className="install-panel">
-              <p>
-                Install the local model to chat. It runs on this Mac. Or{" "}
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => setModelMenuOpen(true)}
-                >
-                  use OpenAI or Anthropic with your own key
-                </button>
-                .
-              </p>
-              {modelInstalling ? (
-                <div className="install-progress">
-                  <progress
-                    value={modelProgress?.downloaded_bytes}
-                    max={modelProgress?.total_bytes}
-                    aria-label="Model download"
-                  />
-                  <span>{downloadMessage(modelProgress)}</span>
-                  <button
-                    type="button"
-                    className="quiet small"
-                    onClick={() => void cancelModelInstall()}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void installModel()}
-                >
-                  {modelStatus
-                    ? `Install model (about ${(modelStatus.download_bytes / 1e9).toFixed(1)} GB)`
-                    : "Install model"}
-                </button>
-              )}
-              {modelError && (
-                <p role="alert" className="install-error">
-                  {modelError}
-                </p>
-              )}
-            </div>
-          ) : null}
+              <SendIcon />
+            </button>
+          </form>
           <div className="composer-meta">
             <p className="disclaimer">{DISCLAIMER}</p>
             <ModelMenu
