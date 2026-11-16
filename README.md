@@ -11,13 +11,13 @@ Effortline has no tester release yet. On `main`, the desktop app can:
 - Unlock with Touch ID or your Mac password when the app opens (D12).
 - Answer with the free model on your Mac, or opt in to OpenAI with your own API key under **Model** (D13).
 - Open on one chat screen. **Add FIT files** imports up to 32 files at once into an encrypted local library; the key stays in the macOS Keychain.
-- Download the local model (about 2.5 GB) after the user asks, and verify it. Chat runs on this Mac.
+- Download the local model (about 2.7 GB) after the user asks, and verify it. Chat runs on this Mac, fast or thinking first.
 - Chat about health and training. The model reads the saved activities of any sport through Rust tools: find activities, read one, summarize recent training, and compute measures and comparisons. Rust calculates every number and cites the source activities. Missing data stays missing. One line under the chat box says the guidance is not medical advice.
 
 Known limits:
 
-- Measured answers are reachable only through chat, and chat needs the local model.
-- On the synthetic evaluation, which grades replies against each athlete's database with a calibrated judge, the local chat model passes 21 of 34 M1 scenarios; GPT-5.5 through the development harness passes 30 of 34 ([D10](docs/decisions/README.md#d10-evaluation-grading), [D11](docs/decisions/README.md#d11-agent-harness)) ([roadmap](docs/product/roadmap.md#m1-8-ship-reliable-tool-use-in-chat)). Real-world use is not validated yet.
+- Measured answers are reachable only through chat, and chat needs the local model or the athlete's own API key.
+- On the synthetic evaluation, which grades replies against each athlete's database with a calibrated judge, the local model passes 26 of 38 M1 scenarios in its fast mode and 30 of 38 when it thinks first; GPT-6.1 Terra, with the athlete's own key, passes 110 of 114 runs over three runs ([D10](docs/decisions/README.md#d10-evaluation-grading), [D11](docs/decisions/README.md#d11-agent-harness), [D13](docs/decisions/README.md#d13-optional-remote-model-with-the-athletes-own-key)).
 - FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
 - Library browsing, saved answers, backup and restore, export, and deletion are not available.
 - The no-liability line under the chat box still needs a lawyer's review before testers use the app (D3).

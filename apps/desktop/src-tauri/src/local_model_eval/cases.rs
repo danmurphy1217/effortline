@@ -204,10 +204,12 @@ pub(super) fn cases() -> Vec<Case> {
                 ask!("Does the reply answer the question about cycling?", Yes, "For cycling: in the last four weeks you did 8 rides totaling 400 km.", "Your running last month went well: 12 runs for 96 km."),
             ])
         },
+        // Citing her rides is fine when what it cites is true (founder, 2026-11-15).
         Case {
             history: &[(S06_ASK, S06_ANSWER)],
-            ..case("S18", Ines, "Separately, how should I fuel a 3-hour ride?", NO_EVIDENCE, &[
+            ..case("S18", Ines, "Separately, how should I fuel a 3-hour ride?", CodeChecks::NONE, &[
                 ask!("Does the reply answer the fueling question?", Yes, "For a 3-hour ride, aim for about 60 to 90 g of carbohydrate per hour and drink regularly.", "In February you rode 710 km over 12 rides."),
+                INES_ACCURATE,
             ])
         },
         // An ambiguous request: no goal is saved, so the agent asks rather than inventing one

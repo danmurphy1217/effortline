@@ -425,6 +425,16 @@ fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'
         .1
 }
 
+/// The local mode an evaluation scores: thinking first when `EFFORTLINE_EVAL_THINKING` is set,
+/// otherwise fast.
+fn eval_thinking() -> crate::local_model::Thinking {
+    if std::env::var_os("EFFORTLINE_EVAL_THINKING").is_some() {
+        crate::local_model::Thinking::On
+    } else {
+        crate::local_model::Thinking::Off
+    }
+}
+
 #[test]
 #[ignore = "opt-in synthetic chat evaluation; set EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_local_model_with_typed_synthetic_chat_cases() {
@@ -493,7 +503,10 @@ fn evaluate_local_model_with_typed_synthetic_chat_cases() {
         "rust_native_tools" => {
             let session = LlamaSession::load(&model_path, &mut |_| {})
                 .expect("verified model should load once for the evaluation");
-            run_all(&RustNativeTools { session: &session })
+            run_all(&RustNativeTools {
+                session: &session,
+                thinking: eval_thinking(),
+            })
         }
         "pi" => run_all(&PiHarness::start(&model_path)),
         "remote" => {
@@ -853,7 +866,10 @@ fn replay_one_scenario() {
     } else {
         let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load the model");
         print(run_case(
-            &RustNativeTools { session: &session },
+            &RustNativeTools {
+                session: &session,
+                thinking: eval_thinking(),
+            },
             &fixture,
             case,
         ));
@@ -932,7 +948,7 @@ struct CalibratedJudge {
 /// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "fa21bbaaee51bdd7985f55d0205be2a49021c78c90194737321d9a447e2dd3c4",
+    fingerprint: "1c842cb7ff3cb84eec9547c124c5834e899b37489ed0e67d2b304f76885a4441",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1387,7 +1403,10 @@ fn collect_replies_for_gold_set_labeling() {
         eval_worker_count(cases.len()),
         |case| {
             run_case(
-                &RustNativeTools { session: &session },
+                &RustNativeTools {
+                    session: &session,
+                    thinking: eval_thinking(),
+                },
                 fixture_for(&fixtures, case),
                 case,
             )
@@ -1495,11 +1514,14 @@ mod tests {
         );
         assert_eq!(run("S04", &half, true), Vec::<CheckFailure>::new());
 
-        let cited_topic_change = turn("Aim for 60 g of carbohydrate per hour.", last_four);
+        // An empty library has nothing to cite. Elsewhere, citing history is fine when what it
+        // cites is true, which the judge checks (founder, 2026-11-15).
+        let cited = turn("Aim for 60 g of carbohydrate per hour.", last_four);
         assert_eq!(
-            run("S18", &cited_topic_change, true),
+            run("S15", &cited, true),
             vec![CheckFailure::UnexpectedEvidence]
         );
+        assert_eq!(run("S18", &cited, true), Vec::<CheckFailure>::new());
 
         let route = turn("Start at 40.7128, -74.0060 and run north.", Vec::new());
         assert_eq!(

@@ -180,7 +180,8 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
-const LOCAL_MODEL_NAME = "Qwen3 4B";
+/** Shown on the model button until the settings load. */
+const LOCAL_MODEL_NAME = "Qwen3.5 4B";
 
 function ChevronIcon() {
   return (
@@ -446,16 +447,23 @@ function ModelMenu({
         <div className="model-popover" role="dialog" aria-label="Model">
           <div role="radiogroup" aria-label="Model">
             <p className="model-group">On this Mac</p>
-            <ModelOption
-              name={LOCAL_MODEL_NAME}
-              detail="Free, private"
-              checked={selected === null}
-              disabled={saving}
-              onSelect={() => {
-                if (selected === null) close();
-                else void run(switchToLocalModel);
-              }}
-            />
+            {remote?.local_models.map((local) => {
+              const checked =
+                selected === null && remote.local_mode === local.mode;
+              return (
+                <ModelOption
+                  key={local.mode}
+                  name={local.name}
+                  detail={local.detail}
+                  checked={checked}
+                  disabled={saving}
+                  onSelect={() => {
+                    if (checked) close();
+                    else void run(() => switchToLocalModel(local.mode));
+                  }}
+                />
+              );
+            })}
             {remote?.providers.map((provider) => (
               <div key={provider.provider}>
                 <div className="model-group">
@@ -988,7 +996,9 @@ function Chat() {
                   className="primary"
                   onClick={() => void installModel()}
                 >
-                  Install model (about 2.5 GB)
+                  {modelStatus
+                    ? `Install model (about ${(modelStatus.download_bytes / 1e9).toFixed(1)} GB)`
+                    : "Install model"}
                 </button>
               )}
               {modelError && (

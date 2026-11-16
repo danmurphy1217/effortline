@@ -21,6 +21,7 @@ export type InvestigationStage =
   | "analyzing_activities"
   | "verifying_model"
   | "loading_model"
+  | "thinking"
   | "generating_explanation";
 
 export type InvestigationProgress = {
@@ -70,6 +71,7 @@ const stageMessages: Record<InvestigationStage, string> = {
   analyzing_activities: "Looking at your activities…",
   verifying_model: "Getting ready…",
   loading_model: "Waking up the model…",
+  thinking: "Thinking it through…",
   generating_explanation: "Writing a reply…",
 };
 

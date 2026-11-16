@@ -3,6 +3,7 @@
 //! provider before the athlete saves its key, and a key never crosses the IPC boundary again
 //! after they save it.
 
+use crate::local_model::LocalMode;
 use crate::remote_model::{Provider, RemoteChatModel, RemoteModelError, RemoteModelId};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -30,13 +31,17 @@ struct SavedSettings {
     version: u8,
     /// The remote model the chat uses, or `None` for the model on this Mac.
     selected: Option<RemoteModelId>,
+    /// How the model on this Mac answers; a file from before it existed reads as fast.
+    #[serde(default)]
+    local_mode: LocalMode,
 }
 
 impl SavedSettings {
-    fn select(selected: Option<RemoteModelId>) -> Self {
+    fn select(selected: Option<RemoteModelId>, local_mode: LocalMode) -> Self {
         Self {
             version: SETTINGS_VERSION,
             selected,
+            local_mode,
         }
     }
 }
@@ -53,6 +58,13 @@ pub(super) struct SaveKeyRequest {
     version: u8,
     model: RemoteModelId,
     api_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UseLocalRequest {
+    version: u8,
+    mode: LocalMode,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +104,9 @@ pub(super) enum RemoteModelResponse {
         version: u8,
         /// The remote model the chat uses, or null for the model on this Mac.
         selected: Option<RemoteModelId>,
+        /// How the model on this Mac answers when it is the one in use.
+        local_mode: LocalMode,
+        local_models: Vec<LocalOption>,
         providers: Vec<ProviderStatus>,
     },
     Error {
@@ -110,6 +125,13 @@ pub(super) struct ProviderStatus {
 }
 
 #[derive(Debug, Serialize)]
+pub(super) struct LocalOption {
+    mode: LocalMode,
+    name: &'static str,
+    detail: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct ModelOption {
     id: RemoteModelId,
     name: &'static str,
@@ -117,11 +139,20 @@ pub(super) struct ModelOption {
 }
 
 /// The settings, the models the app offers, and which providers have a key.
-fn ok(selected: Option<RemoteModelId>) -> RemoteModelResponse {
+fn ok(settings: &SavedSettings) -> RemoteModelResponse {
     let unlocked = crate::app_lock::is_unlocked();
     RemoteModelResponse::Ok {
         version: VERSION,
-        selected,
+        selected: settings.selected,
+        local_mode: settings.local_mode,
+        local_models: LocalMode::ALL
+            .into_iter()
+            .map(|mode| LocalOption {
+                mode,
+                name: mode.name(),
+                detail: mode.detail(),
+            })
+            .collect(),
         providers: Provider::ALL
             .into_iter()
             .map(|provider| ProviderStatus {
@@ -162,7 +193,7 @@ fn load(app: &tauri::AppHandle) -> SavedSettings {
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<SavedSettings>(&bytes).ok())
         .filter(|settings| settings.version == SETTINGS_VERSION)
-        .unwrap_or(SavedSettings::select(None))
+        .unwrap_or(SavedSettings::select(None, LocalMode::Fast))
 }
 
 fn store(app: &tauri::AppHandle, settings: &SavedSettings) -> Result<(), RemoteSettingsError> {
@@ -179,9 +210,14 @@ fn store(app: &tauri::AppHandle, settings: &SavedSettings) -> Result<(), RemoteS
 }
 
 /// Save the choice and answer with the new status.
-fn select(app: &tauri::AppHandle, selected: Option<RemoteModelId>) -> RemoteModelResponse {
-    match store(app, &SavedSettings::select(selected)) {
-        Ok(()) => ok(selected),
+fn select(
+    app: &tauri::AppHandle,
+    selected: Option<RemoteModelId>,
+    local_mode: LocalMode,
+) -> RemoteModelResponse {
+    let settings = SavedSettings::select(selected, local_mode);
+    match store(app, &settings) {
+        Ok(()) => ok(&settings),
         Err(code) => error(code),
     }
 }
@@ -259,7 +295,7 @@ pub(super) fn remote_model_status(
     if request.version != VERSION {
         return error(RemoteSettingsError::InvalidRequest);
     }
-    ok(load(&app).selected)
+    ok(&load(&app))
 }
 
 /// Check the key with the model's provider, keep it in the Keychain, and use the model.
@@ -294,7 +330,7 @@ pub(super) async fn save_remote_api_key(
     if keychain::write(model.provider(), &key).is_err() {
         return error(RemoteSettingsError::KeychainUnavailable);
     }
-    select(&app, Some(model))
+    select(&app, Some(model), load(&app).local_mode)
 }
 
 /// Use a remote model whose provider already has a saved key.
@@ -310,22 +346,22 @@ pub(super) fn use_remote_model(
         return error(RemoteSettingsError::Locked);
     }
     match keychain::read(request.model.provider()) {
-        Ok(Some(_)) => select(&app, Some(request.model)),
+        Ok(Some(_)) => select(&app, Some(request.model), load(&app).local_mode),
         Ok(None) => error(RemoteSettingsError::NoKey),
         Err(()) => error(RemoteSettingsError::KeychainUnavailable),
     }
 }
 
-/// Use the model on this Mac.
+/// Use the model on this Mac, fast or thinking first.
 #[tauri::command]
 pub(super) fn use_local_model(
     app: tauri::AppHandle,
-    request: StatusRequest,
+    request: UseLocalRequest,
 ) -> RemoteModelResponse {
     if request.version != VERSION {
         return error(RemoteSettingsError::InvalidRequest);
     }
-    select(&app, None)
+    select(&app, None, request.mode)
 }
 
 /// Remove a provider's key. When the chat uses one of its models, it goes back to the model on
@@ -344,10 +380,16 @@ pub(super) fn remove_remote_api_key(
     if keychain::remove(request.provider).is_err() {
         return error(RemoteSettingsError::KeychainUnavailable);
     }
-    let selected = load(&app)
+    let settings = load(&app);
+    let selected = settings
         .selected
         .filter(|model| model.provider() != request.provider);
-    select(&app, selected)
+    select(&app, selected, settings.local_mode)
+}
+
+/// How the model on this Mac answers.
+pub(super) fn local_mode(app: &tauri::AppHandle) -> LocalMode {
+    load(app).local_mode
 }
 
 /// Why the chat cannot use the remote model it is set to use.
@@ -400,9 +442,22 @@ mod tests {
             r#"{"version":1,"model":"gpt-6.1-sol","api_key":"sk-x","provider":"openai"}"#
         )
         .is_err());
-        let saved =
-            serde_json::to_string(&SavedSettings::select(Some(RemoteModelId::Gpt61Sol))).unwrap();
-        assert_eq!(saved, r#"{"version":2,"selected":"gpt-6.1-sol"}"#);
+        let saved = serde_json::to_string(&SavedSettings::select(
+            Some(RemoteModelId::Gpt61Sol),
+            LocalMode::Thinking,
+        ))
+        .unwrap();
+        assert_eq!(
+            saved,
+            r#"{"version":2,"selected":"gpt-6.1-sol","local_mode":"thinking"}"#
+        );
+        let before_modes: SavedSettings =
+            serde_json::from_str(r#"{"version":2,"selected":null}"#).unwrap();
+        assert_eq!(
+            before_modes.local_mode,
+            LocalMode::Fast,
+            "a file from before the local modes reads as fast"
+        );
         assert!(
             serde_json::from_str::<SavedSettings>(
                 r#"{"version":1,"enabled":true,"model":"gpt-5.5-2026-04-23"}"#
@@ -410,9 +465,15 @@ mod tests {
             .is_err(),
             "an earlier settings file reads as the local model"
         );
-        let status = serde_json::to_value(ok(Some(RemoteModelId::ClaudeSonnet55))).unwrap();
+        let status = serde_json::to_value(ok(&SavedSettings::select(
+            Some(RemoteModelId::ClaudeSonnet55),
+            LocalMode::Fast,
+        )))
+        .unwrap();
         assert_eq!(status["status"], "ok");
         assert_eq!(status["selected"], "claude-sonnet-5-5");
+        assert_eq!(status["local_mode"], "fast");
+        assert_eq!(status["local_models"][1]["name"], "Qwen3.5 4B Thinking");
         assert_eq!(status["providers"][1]["provider"], "anthropic");
         assert_eq!(
             status["providers"][1]["models"][0]["name"], "Claude Sonnet 5.5",
