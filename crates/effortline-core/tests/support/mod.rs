@@ -181,6 +181,7 @@ pub fn synthetic_recorded_run(
         product_id,
         heart_rate_bpm,
         climb_m: None,
+        timer_seconds: None,
     })
 }
 
@@ -197,6 +198,8 @@ pub struct SyntheticActivity {
     pub heart_rate_bpm: Option<u8>,
     /// Altitude rises by this many meters over the first half and falls back over the second.
     pub climb_m: Option<u16>,
+    /// The session's timer time, which leaves out pauses, when the file should have one.
+    pub timer_seconds: Option<u32>,
 }
 
 /// Build an activity with consistent session and record times for any FIT sport.
@@ -216,6 +219,9 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
     if activity.fit_sub_sport.is_some() {
         session_fields.push((6, 1, 0));
     }
+    if activity.timer_seconds.is_some() {
+        session_fields.push((8, 4, 0x86));
+    }
     data.extend(definition(1, 18, &session_fields));
     data.push(1);
     data.extend(start_time.to_le_bytes());
@@ -223,6 +229,14 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
     data.extend(distance_centimeters.to_le_bytes());
     data.extend((start_time + duration_seconds).to_le_bytes());
     data.extend(activity.fit_sub_sport);
+    // FIT timer time uses a scale of 1000.
+    data.extend(
+        activity
+            .timer_seconds
+            .map(|seconds| (seconds * 1000).to_le_bytes())
+            .into_iter()
+            .flatten(),
+    );
 
     let mut record_fields = vec![(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84)];
     if activity.heart_rate_bpm.is_some() {

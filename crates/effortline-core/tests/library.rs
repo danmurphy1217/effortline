@@ -224,7 +224,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 4;").unwrap();
+    database.execute_batch("PRAGMA user_version = 5;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -235,7 +235,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
 }
 
@@ -411,6 +411,7 @@ fn multi_sport_library(directory: &std::path::Path) -> Vec<(Vec<u8>, Sport)> {
             product_id: 42,
             heart_rate_bpm: Some(140),
             climb_m,
+            timer_seconds: None,
         })
     };
     let files = vec![
@@ -437,6 +438,7 @@ fn downgrade_to_version_1(directory: &std::path::Path) {
              ALTER TABLE activities DROP COLUMN fit_sport;
              ALTER TABLE activities DROP COLUMN fit_sub_sport;
              ALTER TABLE samples DROP COLUMN altitude_m;
+             ALTER TABLE activities DROP COLUMN timer_seconds;
              DROP TABLE conversation_turns;
              DROP TABLE conversation_summary;
              PRAGMA user_version = 1;",
@@ -457,7 +459,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 3);
+    assert_eq!(schema_version(directory.path()), 4);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -528,7 +530,7 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 3);
+    assert_eq!(schema_version(directory.path()), 4);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
@@ -596,10 +598,49 @@ fn a_version_2_library_upgrades_with_an_empty_chat() {
         .execute_batch(
             "DROP TABLE conversation_turns;
              DROP TABLE conversation_summary;
+             ALTER TABLE activities DROP COLUMN timer_seconds;
              PRAGMA user_version = 2;",
         )
         .unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 3);
+    assert_eq!(schema_version(directory.path()), 4);
     assert_eq!(library.conversation().unwrap(), Conversation::default());
+}
+
+#[test]
+fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    let paused = support::synthetic_activity(&support::SyntheticActivity {
+        fit_sport: 1,
+        fit_sub_sport: None,
+        start_time: 1_000_000_000,
+        duration_seconds: 3_600,
+        distance_centimeters: 1_000_000,
+        sample_count: 20,
+        product_id: 1,
+        heart_rate_bpm: None,
+        climb_m: None,
+        timer_seconds: Some(3_000),
+    });
+    let imported = import_fit_activity(&paused).unwrap();
+    library.import_fit_bytes(&paused).unwrap();
+    drop(library);
+    open_test_database(directory.path())
+        .execute_batch(
+            "ALTER TABLE activities DROP COLUMN timer_seconds;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 4);
+    assert_eq!(
+        library.find_activity(&imported.source.identity).unwrap(),
+        Some(imported)
+    );
+    assert_eq!(
+        library.activity_overviews().unwrap()[0].timer_seconds,
+        Some(3_000.0)
+    );
 }

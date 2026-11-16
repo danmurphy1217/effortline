@@ -108,6 +108,7 @@ fn library(directory: &std::path::Path) -> (ActivityLibrary, Vec<String>) {
                 product_id: 42,
                 heart_rate_bpm: plan.heart_rate,
                 climb_m: plan.climb_m,
+                timer_seconds: None,
             });
             let saved = library.import_fit_bytes(&bytes).unwrap();
             effortline_core::toolset::source_id(&saved.identity)
@@ -641,7 +642,7 @@ fn measure_rules_match_their_analysis_version() {
             .unwrap()
     };
     assert_eq!(
-        ANALYSIS_VERSION, 1,
+        ANALYSIS_VERSION, 2,
         "update the pinned values below with the new version"
     );
     assert_eq!(value(Measure::Count, &all), 7.0);
@@ -667,4 +668,34 @@ fn measure_rules_match_their_analysis_version() {
         .clone();
     assert_eq!(rides.key, GroupKey::Sport(Sport::Cycling));
     assert_eq!(rides.share_percent, Some(100_000.0 / 137_000.0 * 100.0));
+}
+
+#[test]
+fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+    // 10 km over 60 minutes on the clock, with 10 minutes paused: 50 minutes on the timer.
+    library
+        .import_fit_bytes(&synthetic_activity(&SyntheticActivity {
+            fit_sport: 1,
+            fit_sub_sport: None,
+            start_time: FIT_TIME,
+            duration_seconds: 3_600,
+            distance_centimeters: 1_000_000,
+            sample_count: 21,
+            product_id: 42,
+            heart_rate_bpm: None,
+            climb_m: None,
+            timer_seconds: Some(3_000),
+        }))
+        .unwrap();
+    let value = |measure| {
+        compute(&library, measure, &ActivityFilter::default(), None)
+            .unwrap()
+            .selection
+            .value
+            .unwrap()
+    };
+    assert_eq!(value(Measure::MedianPace), 300.0, "5:00 per km, not 6:00");
+    assert_eq!(value(Measure::TotalDuration), 3_000.0);
 }

@@ -331,6 +331,7 @@ fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
             product_id: 42,
             heart_rate_bpm: None,
             climb_m,
+            timer_seconds: None,
         }))
         .unwrap()
     };
@@ -357,4 +358,36 @@ fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
         .samples
         .iter()
         .all(|sample| sample.altitude_m.is_none()));
+}
+
+#[test]
+fn duration_is_the_timer_time_that_leaves_out_pauses_or_the_elapsed_time_without_one() {
+    let activity = |timer_seconds| {
+        import_fit_activity(&support::synthetic_activity(&support::SyntheticActivity {
+            fit_sport: 1,
+            fit_sub_sport: None,
+            start_time: 1_000_000_000,
+            duration_seconds: 3_600,
+            distance_centimeters: 1_000_000,
+            sample_count: 20,
+            product_id: 1,
+            heart_rate_bpm: None,
+            climb_m: None,
+            timer_seconds,
+        }))
+        .unwrap()
+    };
+    let paused = activity(Some(3_000));
+    assert_eq!(paused.data.timer_seconds, Some(3_000.0));
+    assert_eq!(paused.data.duration_ms(), 3_000_000);
+    assert_eq!(
+        effortline_core::fit_import::ActivitySummary::from(&paused.data).duration_seconds,
+        3_000
+    );
+    assert_eq!(activity(None).data.duration_ms(), 3_600_000, "elapsed time");
+    assert_eq!(
+        effortline_core::fit_import::timed_duration_ms(0, 1_000, Some(5.0)),
+        1_000,
+        "a timer longer than the activity is capped"
+    );
 }

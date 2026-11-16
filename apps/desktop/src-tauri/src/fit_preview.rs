@@ -206,8 +206,7 @@ pub(super) fn preview_from_reader(
         preview_id,
         preview: FitPreview {
             sport: data.sport.into(),
-            duration_seconds: data.end_unix_ms.saturating_sub(data.start_unix_ms).max(0) as u64
-                / 1000,
+            duration_seconds: data.duration_ms() as u64 / 1000,
             distance_m: data.total_distance_m,
             sample_count: data.samples.len(),
             heart_rate_samples: data
