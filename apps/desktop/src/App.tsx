@@ -45,7 +45,11 @@ import {
   type RemoteModelStatus,
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { SecureStorageMenu } from "./SecureStorageMenu";
+import {
+  LockIcon,
+  SecureStoragePanel,
+  useSecureStorage,
+} from "./SecureStoragePanel";
 import "./App.css";
 
 const DISCLAIMER =
@@ -523,6 +527,8 @@ function ModelMenu({
 function Chat() {
   const [remote, setRemote] = useState<RemoteModelStatus | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const secureStorage = useSecureStorage();
+  const [secureStorageOpen, setSecureStorageOpen] = useState(false);
   const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
   const [modelProgress, setModelProgress] = useState<LocalModelProgress | null>(
     null,
@@ -787,6 +793,14 @@ function Chat() {
         <div className="header-actions">
           <button
             type="button"
+            className="quiet with-icon"
+            onClick={() => setSecureStorageOpen(true)}
+          >
+            <LockIcon />
+            {secureStorage.syncing ? "Syncing…" : "Secure storage"}
+          </button>
+          <button
+            type="button"
             className="quiet"
             onClick={() => void addFitFiles()}
             disabled={importing || chatBusy}
@@ -861,6 +875,14 @@ function Chat() {
                     {suggestion}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="chip with-icon"
+                  onClick={() => setSecureStorageOpen(true)}
+                >
+                  <LockIcon />
+                  Connect Garmin or COROS
+                </button>
               </div>
             </div>
           )}
@@ -1010,7 +1032,6 @@ function Chat() {
             </div>
           ) : null}
           <div className="composer-meta">
-            <SecureStorageMenu />
             <p className="disclaimer">{DISCLAIMER}</p>
             <ModelMenu
               remote={remote}
@@ -1021,6 +1042,12 @@ function Chat() {
           </div>
         </div>
       </footer>
+      {secureStorageOpen && (
+        <SecureStoragePanel
+          storage={secureStorage}
+          onClose={() => setSecureStorageOpen(false)}
+        />
+      )}
     </div>
   );
 }

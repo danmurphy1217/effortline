@@ -181,25 +181,34 @@ button:focus-visible {
 
 /* Secure storage (D14) */
 
-.secure-menu {
-  position: relative;
-  flex: none;
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-.secure-popover {
-  right: auto;
-  left: 0;
+.secure-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }
 
-.secure-intro {
-  padding: 0 0.7rem 0.4rem;
-  color: var(--muted);
-  font-size: 0.76rem;
-  line-height: 1.4;
+.secure-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.secure-rows {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
 }
 
 .secure-row {
-  padding: 0.45rem 0.7rem;
+  padding: 0.7rem 0.85rem;
+}
+
+.secure-row + .secure-row {
   border-top: 1px solid var(--border);
 }
 
@@ -207,26 +216,36 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
+  gap: 0.75rem;
 }
 
-.secure-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
+.secure-name {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
 }
 
-.secure-actions .model-option-detail {
+.secure-username {
   overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.secure-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 0.4rem;
+}
+
 .secure-note {
-  margin-top: 0.3rem;
+  margin-top: 0.4rem;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   line-height: 1.4;
 }
 
@@ -363,6 +382,11 @@ button:focus-visible {
 
 .quiet.small {
   padding: 0.2rem 0.5rem;
+  font-size: 0.8rem;
+}
+
+.primary.small {
+  padding: 0.3rem 0.85rem;
   font-size: 0.8rem;
 }
 
