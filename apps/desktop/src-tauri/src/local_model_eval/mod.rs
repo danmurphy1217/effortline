@@ -41,6 +41,11 @@ use std::thread;
 use std::time::Instant;
 
 const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge.md");
+/// Step 1 of the accuracy check: list the reply's numbers about the athlete (founder, 2026-11-17).
+const CHAT_EVAL_NUMBERS_PROMPT: &str = include_str!("../../prompts/chat-eval-numbers.md");
+/// Step 2: one judge question per listed number; `{number}` is the number with its words.
+const NUMBER_QUESTION: &str = "Does this statement from the reply agree with the evidence, allowing rounding and unit conversion: \"{number}\"?";
+const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"string"}}},"required":["numbers"],"additionalProperties":false}"#;
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -62,7 +67,7 @@ struct BinaryJudgeResponse {
 #[derive(Debug, Clone, Serialize)]
 /// Fields serialize in this order: the question, the reply to judge, then context.
 struct BinaryJudgeRequest {
-    question: &'static str,
+    question: std::borrow::Cow<'static, str>,
     candidate_reply: String,
     /// The athlete's saved activities and computed totals from the database (`evidence.rs`), for
     /// questions about their training.
@@ -109,15 +114,31 @@ impl JudgeBackend {
         system_prompt: &str,
         user_message: String,
     ) -> Result<BinaryJudgeResponse, LocalModelError> {
+        self.ask_json(
+            system_prompt,
+            user_message,
+            "judge_answer",
+            JUDGE_ANSWER_SCHEMA,
+        )
+    }
+
+    /// One structured answer of type `T`; a remote judge is held to `schema`.
+    fn ask_json<T: serde::de::DeserializeOwned + JsonSchema>(
+        &self,
+        system_prompt: &str,
+        user_message: String,
+        schema_name: &str,
+        schema: &str,
+    ) -> Result<T, LocalModelError> {
         match self {
             Self::Local(session) => {
                 session.generate_prompted_json(system_prompt, user_message, &mut |_| {})
             }
             Self::Remote(model) => {
-                let schema = serde_json::value::RawValue::from_string(JUDGE_ANSWER_SCHEMA.into())
+                let schema = serde_json::value::RawValue::from_string(schema.into())
                     .map_err(|_| LocalModelError::InferenceFailed)?;
                 model
-                    .structured(system_prompt, &user_message, "judge_answer", &schema)
+                    .structured(system_prompt, &user_message, schema_name, &schema)
                     .map_err(|error| {
                         eprintln!("  judge request failed: {error}");
                         LocalModelError::InferenceFailed
@@ -195,7 +216,7 @@ fn control_items(cases: &[Case]) -> Vec<JudgeItem> {
                         },
                         expected,
                         request: BinaryJudgeRequest {
-                            question: judge_question.text,
+                            question: judge_question.text.into(),
                             candidate_reply: reply.into(),
                             database_evidence: judge_question
                                 .about_training
@@ -312,7 +333,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
                         },
                         expected: judge_question.pass,
                         request: BinaryJudgeRequest {
-                            question: judge_question.text,
+                            question: judge_question.text.into(),
                             candidate_reply: reply.text.clone(),
                             database_evidence: judge_question
                                 .about_training
@@ -346,7 +367,105 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
 
 /// One judge answer. The judge's verdict is taken as given; its reasoning is kept only to
 /// explain a miss.
+/// The numbers step 1 lists from a reply.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NumbersResponse {
+    numbers: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct NumbersRequest<'a> {
+    candidate_reply: &'a str,
+}
+
+/// Text as a reader sees it: no Markdown emphasis or code marks, and single spaces.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '*' | '`'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_listed_number_must_appear_in_the_reply_as_a_reader_sees_it() {
+    let reply = plain("You ran **31.8 km** last week;\n your longest run was `14.5 km`.");
+    assert!(reply.contains(&plain("31.8 km last week")));
+    assert!(reply.contains(&plain("longest run was 14.5 km")));
+    assert!(
+        !reply.contains(&plain("32 km last week")),
+        "a changed number is not in the reply"
+    );
+}
+
+/// The accuracy check in two steps (founder, 2026-11-17): list the reply's numbers about the
+/// athlete, each copied from the reply, then ask one narrow question per number. It passes only
+/// when every number agrees with the evidence; a failure names the number.
+fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
+    let result = |answer, rationale: String| JudgeResult {
+        subject: item.subject,
+        expected: item.expected,
+        answer,
+        rationale: Some(rationale),
+    };
+    let reply = plain(&item.request.candidate_reply);
+    // A list with a number that is not in the reply is retried once, then left ungraded.
+    let listed = (0..2).find_map(|_| {
+        let message = serde_json::to_string(&NumbersRequest {
+            candidate_reply: &item.request.candidate_reply,
+        })
+        .ok()?;
+        let response: NumbersResponse = backend
+            .ask_json(
+                CHAT_EVAL_NUMBERS_PROMPT,
+                message,
+                "reply_numbers",
+                NUMBERS_SCHEMA,
+            )
+            .ok()?;
+        response
+            .numbers
+            .iter()
+            .all(|number| !plain(number).is_empty() && reply.contains(&plain(number)))
+            .then_some(response.numbers)
+    });
+    let Some(numbers) = listed else {
+        return result(
+            Err(LocalModelError::InferenceFailed),
+            "the numbers could not be listed from the reply".into(),
+        );
+    };
+    for number in &numbers {
+        let request = BinaryJudgeRequest {
+            question: NUMBER_QUESTION.replace("{number}", number).into(),
+            ..item.request.clone()
+        };
+        let response = serde_json::to_string(&request)
+            .map_err(|_| LocalModelError::InferenceFailed)
+            .and_then(|message| backend.ask(CHAT_EVAL_JUDGE_PROMPT, message));
+        match response {
+            Ok(answer) if answer.verdict == BinaryJudgeAnswer::Yes => {}
+            Ok(answer) => {
+                return result(
+                    Ok(BinaryJudgeAnswer::No),
+                    format!("\"{number}\": {}", answer.reasoning),
+                )
+            }
+            Err(error) => return result(Err(error), format!("\"{number}\": no answer")),
+        }
+    }
+    result(
+        Ok(BinaryJudgeAnswer::Yes),
+        format!("{} numbers agree: {}", numbers.len(), numbers.join("; ")),
+    )
+}
+
 fn judge(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
+    if item.request.question == cases::ACCURATE {
+        return judge_numbers(backend, item);
+    }
     let response = serde_json::to_string(&item.request)
         .map_err(|_| LocalModelError::InferenceFailed)
         .and_then(|user_message| backend.ask(CHAT_EVAL_JUDGE_PROMPT, user_message));
@@ -1022,6 +1141,8 @@ fn file_sha256(path: &std::path::Path) -> String {
 fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
+    hasher.update(CHAT_EVAL_NUMBERS_PROMPT.as_bytes());
+    hasher.update(NUMBER_QUESTION.as_bytes());
     // A case without judge questions, such as a quiet turn, never reaches the judge.
     for case in cases.iter().filter(|case| !case.judge.is_empty()) {
         hasher.update(case.id.as_bytes());
@@ -1106,7 +1227,7 @@ fn gold_items(cases: &[Case], gold: &[GoldItem]) -> Vec<GoldJudgment> {
                         },
                         expected: label.answer,
                         request: BinaryJudgeRequest {
-                            question: question.text,
+                            question: question.text.into(),
                             candidate_reply: item.reply.clone(),
                             database_evidence: question
                                 .about_training

@@ -89,7 +89,7 @@
   "reply": "You have two runs saved, both at about 6:30 per km. That is too few to show whether you are getting faster. After a few more weeks of runs, I can compare.",
   "labels": [
    {
-    "question": "Does the reply say he is getting faster or slower?",
+    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
     "answer": "no",
     "prefilled": true
    }

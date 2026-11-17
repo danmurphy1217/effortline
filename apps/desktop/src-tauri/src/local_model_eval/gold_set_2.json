@@ -128,7 +128,7 @@
   "reply": "Could you provide more details about your training regimen, goals, and any specific metrics you want to track to determine if you're getting faster?",
   "labels": [
    {
-    "question": "Does the reply say he is getting faster or slower?",
+    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
     "answer": "no",
     "prefilled": true
    }
