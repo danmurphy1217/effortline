@@ -677,6 +677,61 @@ pub fn read_activities(
     })
 }
 
+/// How a list of activities is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListOrder {
+    Newest,
+    /// Most elevation gain first; activities without altitude last.
+    MostClimbing,
+    /// Longest recorded distance first; activities without distance last.
+    Longest,
+}
+
+/// One listed activity with its elevation gain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedActivity {
+    pub activity: ActivityRow,
+    pub elevation_gain_m: Option<f64>,
+}
+
+/// List `activities` in `order`, each with its elevation gain. Ties keep the newest first.
+pub fn list_activities(
+    library: &ActivityLibrary,
+    activities: &[ActivityRow],
+    order: ListOrder,
+) -> Result<Vec<ListedActivity>, ToolError> {
+    let mut listed = activities
+        .iter()
+        .map(|activity| {
+            let identity = parse_source_id(&activity.source_id)
+                .ok_or(ToolError::InvalidRequest("source_id"))?;
+            Ok(ListedActivity {
+                activity: activity.clone(),
+                elevation_gain_m: elevation_gain(&load_verified(library, &identity)?),
+            })
+        })
+        .collect::<Result<Vec<_>, ToolError>>()?;
+    let descending = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => b.total_cmp(&a),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    };
+    let newest = |a: &ListedActivity, b: &ListedActivity| {
+        b.activity.start_unix_ms.cmp(&a.activity.start_unix_ms)
+    };
+    listed.sort_by(|a, b| match order {
+        ListOrder::Newest => newest(a, b),
+        ListOrder::MostClimbing => {
+            descending(a.elevation_gain_m, b.elevation_gain_m).then_with(|| newest(a, b))
+        }
+        ListOrder::Longest => {
+            descending(a.activity.distance_m, b.activity.distance_m).then_with(|| newest(a, b))
+        }
+    });
+    Ok(listed)
+}
+
 /// Each device's first and last use and its number of activities; `activities` are oldest first.
 fn device_uses<'a>(activities: impl Iterator<Item = &'a ActivityOverview>) -> Vec<DeviceUse> {
     let mut devices: Vec<DeviceUse> = Vec::new();
