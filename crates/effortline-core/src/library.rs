@@ -945,6 +945,30 @@ pub struct DeviceId {
     pub product: u16,
 }
 
+impl DeviceId {
+    /// The manufacturer's name from the FIT profile, such as "Coros" or "Garmin", or `None` for
+    /// a number the profile does not name.
+    pub fn manufacturer_name(&self) -> Option<String> {
+        use fitparser::profile::field_types::Manufacturer;
+        let name = match Manufacturer::from(self.manufacturer) {
+            Manufacturer::Value(_) => return None,
+            maker => maker.to_string(),
+        };
+        Some(
+            name.split('_')
+                .map(|word| {
+                    let mut letters = word.chars();
+                    letters
+                        .next()
+                        .map(|first| first.to_uppercase().chain(letters).collect::<String>())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+}
+
 /// Stored sport codes. Version 1 used 0, 1, and 2 with the same meanings.
 fn sport_code(sport: Sport) -> i64 {
     match sport {

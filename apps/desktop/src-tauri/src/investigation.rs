@@ -1757,7 +1757,7 @@ mod tests {
         };
         assert!(
             detail.contains(r#""date":"2023-11-20","start_time":"22:13""#)
-                && detail.contains(r#""device":"manufacturer 1, product "#)
+                && detail.contains(r#""device":"Garmin, product "#)
                 && detail.contains(r#""samples":["#),
             "the latest run in depth, named by its date and time: {detail}"
         );
@@ -1772,7 +1772,7 @@ mod tests {
             "What did I do that week?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"detail":"full","page":1,"compare_with_previous":false}"#,
+                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"detail":"full","page":1,"compare_with_previous":false,"order":"newest"}"#,
                 ),
                 Ok(text_reply("Six short runs.")),
             ],
@@ -1804,7 +1804,7 @@ mod tests {
             "And compared with the days before?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","detail":"short","page":1,"compare_with_previous":true}"#,
+                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","detail":"short","page":1,"compare_with_previous":true,"order":"newest"}"#,
                 ),
                 Ok(text_reply("Busier.")),
             ],
@@ -1827,7 +1827,7 @@ mod tests {
             "Did I run this month?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","detail":"short","page":1,"compare_with_previous":false}"#,
+                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","detail":"short","page":1,"compare_with_previous":false,"order":"newest"}"#,
                 ),
                 Ok(text_reply("Not since November 2023.")),
             ],

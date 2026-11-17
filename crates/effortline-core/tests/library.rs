@@ -7,7 +7,7 @@ use effortline_core::conversation::{
 use effortline_core::fit_import::import_fit_activity;
 use effortline_core::fit_import::{ActivitySummary, Sport};
 use effortline_core::library::{
-    ActivityLibrary, ImportStatus, LibraryError, LibrarySecret, LibrarySecretProvider,
+    ActivityLibrary, DeviceId, ImportStatus, LibraryError, LibrarySecret, LibrarySecretProvider,
     SecretUnavailable,
 };
 use std::fs;
@@ -643,4 +643,19 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
         library.activity_overviews().unwrap()[0].timer_seconds,
         Some(3_000.0)
     );
+}
+
+#[test]
+fn a_device_is_named_by_its_maker_from_the_fit_profile() {
+    let name = |manufacturer| {
+        DeviceId {
+            manufacturer,
+            product: 1,
+        }
+        .manufacturer_name()
+    };
+    assert_eq!(name(1).as_deref(), Some("Garmin"));
+    assert_eq!(name(294).as_deref(), Some("Coros"));
+    assert_eq!(name(32).as_deref(), Some("Wahoo Fitness"));
+    assert_eq!(name(65_000), None, "a number the profile does not name");
 }

@@ -7,8 +7,8 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
-    change, find_activities, read_activities, read_activity, ActivityFilter, ActivityRow,
-    PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
+    change, find_activities, list_activities, read_activities, read_activity, ActivityFilter,
+    ActivityRow, ListOrder, PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -89,14 +89,7 @@ struct ReadArgs {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadRequest {
-    Activities {
-        days: i64,
-        end_date: String,
-        sport: Option<SportArg>,
-        detail: Detail,
-        page: usize,
-        compare_with_previous: bool,
-    },
+    Activities(ActivitiesRequest),
     ActivityDetail {
         date: Option<String>,
         sport: Option<SportArg>,
@@ -104,11 +97,53 @@ enum ReadRequest {
     },
 }
 
+/// A read of the activities in a range of local dates.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivitiesRequest {
+    days: i64,
+    end_date: String,
+    sport: Option<SportArg>,
+    detail: Detail,
+    page: usize,
+    compare_with_previous: bool,
+    order: Order,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Detail {
     Short,
     Full,
+}
+
+/// How a full read orders its activities: only these values are accepted (founder, 2026-11-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Order {
+    Newest,
+    MostClimbing,
+    Longest,
+}
+
+impl Order {
+    const NAMES: [&'static str; 3] = ["newest", "most_climbing", "longest"];
+
+    fn list_order(self) -> ListOrder {
+        match self {
+            Self::Newest => ListOrder::Newest,
+            Self::MostClimbing => ListOrder::MostClimbing,
+            Self::Longest => ListOrder::Longest,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Newest => "newest first",
+            Self::MostClimbing => "most elevation gain first",
+            Self::Longest => "longest distance first",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -217,6 +252,9 @@ struct ActivityResult {
     /// The recording device as the FIT file numbers it, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<String>,
+    /// Elevation gain in meters, when the activity recorded altitude.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    climb_m: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -287,16 +325,7 @@ impl<'a> LibraryTools<'a> {
         let result = match name {
             READ_TRAINING_DATA => {
                 parse::<ReadArgs>(arguments).and_then(|args| match args.request {
-                    ReadRequest::Activities {
-                        days,
-                        end_date,
-                        sport,
-                        detail,
-                        page,
-                        compare_with_previous,
-                    } => {
-                        self.activities(days, &end_date, sport, detail, page, compare_with_previous)
-                    }
+                    ReadRequest::Activities(request) => self.activities(&request),
                     ReadRequest::ActivityDetail {
                         date,
                         sport,
@@ -309,15 +338,16 @@ impl<'a> LibraryTools<'a> {
         result.unwrap_or_else(ToolCallOutcome::error)
     }
 
-    fn activities(
-        &self,
-        days: i64,
-        end_date: &str,
-        sport: Option<SportArg>,
-        detail: Detail,
-        page: usize,
-        compare_with_previous: bool,
-    ) -> Result<ToolCallOutcome, String> {
+    fn activities(&self, request: &ActivitiesRequest) -> Result<ToolCallOutcome, String> {
+        let &ActivitiesRequest {
+            days,
+            ref end_date,
+            sport,
+            detail,
+            page,
+            compare_with_previous,
+            order,
+        } = request;
         if !(1..=MAX_RANGE_DAYS).contains(&days) {
             return Err(format!("days must be from 1 to {MAX_RANGE_DAYS}."));
         }
@@ -343,13 +373,17 @@ impl<'a> LibraryTools<'a> {
                 notes.push(if page > pages {
                     format!("Page {page} is past the last page, {pages}.")
                 } else {
-                    format!("Page {page} of {pages}, newest first.")
+                    format!("Page {page} of {pages}, {}.", order.words())
                 });
-                read.activities
+                list_activities(self.library, &read.activities, order.list_order())
+                    .map_err(tool_error)?
                     .iter()
                     .skip((page - 1) * PAGE_SIZE)
                     .take(PAGE_SIZE)
-                    .map(|row| self.row(row))
+                    .map(|listed| ActivityResult {
+                        climb_m: listed.elevation_gain_m.map(f64::round),
+                        ..self.row(&listed.activity)
+                    })
                     .collect()
             }
         };
@@ -531,6 +565,7 @@ impl<'a> LibraryTools<'a> {
             heart_rate_coverage: round(row.heart_rate_coverage, 2),
             altitude_coverage: round(row.altitude_coverage, 2),
             device: row.device.map(device_name),
+            climb_m: None,
         }
     }
 
@@ -595,11 +630,15 @@ impl<'a> LibraryTools<'a> {
     }
 }
 
+/// A device as the FIT profile names its maker, such as "Coros, product 824", or by number.
 fn device_name(device: DeviceId) -> String {
-    format!(
-        "manufacturer {}, product {}",
-        device.manufacturer, device.product
-    )
+    match device.manufacturer_name() {
+        Some(maker) => format!("{maker}, product {}", device.product),
+        None => format!(
+            "manufacturer {}, product {}",
+            device.manufacturer, device.product
+        ),
+    }
 }
 
 /// A pace change in words: lower seconds per km is faster.
@@ -688,8 +727,9 @@ pub(super) fn tools_json() -> String {
             "detail": {"type": "string", "enum": ["short", "full"], "description": format!("short: the count, date bounds, and totals by sport over every match (km, minutes, longest, median pace and heart rate, elevation gain), weekly volume, and the devices used with their dates. full: also one page of up to {PAGE_SIZE} activities, newest first.")},
             "page": {"type": "integer", "minimum": 1, "description": "Which page a full read lists: 1 is the newest."},
             "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
+            "order": {"type": "string", "enum": Order::NAMES, "description": "How a full read orders its activities: newest first, most elevation gain first, or longest distance first."},
         },
-        "required": ["kind", "days", "end_date", "sport", "detail", "page", "compare_with_previous"],
+        "required": ["kind", "days", "end_date", "sport", "detail", "page", "compare_with_previous", "order"],
         "additionalProperties": false,
     });
     let detail = serde_json::json!({
@@ -892,21 +932,31 @@ mod tests {
 
     #[test]
     fn the_one_read_is_closed_typed_and_fully_required() {
-        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#;
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#;
         assert!(parse::<ReadArgs>(activities).is_ok());
         assert!(parse::<ReadArgs>(
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"running","start_time":null}}"#
         )
         .is_ok());
         for invalid in [
-            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#,
-            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
             r#"{"request":{"kind":"routes"}}"#,
             r#"{"kind":"activities"}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"full","page":1,"compare_with_previous":false,"order":"highest"}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"full","page":1,"compare_with_previous":false}}"#,
         ] {
             assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
+        }
+
+        // The schema offers exactly the orders the request accepts.
+        for name in Order::NAMES {
+            assert!(
+                serde_json::from_value::<Order>(name.into()).is_ok(),
+                "{name}"
+            );
         }
 
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();

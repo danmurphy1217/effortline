@@ -6,9 +6,9 @@ use effortline_core::library::{
     ActivityLibrary, DeviceId, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
 use effortline_core::toolset::{
-    change, compute, compute_grouped, find_activities, read_activities, read_activity,
-    summarize_training, ActivityFilter, GroupKey, Grouping, Measure, ToolError, ANALYSIS_VERSION,
-    MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
+    change, compute, compute_grouped, find_activities, list_activities, read_activities,
+    read_activity, summarize_training, ActivityFilter, GroupKey, Grouping, ListOrder, Measure,
+    ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -698,4 +698,34 @@ fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
     };
     assert_eq!(value(Measure::MedianPace), 300.0, "5:00 per km, not 6:00");
     assert_eq!(value(Measure::TotalDuration), 3_000.0);
+}
+
+#[test]
+fn a_list_orders_by_climbing_or_distance_and_carries_each_climb() {
+    let directory = tempdir().unwrap();
+    let (library, _) = library(directory.path());
+    let read = read_activities(&library, START_MS, START_MS + 7 * DAY_MS, None, false).unwrap();
+    let list = |order| list_activities(&library, &read.activities, order).unwrap();
+
+    let climbing = list(ListOrder::MostClimbing);
+    let gains: Vec<Option<f64>> = climbing.iter().map(|row| row.elevation_gain_m).collect();
+    // The hike climbs 600 m, the rides 400 m and 200 m; the rest recorded no altitude.
+    assert_eq!(&gains[..3], &[Some(600.0), Some(400.0), Some(200.0)]);
+    assert!(
+        gains[3..].iter().all(Option::is_none),
+        "no altitude goes last"
+    );
+
+    let longest = list(ListOrder::Longest);
+    let km: Vec<f64> = longest
+        .iter()
+        .map(|row| row.activity.distance_m.unwrap_or_default())
+        .collect();
+    assert!(km.windows(2).all(|pair| pair[0] >= pair[1]), "{km:?}");
+
+    let newest: Vec<i64> = list(ListOrder::Newest)
+        .iter()
+        .map(|row| row.activity.start_unix_ms)
+        .collect();
+    assert!(newest.windows(2).all(|pair| pair[0] >= pair[1]));
 }
