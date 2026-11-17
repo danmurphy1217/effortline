@@ -90,7 +90,8 @@ struct ReadArgs {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadRequest {
-    Activities(ActivitiesRequest),
+    Activities(TotalsRequest),
+    ActivityList(ListRequest),
     ActivityDetail {
         date: Option<String>,
         sport: Option<SportArg>,
@@ -98,9 +99,30 @@ enum ReadRequest {
     },
 }
 
-/// A read of the activities in a range of local dates.
+/// The totals of the activities in a range of local dates.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TotalsRequest {
+    days: i64,
+    end_date: String,
+    sport: Option<SportArg>,
+    compare_with_previous: bool,
+}
+
+/// The activities in a range of local dates, one page at a time in an order.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRequest {
+    days: i64,
+    end_date: String,
+    sport: Option<SportArg>,
+    order: Order,
+    limit: usize,
+    page: usize,
+}
+
+/// A read of the activities in a range of local dates: their totals, and a page of them.
+#[derive(Debug)]
 struct ActivitiesRequest {
     days: i64,
     end_date: String,
@@ -309,7 +331,27 @@ impl<'a> LibraryTools<'a> {
         let result = match name {
             READ_TRAINING_DATA => {
                 parse::<ReadArgs>(arguments).and_then(|args| match args.request {
-                    ReadRequest::Activities(request) => self.activities(&request),
+                    ReadRequest::Activities(request) => self.activities(&ActivitiesRequest {
+                        days: request.days,
+                        end_date: request.end_date,
+                        sport: request.sport,
+                        page: 1,
+                        compare_with_previous: request.compare_with_previous,
+                        order: Order::Newest,
+                        limit: 0,
+                    }),
+                    ReadRequest::ActivityList(request) if request.limit == 0 => {
+                        Err(format!("limit must be from 1 to {MAX_LIMIT}."))
+                    }
+                    ReadRequest::ActivityList(request) => self.activities(&ActivitiesRequest {
+                        days: request.days,
+                        end_date: request.end_date,
+                        sport: request.sport,
+                        page: request.page,
+                        compare_with_previous: false,
+                        order: request.order,
+                        limit: request.limit,
+                    }),
                     ReadRequest::ActivityDetail {
                         date,
                         sport,
@@ -700,12 +742,24 @@ pub(super) fn tools_json() -> String {
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
             "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
             "sport": sport("One sport, or null for all."),
-            "page": {"type": "integer", "minimum": 1, "description": "Which page to list: 1 is the first."},
             "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
-            "order": {"type": "string", "enum": Order::NAMES, "description": "How the listed activities are ordered: newest first, most elevation gain first, or longest distance first."},
-            "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "description": format!("How many activities to list on each page, from 0 to {MAX_LIMIT}. 0 lists none; the totals always cover every match.")},
         },
-        "required": ["kind", "days", "end_date", "sport", "page", "compare_with_previous", "order", "limit"],
+        "required": ["kind", "days", "end_date", "sport", "compare_with_previous"],
+        "additionalProperties": false,
+    });
+    let list = serde_json::json!({
+        "type": "object",
+        "description": "Activities recorded in a range of local dates, from every device, listed one page at a time in the chosen order: each with its date, start time, minutes, km, pace, elevation gain, and device.",
+        "properties": {
+            "kind": {"type": "string", "enum": ["activity_list"]},
+            "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
+            "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
+            "sport": sport("One sport, or null for all."),
+            "order": {"type": "string", "enum": Order::NAMES, "description": "How the listed activities are ordered: newest first, most elevation gain first, or longest distance first."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("How many activities to list on each page, from 1 to {MAX_LIMIT}.")},
+            "page": {"type": "integer", "minimum": 1, "description": "Which page to list: 1 is the first."},
+        },
+        "required": ["kind", "days", "end_date", "sport", "order", "limit", "page"],
         "additionalProperties": false,
     });
     let detail = serde_json::json!({
@@ -730,7 +784,7 @@ pub(super) fn tools_json() -> String {
                 "properties": {
                     "request": {
                         "description": "The kind of data to read, with its filters.",
-                        "anyOf": [activities, detail],
+                        "anyOf": [activities, list, detail],
                     },
                 },
                 "required": ["request"],
@@ -908,21 +962,24 @@ mod tests {
 
     #[test]
     fn the_one_read_is_closed_typed_and_fully_required() {
-        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#;
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#;
         assert!(parse::<ReadArgs>(activities).is_ok());
+        let list = r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"order":"longest","limit":1,"page":1}}"#;
+        assert!(parse::<ReadArgs>(list).is_ok());
         assert!(parse::<ReadArgs>(
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"running","start_time":null}}"#
         )
         .is_ok());
         for invalid in [
-            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
-            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false,"order":"longest"}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
             r#"{"request":{"kind":"routes"}}"#,
             r#"{"kind":"activities"}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"highest","limit":20}}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"order":"highest","limit":20,"page":1}}"#,
+            r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"limit":20,"page":1}}"#,
         ] {
             assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
         }

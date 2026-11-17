@@ -1605,7 +1605,7 @@ mod tests {
             tools.call(
                 crate::chat_tools::READ_TRAINING_DATA,
                 &format!(
-                    r#"{{"request":{{"kind":"activities","days":3650,"end_date":"2026-03-01","sport":"running","page":{page},"compare_with_previous":false,"order":"longest","limit":{limit}}}}}"#
+                    r#"{{"request":{{"kind":"activity_list","days":3650,"end_date":"2026-03-01","sport":"running","order":"longest","limit":{limit},"page":{page}}}}}"#
                 ),
             )
         };
@@ -1628,8 +1628,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Page 2 of 3, longest distance first."));
-        let totals_only: serde_json::Value = serde_json::from_str(&read(1, 0).text).unwrap();
-        assert!(totals_only.get("activities").is_none() && totals_only["count"] == 3);
+        assert!(!read(1, 0).ok, "a list lists at least one");
     }
 
     fn synthetic_library(directory: &Path, runs: u32) -> (ActivityLibrary, Vec<String>) {
@@ -1825,7 +1824,7 @@ mod tests {
             "What did I do that week?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}"#,
+                    r#"{"kind":"activity_list","days":7,"end_date":"2023-11-20","sport":null,"order":"newest","limit":20,"page":1}"#,
                 ),
                 Ok(text_reply("Six short runs.")),
             ],
@@ -1860,7 +1859,7 @@ mod tests {
             "And compared with the days before?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","page":1,"compare_with_previous":true,"order":"newest","limit":0}"#,
+                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","compare_with_previous":true}"#,
                 ),
                 Ok(text_reply("Busier.")),
             ],
@@ -1883,7 +1882,7 @@ mod tests {
             "Did I run this month?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","page":1,"compare_with_previous":false,"order":"newest","limit":0}"#,
+                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","compare_with_previous":false}"#,
                 ),
                 Ok(text_reply("Not since November 2023.")),
             ],
