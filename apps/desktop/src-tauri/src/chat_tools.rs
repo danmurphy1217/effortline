@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 pub(super) const READ_TRAINING_DATA: &str = "read_training_data";
 const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-training-data.md");
 /// Activities one full read lists. Small pages keep results within a small model's context.
-const PAGE_SIZE: usize = 20;
+/// The most activities one read lists.
+const MAX_LIMIT: usize = 20;
 const DETAIL_SAMPLES: usize = 20;
 /// When several activities match a detail read, it names at most this many.
 const LISTED_MATCHES: usize = 10;
@@ -104,20 +105,13 @@ struct ActivitiesRequest {
     days: i64,
     end_date: String,
     sport: Option<SportArg>,
-    detail: Detail,
     page: usize,
     compare_with_previous: bool,
     order: Order,
+    limit: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Detail {
-    Short,
-    Full,
-}
-
-/// How a full read orders its activities: only these values are accepted (founder, 2026-11-17).
+/// How the listed activities are ordered: only these values are accepted (founder, 2026-11-17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Order {
@@ -184,10 +178,9 @@ struct SportResult {
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
+    /// The median of each activity's average pace, named so it is not read as one activity's.
     #[serde(skip_serializing_if = "Option::is_none")]
-    longest: Option<LongestResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pace: Option<String>,
+    median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
     activities_without_heart_rate: usize,
@@ -206,18 +199,9 @@ struct SportChangeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pace: Option<String>,
+    median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
-}
-
-#[derive(Serialize)]
-struct LongestResult {
-    date: String,
-    start_time: String,
-    minutes: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    km: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -343,10 +327,10 @@ impl<'a> LibraryTools<'a> {
             days,
             ref end_date,
             sport,
-            detail,
             page,
             compare_with_previous,
             order,
+            limit,
         } = request;
         if !(1..=MAX_RANGE_DAYS).contains(&days) {
             return Err(format!("days must be from 1 to {MAX_RANGE_DAYS}."));
@@ -357,6 +341,9 @@ impl<'a> LibraryTools<'a> {
         if page == 0 {
             return Err("page starts at 1.".into());
         }
+        if limit > MAX_LIMIT {
+            return Err(format!("limit must be from 0 to {MAX_LIMIT}."));
+        }
         let read = read_activities(
             self.library,
             self.calendar.unix_ms(start),
@@ -366,26 +353,25 @@ impl<'a> LibraryTools<'a> {
         )
         .map_err(tool_error)?;
         let mut notes = Vec::new();
-        let pages = read.activities.len().div_ceil(PAGE_SIZE).max(1);
-        let listed = match detail {
-            Detail::Short => Vec::new(),
-            Detail::Full => {
-                notes.push(if page > pages {
-                    format!("Page {page} is past the last page, {pages}.")
-                } else {
-                    format!("Page {page} of {pages}, {}.", order.words())
-                });
-                list_activities(self.library, &read.activities, order.list_order())
-                    .map_err(tool_error)?
-                    .iter()
-                    .skip((page - 1) * PAGE_SIZE)
-                    .take(PAGE_SIZE)
-                    .map(|listed| ActivityResult {
-                        climb_m: listed.elevation_gain_m.map(f64::round),
-                        ..self.row(&listed.activity)
-                    })
-                    .collect()
-            }
+        let listed = if limit == 0 {
+            Vec::new()
+        } else {
+            let pages = read.activities.len().div_ceil(limit).max(1);
+            notes.push(if page > pages {
+                format!("Page {page} is past the last page, {pages}.")
+            } else {
+                format!("Page {page} of {pages}, {}.", order.words())
+            });
+            list_activities(self.library, &read.activities, order.list_order())
+                .map_err(tool_error)?
+                .iter()
+                .skip((page - 1) * limit)
+                .take(limit)
+                .map(|listed| ActivityResult {
+                    climb_m: listed.elevation_gain_m.map(f64::round),
+                    ..self.row(&listed.activity)
+                })
+                .collect()
         };
         if read.activities.is_empty() {
             notes.push(if read.before_range.is_empty() {
@@ -581,17 +567,7 @@ impl<'a> LibraryTools<'a> {
                     count: part.activities,
                     km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
                     minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
-                    longest: part
-                        .longest_distance
-                        .longest
-                        .as_ref()
-                        .map(|row| LongestResult {
-                            date: self.calendar.date(row.start_unix_ms),
-                            start_time: self.clock_time(row.start_unix_ms),
-                            minutes: round(row.duration_seconds as f64 / 60.0, 1),
-                            km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
-                        }),
-                    pace: part
+                    median_pace: part
                         .median_pace
                         .value
                         .map(|seconds| pace_text(seconds, swims)),
@@ -606,7 +582,7 @@ impl<'a> LibraryTools<'a> {
                                 .map(|difference| round(difference.difference / 1000.0, 1)),
                             minutes: change(&part.duration, &old.duration)
                                 .map(|difference| round(difference.difference / 60.0, 0)),
-                            pace: change(&part.median_pace, &old.median_pace)
+                            median_pace: change(&part.median_pace, &old.median_pace)
                                 .map(|difference| pace_change_text(difference.difference, swims)),
                             median_heart_rate: change(
                                 &part.median_heart_rate,
@@ -724,12 +700,12 @@ pub(super) fn tools_json() -> String {
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
             "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
             "sport": sport("One sport, or null for all."),
-            "detail": {"type": "string", "enum": ["short", "full"], "description": format!("short: the count, date bounds, and totals by sport over every match (km, minutes, longest, median pace and heart rate, elevation gain), weekly volume, and the devices used with their dates. full: also one page of up to {PAGE_SIZE} activities, newest first.")},
-            "page": {"type": "integer", "minimum": 1, "description": "Which page a full read lists: 1 is the newest."},
+            "page": {"type": "integer", "minimum": 1, "description": "Which page to list: 1 is the first."},
             "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
-            "order": {"type": "string", "enum": Order::NAMES, "description": "How a full read orders its activities: newest first, most elevation gain first, or longest distance first."},
+            "order": {"type": "string", "enum": Order::NAMES, "description": "How the listed activities are ordered: newest first, most elevation gain first, or longest distance first."},
+            "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "description": format!("How many activities to list on each page, from 0 to {MAX_LIMIT}. 0 lists none; the totals always cover every match.")},
         },
-        "required": ["kind", "days", "end_date", "sport", "detail", "page", "compare_with_previous", "order"],
+        "required": ["kind", "days", "end_date", "sport", "page", "compare_with_previous", "order", "limit"],
         "additionalProperties": false,
     });
     let detail = serde_json::json!({
@@ -932,21 +908,21 @@ mod tests {
 
     #[test]
     fn the_one_read_is_closed_typed_and_fully_required() {
-        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#;
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#;
         assert!(parse::<ReadArgs>(activities).is_ok());
         assert!(parse::<ReadArgs>(
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"running","start_time":null}}"#
         )
         .is_ok());
         for invalid in [
-            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#,
-            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"detail":"short","page":1,"compare_with_previous":false,"order":"newest"}}"#,
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
             r#"{"request":{"kind":"routes"}}"#,
             r#"{"kind":"activities"}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"full","page":1,"compare_with_previous":false,"order":"highest"}}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"detail":"full","page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"highest","limit":20}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false}}"#,
         ] {
             assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
         }

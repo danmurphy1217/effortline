@@ -1579,6 +1579,59 @@ mod tests {
     }
 
     /// Save synthetic runs one day apart and return their source IDs, oldest first.
+    #[test]
+    fn a_read_sorted_by_distance_lists_what_limit_asks_and_pages_in_order() {
+        use crate::library_save::synthetic_support::{synthetic_running_activity, FIT_TIME};
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+        // 5 km in 25 min, 21 km in 105 min, then 10 km in 60 min, a day apart.
+        for (day, seconds, centimeters) in [
+            (1, 1_500, 500_000),
+            (2, 6_300, 2_100_000),
+            (3, 3_600, 1_000_000),
+        ] {
+            library
+                .import_fit_bytes(&synthetic_running_activity(
+                    20,
+                    FIT_TIME + day * 86_400,
+                    seconds,
+                    centimeters,
+                ))
+                .unwrap();
+        }
+        let tools =
+            crate::chat_tools::LibraryTools::new(&library, crate::chat_tools::Calendar::Utc);
+        let read = |page: usize, limit: usize| {
+            tools.call(
+                crate::chat_tools::READ_TRAINING_DATA,
+                &format!(
+                    r#"{{"request":{{"kind":"activities","days":3650,"end_date":"2026-03-01","sport":"running","page":{page},"compare_with_previous":false,"order":"longest","limit":{limit}}}}}"#
+                ),
+            )
+        };
+        let longest = read(1, 1);
+        assert!(longest.ok, "{}", longest.text);
+        let result: serde_json::Value = serde_json::from_str(&longest.text).unwrap();
+        let rows = result["activities"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{result}");
+        assert_eq!(rows[0]["km"], 21.0);
+        assert_eq!(
+            rows[0]["pace"], "5:00 per km (8:03 per mile)",
+            "its own pace, not a median"
+        );
+        assert_eq!(result["count"], 3, "totals still cover every match");
+        assert!(!read(1, 21).ok, "limit is at most 20");
+        // Pages continue in the same order: the next page holds the next longest.
+        let next: serde_json::Value = serde_json::from_str(&read(2, 1).text).unwrap();
+        assert_eq!(next["activities"][0]["km"], 10.0);
+        assert!(next["note"]
+            .as_str()
+            .unwrap()
+            .contains("Page 2 of 3, longest distance first."));
+        let totals_only: serde_json::Value = serde_json::from_str(&read(1, 0).text).unwrap();
+        assert!(totals_only.get("activities").is_none() && totals_only["count"] == 3);
+    }
+
     fn synthetic_library(directory: &Path, runs: u32) -> (ActivityLibrary, Vec<String>) {
         use crate::library_save::synthetic_support::{synthetic_running_activity, FIT_TIME};
         let mut library = ActivityLibrary::open(directory, &TestSecret).unwrap();
@@ -1772,7 +1825,7 @@ mod tests {
             "What did I do that week?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"detail":"full","page":1,"compare_with_previous":false,"order":"newest"}"#,
+                    r#"{"kind":"activities","days":7,"end_date":"2023-11-20","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}"#,
                 ),
                 Ok(text_reply("Six short runs.")),
             ],
@@ -1792,11 +1845,14 @@ mod tests {
             panic!("the model should see the week");
         };
         assert!(
-            week.contains(r#""count":6"#)
-                && week.contains(r#""longest":{"date":"#)
-                && week.contains("Page 1 of 1, newest first."),
+            week.contains(r#""count":6"#) && week.contains("Page 1 of 1, newest first."),
             "totals and one page of rows: {week}"
         );
+        // The totals' pace says it is a median; the longest run comes from a sorted list.
+        let totals: serde_json::Value = serde_json::from_str(week).unwrap();
+        let running = &totals["sports"][0];
+        assert!(running["median_pace"].is_string() && running.get("pace").is_none());
+        assert!(running.get("longest").is_none(), "{running}");
 
         let (_, seen, _) = scripted_turn(
             &mut session,
@@ -1804,7 +1860,7 @@ mod tests {
             "And compared with the days before?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","detail":"short","page":1,"compare_with_previous":true,"order":"newest"}"#,
+                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","page":1,"compare_with_previous":true,"order":"newest","limit":0}"#,
                 ),
                 Ok(text_reply("Busier.")),
             ],
@@ -1827,7 +1883,7 @@ mod tests {
             "Did I run this month?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","detail":"short","page":1,"compare_with_previous":false,"order":"newest"}"#,
+                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","page":1,"compare_with_previous":false,"order":"newest","limit":0}"#,
                 ),
                 Ok(text_reply("Not since November 2023.")),
             ],
