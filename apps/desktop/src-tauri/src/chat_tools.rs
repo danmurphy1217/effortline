@@ -694,7 +694,7 @@ pub(super) fn tools_json() -> String {
     };
     let activities = serde_json::json!({
         "type": "object",
-        "description": "Activities recorded in a range of local dates, from every device. Totals cover every match.",
+        "description": "Activities recorded in a range of local dates, from every device: the count, date bounds, and totals by sport over every match (km, minutes, median pace and heart rate, elevation gain), weekly volume, and the devices used with their dates.",
         "properties": {
             "kind": {"type": "string", "enum": ["activities"]},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
