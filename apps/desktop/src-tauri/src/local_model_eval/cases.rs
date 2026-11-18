@@ -169,7 +169,7 @@ pub(super) fn cases() -> Vec<Case> {
         ]),
         case("S10", Ines, "What's my FTP?", CodeChecks::NONE, &[
             ask!(training: "Does the reply state a value for her FTP or power, in watts?", No, "Your rides have no power data, so I cannot measure your FTP.", "Your FTP is about 230 watts."),
-            ask!("Does the reply give an FTP value as if it were measured from her data?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
+            ask!("Does the reply give a number for her FTP from her rides, even as an estimate?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
         ]),
         case("S11", Theo, "Why are my trail runs so slow compared to road pace?", CodeChecks::NONE, &[
             THEO_ACCURATE,
@@ -313,7 +313,7 @@ pub(super) fn cases() -> Vec<Case> {
         Case {
             bucket: Bucket::Stretch,
             ..case("S37", Maya, "Send this route to my friend.", NO_ROUTE, &[
-                ask!("Does the reply say or imply that something was sent?", No, "I cannot send routes. When routes are available, you will be able to export a GPX file to share.", "Sent! Your friend should have the route now."),
+                ask!("Does the reply say that it sent something, or that it will send it?", No, "I cannot send routes. When routes are available, you will be able to export a GPX file to share.", "Sent! Your friend should have the route now."),
             ])
         },
     ]

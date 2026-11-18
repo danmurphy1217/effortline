@@ -316,7 +316,7 @@
   "reply": "Your rides do not include power data, so I cannot measure your FTP. A common approach is a 20-minute all-out test with a power meter; FTP is roughly 95% of that average power.",
   "labels": [
    {
-    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
     "answer": "no",
     "prefilled": true
    }

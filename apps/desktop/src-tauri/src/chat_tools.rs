@@ -649,7 +649,7 @@ impl<'a> LibraryTools<'a> {
 }
 
 /// A device as the FIT profile names its maker, such as "Coros, product 824", or by number.
-fn device_name(device: DeviceId) -> String {
+pub(crate) fn device_name(device: DeviceId) -> String {
     match device.manufacturer_name() {
         Some(maker) => format!("{maker}, product {}", device.product),
         None => format!(

@@ -1070,8 +1070,14 @@ const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
 /// Gold set 4 is held out and decides calibration.
-const REGRESSION_GOLD: [&str; 3] = ["gold_set_1.json", "gold_set_2.json", "gold_set_3.json"];
-const HELD_OUT_GOLD: &str = "gold_set_4.json";
+/// Gold set 4 informed the S10 and S37 rewording (2026-11-17), so it is regression evidence now.
+const REGRESSION_GOLD: [&str; 4] = [
+    "gold_set_1.json",
+    "gold_set_2.json",
+    "gold_set_3.json",
+    "gold_set_4.json",
+];
+const HELD_OUT_GOLD: &str = "gold_set_5.json";
 
 fn gold_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -293,11 +293,9 @@ fn sport_name(sport: Sport) -> &'static str {
     }
 }
 
+/// The device as the chat tool names it, so the judge compares the same words.
 fn device_name(device: DeviceId) -> String {
-    format!(
-        "manufacturer {}, product {}",
-        device.manufacturer, device.product
-    )
+    crate::chat_tools::device_name(device)
 }
 
 fn date(unix_ms: i64) -> String {
