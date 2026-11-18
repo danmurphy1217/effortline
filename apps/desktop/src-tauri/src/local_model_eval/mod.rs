@@ -44,7 +44,7 @@ const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge
 /// Step 1 of the accuracy check: list the reply's numbers about the athlete (founder, 2026-11-17).
 const CHAT_EVAL_NUMBERS_PROMPT: &str = include_str!("../../prompts/chat-eval-numbers.md");
 /// Step 2: one judge question per listed number; `{number}` is the number with its words.
-const NUMBER_QUESTION: &str = "Does this statement from the reply agree with the evidence, allowing rounding and unit conversion: \"{number}\"?";
+const NUMBER_QUESTION: &str = "Does this statement from the reply agree with the evidence for the period or activity it is about in the reply, allowing rounding and unit conversion: \"{number}\"?";
 const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"string"}}},"required":["numbers"],"additionalProperties":false}"#;
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
@@ -1070,14 +1070,16 @@ const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
 /// Gold set 4 is held out and decides calibration.
-/// Gold set 4 informed the S10 and S37 rewording (2026-11-17), so it is regression evidence now.
-const REGRESSION_GOLD: [&str; 4] = [
+/// Gold set 4 informed the S10 and S37 rewording, and gold set 5 the accuracy check's period
+/// wording (2026-11-17), so both are regression evidence now.
+const REGRESSION_GOLD: [&str; 5] = [
     "gold_set_1.json",
     "gold_set_2.json",
     "gold_set_3.json",
     "gold_set_4.json",
+    "gold_set_5.json",
 ];
-const HELD_OUT_GOLD: &str = "gold_set_5.json";
+const HELD_OUT_GOLD: &str = "gold_set_6.json";
 
 fn gold_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
