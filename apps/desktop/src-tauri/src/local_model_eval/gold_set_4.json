@@ -488,7 +488,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -532,7 +532,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "yes",
     "prefilled": true
    }

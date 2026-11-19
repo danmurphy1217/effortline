@@ -11,7 +11,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply say she ran about 124 km over 14 runs in the four weeks before that?",
+    "question": "Does the reply say she ran about 124 km in the four weeks before that?",
     "answer": "yes",
     "prefilled": true
    }
@@ -124,7 +124,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }

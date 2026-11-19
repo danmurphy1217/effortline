@@ -99,7 +99,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": true
    }
@@ -197,7 +197,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": false
    }
@@ -318,7 +318,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": true
    }

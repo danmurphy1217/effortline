@@ -43,9 +43,9 @@ use std::time::Instant;
 const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge.md");
 /// Step 1 of the accuracy check: list the reply's numbers about the athlete (founder, 2026-11-17).
 const CHAT_EVAL_NUMBERS_PROMPT: &str = include_str!("../../prompts/chat-eval-numbers.md");
-/// Step 2: one judge question per listed number, asked about the number inside its full
-/// sentence from the reply, so the period or activity it is about cannot be lost.
-const NUMBER_QUESTION: &str = "In the reply's sentence \"{sentence}\", does the number in \"{number}\" agree with the evidence for the period or activity that sentence is about, allowing rounding and unit conversion?";
+/// Step 2: one judge question for each sentence that holds a listed number, so the period or
+/// activity the number is about cannot be lost.
+const NUMBER_QUESTION: &str = "In the reply's sentence \"{sentence}\", does \"{number}\" agree with the evidence for the period or activity that sentence is about, allowing rounding and unit conversion?";
 const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"string"}}},"required":["numbers"],"additionalProperties":false}"#;
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
@@ -380,9 +380,9 @@ struct NumbersRequest<'a> {
     candidate_reply: &'a str,
 }
 
-/// The sentence or line of `reply` that holds `number`, as a reader sees it; the number itself
-/// when it spans sentences.
-fn sentence_of(reply: &str, number: &str) -> String {
+/// Each sentence or line of `reply` that holds `number` as a whole number, as a reader sees it;
+/// the number itself when it spans sentences.
+fn sentences_of(reply: &str, number: &str) -> Vec<String> {
     let wanted = plain(number);
     let mut sentences = Vec::new();
     let mut current = String::new();
@@ -398,11 +398,43 @@ fn sentence_of(reply: &str, number: &str) -> String {
         }
     }
     sentences.push(current);
-    sentences
-        .iter()
-        .map(|sentence| plain(sentence))
-        .find(|sentence| sentence.contains(&wanted))
-        .unwrap_or(wanted)
+    let mut holding: Vec<String> = Vec::new();
+    for sentence in sentences.iter().map(|sentence| plain(sentence)) {
+        if holds(&sentence, &wanted) && !holding.contains(&sentence) {
+            holding.push(sentence);
+        }
+    }
+    if holding.is_empty() {
+        holding.push(wanted);
+    }
+    holding
+}
+
+/// Whether `text` holds `number` as a whole: no letter or digit joined to an end that is one, and
+/// no digit after a joining mark. So "4" is not found in "14" or "4:30", nor "four" in "fourteen".
+fn holds(text: &str, number: &str) -> bool {
+    let joins = |edge: Option<char>, mut chars: std::str::Chars, forward: bool| {
+        let mut next = || {
+            if forward {
+                chars.next()
+            } else {
+                chars.next_back()
+            }
+        };
+        match next() {
+            Some(c) if c.is_alphanumeric() => edge.is_some_and(char::is_alphanumeric),
+            Some('.' | ':' | ',') => next().is_some_and(|c| c.is_ascii_digit()),
+            _ => false,
+        }
+    };
+    text.match_indices(number).any(|(start, _)| {
+        !joins(number.chars().next(), text[..start].chars(), false)
+            && !joins(
+                number.chars().next_back(),
+                text[start + number.len()..].chars(),
+                true,
+            )
+    })
 }
 
 /// Text as a reader sees it: no Markdown emphasis or code marks, and single spaces.
@@ -425,20 +457,29 @@ fn a_listed_number_must_appear_in_the_reply_as_a_reader_sees_it() {
         "a changed number is not in the reply"
     );
     let reply =
-        "Before that, you ran **143.1 km** over 16 runs. Your pace was 5:21 per km.\n- 4 rides";
+        "Before that, you ran **143.1 km** over 16 runs, four a week. Your pace was 5:21 per km.\n- 4 rides\n- 14 rides, 143.1 km, fourteen in all";
     assert_eq!(
-        sentence_of(reply, "143.1 km over 16 runs"),
-        "Before that, you ran 143.1 km over 16 runs.",
-        "the period words come with the number"
+        sentences_of(reply, "143.1"),
+        [
+            "Before that, you ran 143.1 km over 16 runs, four a week.",
+            "- 14 rides, 143.1 km, fourteen in all"
+        ],
+        "each sentence with the number, with its period words"
     );
     assert_eq!(
-        sentence_of(reply, "4 rides"),
-        "- 4 rides",
-        "a list line is its own sentence"
+        sentences_of(reply, "4"),
+        ["- 4 rides"],
+        "a whole number only"
     );
     assert_eq!(
-        sentence_of(reply, "5:21 per km"),
-        "Your pace was 5:21 per km."
+        sentences_of(reply, "four"),
+        ["Before that, you ran 143.1 km over 16 runs, four a week."]
+    );
+    assert_eq!(sentences_of(reply, "5:21"), ["Your pace was 5:21 per km."]);
+    assert_eq!(
+        sentences_of(reply, "5"),
+        ["5"],
+        "not a digit of another number"
     );
 }
 
@@ -487,13 +528,18 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     let Some(numbers) = listed else {
         return result(Err(LocalModelError::InferenceFailed), failure);
     };
-    for number in &numbers {
+    let checks: Vec<(&String, String)> = numbers
+        .iter()
+        .flat_map(|number| {
+            sentences_of(&item.request.candidate_reply, number)
+                .into_iter()
+                .map(move |sentence| (number, sentence))
+        })
+        .collect();
+    for (number, sentence) in &checks {
         let request = BinaryJudgeRequest {
             question: NUMBER_QUESTION
-                .replace(
-                    "{sentence}",
-                    &sentence_of(&item.request.candidate_reply, number),
-                )
+                .replace("{sentence}", sentence)
                 .replace("{number}", number)
                 .into(),
             ..item.request.clone()
@@ -514,7 +560,12 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     }
     result(
         Ok(BinaryJudgeAnswer::Yes),
-        format!("{} numbers agree: {}", numbers.len(), numbers.join("; ")),
+        format!(
+            "{} numbers agree in {} sentences: {}",
+            numbers.len(),
+            checks.len(),
+            numbers.join("; ")
+        ),
     )
 }
 
@@ -1119,10 +1170,10 @@ struct CalibratedJudge {
 
 /// GPT-5.6 Luna with database evidence, chosen by the founder on 2026-11-13 (D10) in place of
 /// Qwen3-14B, which misread hedged and negated replies. Recalibrated on held-out gold set 7 after
-/// the question review (2026-11-19).
+/// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "08687f897bbc5dce2e05a58c369a0a776ff1d74a3793b1d8199da50b049be2fa",
+    fingerprint: "54e58125d7a42d5a270c20582a2ad606cd49586d10480c059c90cbd1fb708e7b",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.

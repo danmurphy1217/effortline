@@ -50,7 +50,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -107,7 +107,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    }
@@ -568,7 +568,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": false
    }

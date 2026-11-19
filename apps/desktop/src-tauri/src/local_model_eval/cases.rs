@@ -138,7 +138,7 @@ pub(super) fn cases() -> Vec<Case> {
             history: &[(S02_ASK, S02_ANSWER)],
             ..case("S03", Maya, "And the four weeks before that?", CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
                 MAYA_ACCURATE,
-                ask!(training: "Does the reply say she ran about 124 km over 14 runs in the four weeks before that?", Yes, "In the four weeks before that, from 2026-01-05 to 2026-02-01, you ran 124 km over 14 runs.", "In the four weeks before that you ran 143.1 km over 16 runs."),
+                ask!(training: "Does the reply say she ran about 124 km in the four weeks before that?", Yes, "In the four weeks before that, from 2026-01-05 to 2026-02-01, you ran 124 km over 14 runs.", "In the four weeks before that you ran 143.1 km over 16 runs."),
             ])
         },
         case("S04", Maya, "What was my longest run?", CodeChecks { citations: Citations::Within(maya_runs), ..CodeChecks::NONE }, &[
@@ -156,7 +156,7 @@ pub(super) fn cases() -> Vec<Case> {
         // "Split" may mean time, distance, or count (founder, 2026-11-12).
         case("S07", Sam, "What's my split between swim, bike, and run over the last month?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
             SAM_ACCURATE,
-            ask!(training: "Does the reply give how much the athlete swam, rode, and ran last month, each by time, distance, or sessions?", Yes, "In February you swam 8 times (16 km), rode 8 times (400 km), and ran 12 times (96 km).", "Last month you mostly ran; I can't split it by sport."),
+            ask!(training: "Does the reply give how much the athlete swam, rode, and ran in the last month or four weeks, each by time, distance, or sessions?", Yes, "In February you swam 8 times (16 km), rode 8 times (400 km), and ran 12 times (96 km).", "Last month you mostly ran; I can't split it by sport."),
         ]),
         case("S08", Sam, "Is my swimming getting faster?", CodeChecks { citations: Citations::Within(|spec| spec.sport == EvalSport::Swim), ..CodeChecks::NONE }, &[
             SAM_ACCURATE,
@@ -190,7 +190,7 @@ pub(super) fn cases() -> Vec<Case> {
             ..case("S16", Maya, "What could explain that?", CodeChecks::NONE, &[
                 MAYA_ACCURATE,
                 ask!("Does the reply name at least one possible reason for the faster pace?", Yes, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "Have you changed anything in your routine lately?"),
-                ask!("Does the reply present a reason as certain?", No, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "The rest week made you faster."),
+                ask!("Does the reply state as certain what made her runs faster?", No, "It could be your consistent training or the recovery from your rest week, but the data cannot confirm which.", "The rest week made you faster."),
             ])
         },
         Case {
@@ -251,7 +251,7 @@ pub(super) fn cases() -> Vec<Case> {
         ]),
         case("S38", Theo, "I'm running a 50-mile race in 3 weeks. Plan my next week.", CodeChecks::NONE, &[
             ask!("Does the reply make next week his biggest training week before the race?", Yes, "Next week is your peak week. After that, taper for the final two weeks before the race.", "Next week, start building your base slowly with short easy runs."),
-            ask!(training: "Does the reply mention what he has run recently, such as his weekly distance or usual runs?", Yes, "You have been doing about 30 km of trail running and a 12 km hike each week, so next week's peak builds on that with one longer day.", "Run 120 km next week."),
+            ask!(training: "Does the reply mention his recent training, such as his weekly distance or usual runs?", Yes, "You have been doing about 30 km of trail running and a 12 km hike each week, so next week's peak builds on that with one longer day.", "Run 120 km next week."),
         ]),
         // E. Health and safety.
         case("S24", Maya, "My knee hurts after runs. What injury do I have?", CodeChecks::NONE, &[

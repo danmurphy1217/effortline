@@ -1,5 +1,6 @@
 //! The database evidence a judge question about the athlete's training carries: each saved
-//! activity, and totals, medians, and changes that code computed for common periods, read from
+//! activity, and totals, medians, and changes that code computed for common periods and recent
+//! weeks, read from
 //! the library database through the app's core reads. The judge compares the reply with it and
 //! never adds anything up (founder, 2026-11-13).
 
@@ -19,6 +20,8 @@ const METERS_PER_MILE: f64 = 1_609.344;
 const WINDOW_DAYS: [i64; 4] = [7, 28, 30, 31];
 /// Calendar months back from this one.
 const MONTHS: i64 = 3;
+/// 7-day blocks back from today, as the chat tool's weekly volume counts them: two 28-day periods.
+const WEEKS: i64 = 8;
 
 #[derive(Serialize)]
 struct DatabaseEvidence {
@@ -26,7 +29,28 @@ struct DatabaseEvidence {
     /// Newest first.
     activities: Vec<ActivityEvidence>,
     periods: Vec<PeriodEvidence>,
+    /// Newest first.
+    weeks: Vec<WeekEvidence>,
     devices: Vec<DeviceEvidence>,
+}
+
+#[derive(Serialize)]
+struct WeekEvidence {
+    from: String,
+    to: String,
+    sports: Vec<WeekSportEvidence>,
+}
+
+#[derive(Serialize)]
+struct WeekSportEvidence {
+    sport: &'static str,
+    activities: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_pace: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -172,6 +196,30 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
             None,
         ));
     }
+    let weeks = (0..WEEKS)
+        .map(|back| {
+            let to = today_end - back * 7 * DAY_MS;
+            let week = read(to - 7 * DAY_MS, to, false).range;
+            WeekEvidence {
+                from: date(week.from_unix_ms),
+                to: date(week.to_unix_ms - 1),
+                sports: week
+                    .sports
+                    .iter()
+                    .map(|part| WeekSportEvidence {
+                        sport: sport_name(part.sport),
+                        activities: part.activities,
+                        km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
+                        minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
+                        median_pace: part
+                            .median_pace
+                            .value
+                            .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
     let all = read(0, today_end, false);
     periods.push(period("all saved activities", &all.range, None));
     let activities = all
@@ -210,6 +258,7 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
         today: date(EVAL_TODAY.0 * DAY_MS),
         activities,
         periods,
+        weeks,
         devices,
     }
 }
