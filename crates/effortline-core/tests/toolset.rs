@@ -571,8 +571,26 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
         "every activity, oldest first"
     );
     assert_eq!(summary.recent.weeks.len(), 1);
-    assert_eq!(summary.recent.weeks[0].activities, 7);
-    assert_eq!(summary.recent.weeks[0].distance_m, 137_000.0);
+    let week = &summary.recent.weeks[0];
+    assert_eq!(
+        week.sports
+            .iter()
+            .map(|part| part.activities)
+            .sum::<usize>(),
+        7
+    );
+    assert_eq!(
+        week.sports.iter().map(|part| part.distance_m).sum::<f64>(),
+        137_000.0
+    );
+    assert_eq!(
+        week.sports[0].sport,
+        Sport::Running,
+        "each sport on its own"
+    );
+    assert_eq!(week.sports[0].activities, 2);
+    assert_eq!(week.sports[0].distance_m, 15_000.0);
+    assert_eq!(week.sports[0].median_pace.value, Some(345.0));
     assert_eq!(summary.devices.len(), 1, "one watch throughout");
     assert_eq!(summary.devices[0].activities, 7);
     assert!(summary.previous.sports.is_empty() && summary.previous.citations.is_empty());

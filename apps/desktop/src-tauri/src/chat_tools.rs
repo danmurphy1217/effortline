@@ -229,9 +229,18 @@ struct SportChangeResult {
 #[derive(Serialize)]
 struct WeekResult {
     from: String,
+    /// Each sport on its own, so a week of runs and a hike is not read as running volume.
+    sports: Vec<WeekSportResult>,
+}
+
+#[derive(Serialize)]
+struct WeekSportResult {
+    sport: &'static str,
     count: usize,
     km: f64,
     minutes: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_pace: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -444,9 +453,20 @@ impl<'a> LibraryTools<'a> {
                 .iter()
                 .map(|week| WeekResult {
                     from: self.calendar.date(week.from_unix_ms),
-                    count: week.activities,
-                    km: round(week.distance_m / 1000.0, 1),
-                    minutes: round(week.duration_seconds as f64 / 60.0, 0),
+                    sports: week
+                        .sports
+                        .iter()
+                        .map(|part| WeekSportResult {
+                            sport: sport_name(part.sport),
+                            count: part.activities,
+                            km: round(part.distance_m / 1000.0, 1),
+                            minutes: round(part.duration_seconds as f64 / 60.0, 0),
+                            median_pace: part
+                                .median_pace
+                                .value
+                                .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
+                        })
+                        .collect(),
                 })
                 .collect(),
             previous: read.previous.as_ref().map(|previous| PreviousResult {
@@ -736,7 +756,7 @@ pub(super) fn tools_json() -> String {
     };
     let activities = serde_json::json!({
         "type": "object",
-        "description": "Activities recorded in a range of local dates, from every device: the count, date bounds, and totals by sport over every match (km, minutes, median pace and heart rate, elevation gain), weekly volume, and the devices used with their dates.",
+        "description": "Activities recorded in a range of local dates, from every device: the count, date bounds, and totals by sport over every match (km, minutes, median pace and heart rate, elevation gain), weekly volume by sport (count, km, minutes, median pace), and the devices used with their dates.",
         "properties": {
             "kind": {"type": "string", "enum": ["activities"]},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},

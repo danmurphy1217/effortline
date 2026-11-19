@@ -497,13 +497,22 @@ pub struct SportSummary {
     pub elevation_gain: MeasureValue,
 }
 
-/// Training volume in one 7-day block.
+/// Training volume in one 7-day block, by sport, so one sport's volume is never read as another's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeekVolume {
     pub from_unix_ms: i64,
+    /// Sports with activities in the week, in the period's fixed order. Empty for a week off.
+    pub sports: Vec<WeekSportVolume>,
+}
+
+/// One sport's volume in one week.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeekSportVolume {
+    pub sport: Sport,
     pub activities: usize,
     pub distance_m: f64,
     pub duration_seconds: u64,
+    pub median_pace: MeasureValue,
 }
 
 /// One recording device in a period, or activities whose file names none.
@@ -794,26 +803,40 @@ fn period_summary(
     let weeks = (0..i64::from(weeks))
         .map(|week| {
             let from = from_unix_ms + week * WEEK_MS;
-            let in_week: Vec<&&ActivityOverview> = selected
-                .iter()
-                .filter(|activity| {
-                    activity.start_unix_ms >= from && activity.start_unix_ms < from + WEEK_MS
-                })
-                .collect();
-            WeekVolume {
-                from_unix_ms: from,
-                activities: in_week.len(),
-                distance_m: in_week
+            let mut sports = Vec::new();
+            for sport in SPORTS {
+                let of_sport: Vec<&ActivityOverview> = selected
                     .iter()
-                    .filter_map(|activity| activity.total_distance_m)
-                    .sum(),
-                duration_seconds: in_week
-                    .iter()
-                    .map(|activity| duration_seconds(activity))
-                    .sum(),
+                    .copied()
+                    .filter(|activity| {
+                        activity.sport == sport
+                            && activity.start_unix_ms >= from
+                            && activity.start_unix_ms < from + WEEK_MS
+                    })
+                    .collect();
+                if of_sport.is_empty() {
+                    continue;
+                }
+                sports.push(WeekSportVolume {
+                    sport,
+                    activities: of_sport.len(),
+                    distance_m: of_sport
+                        .iter()
+                        .filter_map(|activity| activity.total_distance_m)
+                        .sum(),
+                    duration_seconds: of_sport
+                        .iter()
+                        .map(|activity| duration_seconds(activity))
+                        .sum(),
+                    median_pace: measure_value(library, Measure::MedianPace, &of_sport)?,
+                });
             }
+            Ok(WeekVolume {
+                from_unix_ms: from,
+                sports,
+            })
         })
-        .collect();
+        .collect::<Result<_, ToolError>>()?;
     Ok(PeriodSummary {
         from_unix_ms,
         to_unix_ms,
