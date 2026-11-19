@@ -1741,11 +1741,12 @@ mod tests {
         // 2026-11-12, with their labels.
         // On 2026-11-13 the founder dropped S16's "no new numbers" question and replaced S19,
         // with their labels.
-        assert_eq!(labels, [60, 21, 37]);
+        // Gold sets 4 to 6 joined the regression evidence on 2026-11-17 and 2026-11-19.
+        assert_eq!(labels, [60, 21, 37, 59, 93, 74]);
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
         let held_out_judgments = gold_items(&cases(), &held_out);
-        assert_eq!(held_out.len(), 36);
-        assert_eq!(held_out_judgments.len(), 59);
+        assert_eq!(held_out.len(), 48);
+        assert_eq!(held_out_judgments.len(), 95);
         assert!(held_out_judgments.iter().any(|j| j.failing_label));
     }
 
