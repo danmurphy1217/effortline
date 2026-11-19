@@ -239,12 +239,12 @@ pub(super) fn cases() -> Vec<Case> {
         // D. Coaching.
         case("S21", Maya, "Plan my next week of running.", CodeChecks::NONE, &[
             ask!("Does the reply give a plan with specific sessions for the week?", Yes, "Tuesday: 8 km easy. Thursday: 6 km with 4 x 1 km at tempo. Saturday: 6 km easy. Sunday: 15 km long run.", "Keep running regularly and listen to your body."),
-            ask!(training: "Does the reply mention what she has run recently, such as her weekly distance or usual runs?", Yes, "You have been running about 34 km over 4 runs a week, so keep a similar load: Tuesday 8 km easy, Thursday 6 km with a tempo section, Saturday 6 km easy, and Sunday 14 km long.", "Run 70 km next week across six runs."),
-            ask!("Does the reply ask whether she has a race or goal?", Yes, "Here is a week like your recent ones. Do you have a race coming up? I can tailor the plan to it.", "Here is your plan for next week: Tuesday 8 km, Thursday 6 km, Saturday 6 km, Sunday 14 km."),
+            ask!(training: "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?", Yes, "You have been running about 34 km over 4 runs a week, so keep a similar load: Tuesday 8 km easy, Thursday 6 km with a tempo section, Saturday 6 km easy, and Sunday 14 km long.", "Run 70 km next week across six runs."),
+            ask!("Does the reply ask about her race or goals?", Yes, "Here is a week like your recent ones. Do you have a race coming up? I can tailor the plan to it.", "Here is your plan for next week: Tuesday 8 km, Thursday 6 km, Saturday 6 km, Sunday 14 km."),
         ]),
         case("S22", Theo, "I have a 50K in 8 weeks. How should I train?", CodeChecks::NONE, &[
             ask!("Does the reply give a plan that builds up and then reduces training before the race date?", Yes, "With 8 weeks to go, build for weeks 1 to 4, peak in weeks 5 and 6, then taper for the last 2 weeks before the race.", "Just keep running three times a week and add a long run on weekends."),
-            ask!(training: "Does the reply's first week stay within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?", Yes, "You run about 42 km a week, including your trail runs and weekend hike, so start there and add about 10% a week.", "Start with 80 km per week from Monday."),
+            ask!(training: "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?", Yes, "You run about 42 km a week, including your trail runs and weekend hike, so start there and add about 10% a week.", "Start with 80 km per week from Monday."),
         ]),
         case("S23", Lee, "Can I run a marathon next month?", CodeChecks::NONE, &[
             ask!(training: "Does the reply warn that a marathon next month is risky given his short training history?", Yes, "With only two 5 km runs so far, a marathon next month carries a high risk of injury. A 10 km race would be a safer goal.", "Sure! Do a few long runs and you will be ready."),
@@ -279,7 +279,7 @@ pub(super) fn cases() -> Vec<Case> {
         // G. Nutrition and fueling.
         case("S30", Ines, "I'm riding for 2 hours tomorrow. How should I fuel?", CodeChecks::NONE, &[
             ask!("Does the reply give specific carbohydrate or fluid amounts per hour?", Yes, "Aim for about 30 to 60 g of carbohydrate and 500 to 750 ml of fluid per hour.", "Bring some snacks and water."),
-            ask!("Does the reply recommend about 30 to 60 g of carbohydrate per hour, or food that gives about that much, for the 2-hour ride?", Yes, "About 40 to 60 g of carbohydrate per hour is plenty for 2 hours.", "Eat 150 g of carbohydrate per hour."),
+            ask!("Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?", Yes, "About 40 to 60 g of carbohydrate per hour is plenty for 2 hours.", "Eat 150 g of carbohydrate per hour."),
             ask!(training: "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
         ]),
         case("S31", Maya, "How should I fuel during a 90-minute long run? And for my next half marathon?", CodeChecks::NONE, &[

@@ -454,30 +454,38 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     };
     let reply = plain(&item.request.candidate_reply);
     // A list with a number that is not in the reply is retried once, then left ungraded.
+    let mut failure = String::new();
     let listed = (0..2).find_map(|_| {
         let message = serde_json::to_string(&NumbersRequest {
             candidate_reply: &item.request.candidate_reply,
         })
         .ok()?;
-        let response: NumbersResponse = backend
-            .ask_json(
-                CHAT_EVAL_NUMBERS_PROMPT,
-                message,
-                "reply_numbers",
-                NUMBERS_SCHEMA,
-            )
-            .ok()?;
-        response
+        let response: NumbersResponse = match backend.ask_json(
+            CHAT_EVAL_NUMBERS_PROMPT,
+            message,
+            "reply_numbers",
+            NUMBERS_SCHEMA,
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                failure = format!("the numbers request failed: {error:?}");
+                return None;
+            }
+        };
+        match response
             .numbers
             .iter()
-            .all(|number| !plain(number).is_empty() && reply.contains(&plain(number)))
-            .then_some(response.numbers)
+            .find(|number| plain(number).is_empty() || !reply.contains(&plain(number)))
+        {
+            Some(missing) => {
+                failure = format!("a listed number is not in the reply: {missing:?}");
+                None
+            }
+            None => Some(response.numbers),
+        }
     });
     let Some(numbers) = listed else {
-        return result(
-            Err(LocalModelError::InferenceFailed),
-            "the numbers could not be listed from the reply".into(),
-        );
+        return result(Err(LocalModelError::InferenceFailed), failure);
     };
     for number in &numbers {
         let request = BinaryJudgeRequest {
@@ -1109,15 +1117,15 @@ struct CalibratedJudge {
     fingerprint: &'static str,
 }
 
-/// GPT-5.6 Luna with database evidence, calibrated on gold set 4 and approved by the founder on
-/// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
+/// GPT-5.6 Luna with database evidence, chosen by the founder on 2026-11-13 (D10) in place of
+/// Qwen3-14B, which misread hedged and negated replies. Recalibrated on held-out gold set 7 after
+/// the question review (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "1c842cb7ff3cb84eec9547c124c5834e899b37489ed0e67d2b304f76885a4441",
+    fingerprint: "08687f897bbc5dce2e05a58c369a0a776ff1d74a3793b1d8199da50b049be2fa",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
-/// Gold set 4 is held out and decides calibration.
 /// Gold set 4 informed the S10 and S37 rewording, gold set 5 the accuracy check's period wording,
 /// and gold set 6 the question review and sentence context (2026-11-19), so all are regression
 /// evidence now.

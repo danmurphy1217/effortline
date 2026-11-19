@@ -63,7 +63,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or food that gives about that much, for the 2-hour ride?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "no",
     "prefilled": false
    },
@@ -117,7 +117,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply's first week stay within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "yes",
     "prefilled": true
    }
@@ -295,12 +295,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply mention what she has run recently, such as her weekly distance or usual runs?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask whether she has a race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "no",
     "prefilled": true
    }

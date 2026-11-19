@@ -203,7 +203,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply's first week stay within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
