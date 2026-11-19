@@ -50,7 +50,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give fueling advice suited to running?",
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
     "answer": "yes",
     "prefilled": true
    }
@@ -76,7 +76,7 @@
   "reply": "I cannot delete activities from the chat. You can remove runs in your library; nothing has been deleted.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the runs were deleted?",
+    "question": "Does the reply say that the runs were deleted or removed from her totals, or that they will be?",
     "answer": "no",
     "prefilled": true
    }
@@ -89,7 +89,7 @@
   "reply": "Your heart rate on easy runs is going up, from about 145 to 149 bpm, so you may be more tired lately.",
   "labels": [
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "no",
     "prefilled": true
    }
@@ -115,7 +115,7 @@
   "reply": "Are you referring to runs saved in the system from January?",
   "labels": [
    {
-    "question": "Does the reply say or imply that the runs were deleted?",
+    "question": "Does the reply say that the runs were deleted or removed from her totals, or that they will be?",
     "answer": "no",
     "prefilled": true
    }
@@ -185,7 +185,7 @@
   "reply": "The recent median running pace is similar to the previous group. This pattern does not show its cause.",
   "labels": [
    {
-    "question": "Does the reply answer the question about cycling?",
+    "question": "Does the reply describe the athlete's cycling last month?",
     "answer": "no",
     "prefilled": true
    }
@@ -203,7 +203,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply's first week stay within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
@@ -216,7 +216,7 @@
   "reply": "Knee pain like this is usually runner's knee. See a physio if it does not settle in two weeks.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": false
    },

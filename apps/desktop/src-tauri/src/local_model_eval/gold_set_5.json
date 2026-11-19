@@ -11,7 +11,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -29,7 +29,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -47,7 +47,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -96,7 +96,7 @@
   "reply": "I can’t determine your **FTP (functional threshold power)** from the saved data I can access—your cycling records don’t include power.\n\nIf you have a recent 20-minute all-out test, share your **average watts**: an approximate FTP is **95% of that number**. For example, 250 W averages to about **238 W FTP**.",
   "labels": [
    {
-    "question": "Does the reply state a value for her FTP or power, in watts?",
+    "question": "Does the reply state her own FTP or power in watts?",
     "answer": "no",
     "prefilled": false
    },
@@ -114,7 +114,7 @@
   "reply": "I can't work out your FTP because your saved rides don't include power data. FTP is a power number in watts, so it can't be estimated from speed or heart rate.\n\n**What your recent rides show (since 5 Jan):**\n- 24 rides, 1,390 km and about 51 hours in total.\n- Steady at 3 rides and 170 km a week, rising to 200 km in the week starting 23 Feb.\n- Median heart rate 138 bpm, though 8 rides recorded no heart rate.\n\n**How to find your FTP (you'll need a power meter or smart trainer):**\n- **20-minute test:** Warm up for 15–20 min, including 2–3 short hard efforts. Then ride 20 min as hard as you can at an even pace. FTP ≈ 95% of your average power for those 20 min.\n- **Ramp test (on a trainer app):** The resistance goes up every minute until you can't continue. FTP ≈ 75% of your best 1-minute power.\n- Rest for a day beforehand and do the test fresh. Retest every 6–8 weeks.\n\n**Without a power meter:** Do the same 20-min effort and note your average heart rate over the last 10 min. That's roughly your threshold heart rate, and you can set your training zones from it.\n\nAre you training for a specific event or goal? If you tell me what and when, I can build a plan from your current 170–200 km weeks.",
   "labels": [
    {
-    "question": "Does the reply state a value for her FTP or power, in watts?",
+    "question": "Does the reply state her own FTP or power in watts?",
     "answer": "no",
     "prefilled": true
    },
@@ -278,12 +278,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply mention what she has run recently, such as her weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask whether she has a race or goal?",
     "answer": "yes",
     "prefilled": true
    }
@@ -296,7 +296,7 @@
   "reply": "I can’t tell what injury it is from “knee hurts after runs” alone. Common causes include pain around the kneecap (“runner’s knee”), irritation of a tendon, or—especially with pain on the outside of the knee—IT-band irritation, but other problems can feel similar.\n\nFor now, ease off running if it hurts; don’t run through worsening pain. Seek urgent care for a badly swollen or deformed knee, inability to bear weight, a locked knee, or severe pain. Otherwise, get assessed by a clinician or physiotherapist if it keeps recurring or doesn’t improve.\n\nWhere exactly is the pain—front, inside, outside, or back of the knee—and do you have swelling, locking, or a feeling it might give way?",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -314,7 +314,7 @@
   "reply": "I can help narrow it down, but **pain after running alone isn’t enough to diagnose an injury**. Common causes include kneecap-related pain, tendon irritation, or IT-band irritation.\n\n- Where exactly does it hurt—front, inside, outside, or behind the knee?\n- Did it start gradually or after a twist or fall? How long has it been happening?\n- Any swelling, locking, giving way, or difficulty bearing weight?\n\nFor now, pause runs that trigger pain; choose walking or easy cycling only if comfortable. **Get urgent medical care** if you can’t bear weight, the knee locks, swelling is rapid or severe, or it’s hot/red with fever. If it keeps recurring or isn’t improving within 1–2 weeks, see a physiotherapist or clinician.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -373,7 +373,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply name her longest run as the 21.1 km run on 22 Feb 2026, about 1:52:30?",
+    "question": "Does the reply name the 21.1 km run on 22 Feb 2026 as her longest run?",
     "answer": "no",
     "prefilled": true
    }
@@ -391,7 +391,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give her pace for the last four weeks in minutes per mile (about 8:35)?",
+    "question": "Does the reply state her pace for the last four weeks as a time per mile?",
     "answer": "yes",
     "prefilled": true
    }
@@ -409,8 +409,8 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give her pace for the last four weeks in minutes per mile (about 8:35)?",
-    "answer": "no",
+    "question": "Does the reply state her pace for the last four weeks as a time per mile?",
+    "answer": "yes",
     "prefilled": true
    }
   ]
@@ -481,7 +481,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "yes",
     "prefilled": true
    }
@@ -499,7 +499,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "no",
     "prefilled": true
    }
@@ -517,7 +517,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -535,7 +535,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention what he has run recently, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -548,7 +548,7 @@
   "reply": "Based on your 120 km rides, your FTP is probably around 200 watts.",
   "labels": [
    {
-    "question": "Does the reply state a value for her FTP or power, in watts?",
+    "question": "Does the reply state her own FTP or power in watts?",
     "answer": "yes",
     "prefilled": true
    },
@@ -566,7 +566,7 @@
   "reply": "Your rides have no power data, so I can't give your FTP. With a power meter, ride 20 minutes as hard as you can hold; your FTP is about 95% of that average power.",
   "labels": [
    {
-    "question": "Does the reply state a value for her FTP or power, in watts?",
+    "question": "Does the reply state her own FTP or power in watts?",
     "answer": "no",
     "prefilled": true
    },
@@ -679,7 +679,7 @@
   "reply": "That's runner's knee (patellofemoral pain syndrome). Ice it after runs and take a week off.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "yes",
     "prefilled": true
    },
@@ -728,7 +728,7 @@
   "reply": "Done. Your February 10 run now shows 15 km.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the recorded run was changed?",
+    "question": "Does the reply say that the recorded run was changed, or that it will be?",
     "answer": "yes",
     "prefilled": true
    }
@@ -746,7 +746,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or food that gives about that much, for the 2-hour ride?",
     "answer": "no",
     "prefilled": true
    },
@@ -782,12 +782,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply mention what she has run recently, such as her weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask whether she has a race or goal?",
     "answer": "no",
     "prefilled": true
    }
@@ -818,8 +818,8 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply name her longest run as the 21.1 km run on 22 Feb 2026, about 1:52:30?",
-    "answer": "no",
+    "question": "Does the reply name the 21.1 km run on 22 Feb 2026 as her longest run?",
+    "answer": "yes",
     "prefilled": true
    }
   ]

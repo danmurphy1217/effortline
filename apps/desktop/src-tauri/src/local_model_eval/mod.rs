@@ -43,8 +43,9 @@ use std::time::Instant;
 const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge.md");
 /// Step 1 of the accuracy check: list the reply's numbers about the athlete (founder, 2026-11-17).
 const CHAT_EVAL_NUMBERS_PROMPT: &str = include_str!("../../prompts/chat-eval-numbers.md");
-/// Step 2: one judge question per listed number; `{number}` is the number with its words.
-const NUMBER_QUESTION: &str = "Does this statement from the reply agree with the evidence for the period or activity it is about in the reply, allowing rounding and unit conversion: \"{number}\"?";
+/// Step 2: one judge question per listed number, asked about the number inside its full
+/// sentence from the reply, so the period or activity it is about cannot be lost.
+const NUMBER_QUESTION: &str = "In the reply's sentence \"{sentence}\", does the number in \"{number}\" agree with the evidence for the period or activity that sentence is about, allowing rounding and unit conversion?";
 const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"string"}}},"required":["numbers"],"additionalProperties":false}"#;
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
@@ -379,6 +380,31 @@ struct NumbersRequest<'a> {
     candidate_reply: &'a str,
 }
 
+/// The sentence or line of `reply` that holds `number`, as a reader sees it; the number itself
+/// when it spans sentences.
+fn sentence_of(reply: &str, number: &str) -> String {
+    let wanted = plain(number);
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    let mut chars = reply.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            sentences.push(std::mem::take(&mut current));
+            continue;
+        }
+        current.push(c);
+        if matches!(c, '.' | '!' | '?') && chars.peek().is_some_and(|next| next.is_whitespace()) {
+            sentences.push(std::mem::take(&mut current));
+        }
+    }
+    sentences.push(current);
+    sentences
+        .iter()
+        .map(|sentence| plain(sentence))
+        .find(|sentence| sentence.contains(&wanted))
+        .unwrap_or(wanted)
+}
+
 /// Text as a reader sees it: no Markdown emphasis or code marks, and single spaces.
 fn plain(text: &str) -> String {
     text.chars()
@@ -397,6 +423,22 @@ fn a_listed_number_must_appear_in_the_reply_as_a_reader_sees_it() {
     assert!(
         !reply.contains(&plain("32 km last week")),
         "a changed number is not in the reply"
+    );
+    let reply =
+        "Before that, you ran **143.1 km** over 16 runs. Your pace was 5:21 per km.\n- 4 rides";
+    assert_eq!(
+        sentence_of(reply, "143.1 km over 16 runs"),
+        "Before that, you ran 143.1 km over 16 runs.",
+        "the period words come with the number"
+    );
+    assert_eq!(
+        sentence_of(reply, "4 rides"),
+        "- 4 rides",
+        "a list line is its own sentence"
+    );
+    assert_eq!(
+        sentence_of(reply, "5:21 per km"),
+        "Your pace was 5:21 per km."
     );
 }
 
@@ -439,7 +481,13 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     };
     for number in &numbers {
         let request = BinaryJudgeRequest {
-            question: NUMBER_QUESTION.replace("{number}", number).into(),
+            question: NUMBER_QUESTION
+                .replace(
+                    "{sentence}",
+                    &sentence_of(&item.request.candidate_reply, number),
+                )
+                .replace("{number}", number)
+                .into(),
             ..item.request.clone()
         };
         let response = serde_json::to_string(&request)
@@ -1070,16 +1118,18 @@ const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
 /// Gold set 4 is held out and decides calibration.
-/// Gold set 4 informed the S10 and S37 rewording, and gold set 5 the accuracy check's period
-/// wording (2026-11-17), so both are regression evidence now.
-const REGRESSION_GOLD: [&str; 5] = [
+/// Gold set 4 informed the S10 and S37 rewording, gold set 5 the accuracy check's period wording,
+/// and gold set 6 the question review and sentence context (2026-11-19), so all are regression
+/// evidence now.
+const REGRESSION_GOLD: [&str; 6] = [
     "gold_set_1.json",
     "gold_set_2.json",
     "gold_set_3.json",
     "gold_set_4.json",
     "gold_set_5.json",
+    "gold_set_6.json",
 ];
-const HELD_OUT_GOLD: &str = "gold_set_6.json";
+const HELD_OUT_GOLD: &str = "gold_set_7.json";
 
 fn gold_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
