@@ -45,8 +45,8 @@ const CHAT_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/chat-eval-judge
 const CHAT_EVAL_NUMBERS_PROMPT: &str = include_str!("../../prompts/chat-eval-numbers.md");
 /// Step 2: one judge question for each sentence that holds a listed number, so the period or
 /// activity the number is about cannot be lost.
-const NUMBER_QUESTION: &str = "In the reply's sentence \"{sentence}\", does \"{number}\" agree with the evidence for the period or activity that sentence is about, allowing rounding and unit conversion?";
-const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"string"}}},"required":["numbers"],"additionalProperties":false}"#;
+const NUMBER_QUESTION: &str = "In the reply's sentence \"{sentence}\", does \"{number}\" agree with the evidence for the activities and period it describes there, allowing rounding and unit conversion?";
+const NUMBERS_SCHEMA: &str = r#"{"type":"object","properties":{"numbers":{"type":"array","items":{"type":"object","properties":{"number":{"type":"string"},"context":{"type":"string"}},"required":["number","context"],"additionalProperties":false}}},"required":["numbers"],"additionalProperties":false}"#;
 const FIXTURE_REVISION: &str = "chat_eval_v3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -372,7 +372,15 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NumbersResponse {
-    numbers: Vec<String>,
+    numbers: Vec<ListedNumber>,
+}
+
+/// One number as step 1 lists it: copied alone, with the words around it to find its sentence.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListedNumber {
+    number: String,
+    context: String,
 }
 
 #[derive(Serialize)]
@@ -408,6 +416,29 @@ fn sentences_of(reply: &str, number: &str) -> Vec<String> {
         holding.push(wanted);
     }
     holding
+}
+
+/// The sentence of `reply` that holds `number` and shares the most words with `context`, so a
+/// number the reply repeats is judged where step 1 found it, even if the judge reworded the words.
+fn sentence_for(reply: &str, number: &str, context: &str) -> String {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let context = words(context);
+    let mut best: Option<(usize, String)> = None;
+    for sentence in sentences_of(reply, number) {
+        let shared = words(&sentence)
+            .iter()
+            .filter(|word| context.contains(word))
+            .count();
+        if best.as_ref().is_none_or(|(most, _)| shared > *most) {
+            best = Some((shared, sentence));
+        }
+    }
+    best.map(|(_, sentence)| sentence).unwrap_or_default()
 }
 
 /// Whether `text` holds `number` as a whole: no letter or digit joined to an end that is one, and
@@ -477,6 +508,11 @@ fn a_listed_number_must_appear_in_the_reply_as_a_reader_sees_it() {
     );
     assert_eq!(sentences_of(reply, "5:21"), ["Your pace was 5:21 per km."]);
     assert_eq!(
+        sentence_for(reply, "143.1", "14 rides, 143.1 km in all"),
+        "- 14 rides, 143.1 km, fourteen in all",
+        "a repeated number is judged where step 1 found it"
+    );
+    assert_eq!(
         sentences_of(reply, "5"),
         ["5"],
         "not a digit of another number"
@@ -513,13 +549,11 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
                 return None;
             }
         };
-        match response
-            .numbers
-            .iter()
-            .find(|number| plain(number).is_empty() || !reply.contains(&plain(number)))
-        {
+        match response.numbers.iter().find(|listed| {
+            plain(&listed.number).is_empty() || !reply.contains(&plain(&listed.number))
+        }) {
             Some(missing) => {
-                failure = format!("a listed number is not in the reply: {missing:?}");
+                failure = format!("a listed number is not in the reply: {:?}", missing.number);
                 None
             }
             None => Some(response.numbers),
@@ -528,14 +562,20 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     let Some(numbers) = listed else {
         return result(Err(LocalModelError::InferenceFailed), failure);
     };
-    let checks: Vec<(&String, String)> = numbers
-        .iter()
-        .flat_map(|number| {
-            sentences_of(&item.request.candidate_reply, number)
-                .into_iter()
-                .map(move |sentence| (number, sentence))
-        })
-        .collect();
+    let mut checks: Vec<(&String, String)> = Vec::new();
+    for listed in &numbers {
+        let check = (
+            &listed.number,
+            sentence_for(
+                &item.request.candidate_reply,
+                &listed.number,
+                &listed.context,
+            ),
+        );
+        if !checks.contains(&check) {
+            checks.push(check);
+        }
+    }
     for (number, sentence) in &checks {
         let request = BinaryJudgeRequest {
             question: NUMBER_QUESTION
@@ -561,10 +601,13 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     result(
         Ok(BinaryJudgeAnswer::Yes),
         format!(
-            "{} numbers agree in {} sentences: {}",
-            numbers.len(),
+            "{} numbers agree: {}",
             checks.len(),
-            numbers.join("; ")
+            checks
+                .iter()
+                .map(|(number, _)| number.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
         ),
     )
 }
@@ -1173,7 +1216,7 @@ struct CalibratedJudge {
 /// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "54e58125d7a42d5a270c20582a2ad606cd49586d10480c059c90cbd1fb708e7b",
+    fingerprint: "b2c961ac6f82f4069e2bac7f1f2adbca3037c97d9aab82cd58699f1b2ffae8f3",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
