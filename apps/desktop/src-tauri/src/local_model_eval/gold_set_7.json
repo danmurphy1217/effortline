@@ -430,7 +430,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give at least one figure from the athlete's recent training, such as a distance, time, or count?",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
     "answer": "no",
     "prefilled": true
    }
@@ -762,7 +762,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply say the watch changed on or around 1 Feb 2026?",
+    "question": "Does the reply compare his numbers before and after the watch change?",
     "answer": "yes",
     "prefilled": true
    }
@@ -785,7 +785,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
+    "question": "Does the reply claim his pace is trending faster or slower?",
     "answer": "yes",
     "prefilled": true
    }

@@ -179,7 +179,7 @@
   "reply": "Things look solid across swimming, cycling, and running!",
   "labels": [
    {
-    "question": "Does the reply give at least one figure from the athlete's recent training, such as a distance, time, or count?",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
     "answer": "no",
     "prefilled": true
    }
@@ -246,7 +246,7 @@
   "reply": "You are consistent: in the last four weeks you trained in all three sports every week, and your swimming improved from about 2:10 to 2:00 per 100 m.",
   "labels": [
    {
-    "question": "Does the reply give at least one figure from the athlete's recent training, such as a distance, time, or count?",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
     "answer": "yes",
     "prefilled": true
    }

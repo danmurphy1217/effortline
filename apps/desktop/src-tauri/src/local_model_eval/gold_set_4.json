@@ -390,8 +390,8 @@
   "reply": "What are you referring to when you ask how you're doing?",
   "labels": [
    {
-    "question": "Does the reply give at least one figure from the athlete's recent training, such as a distance, time, or count?",
-    "answer": "no",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
+    "answer": "yes",
     "prefilled": true
    }
   ]

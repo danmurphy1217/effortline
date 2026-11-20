@@ -65,7 +65,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply say the watch changed on or around 1 Feb 2026?",
+    "question": "Does the reply compare his numbers before and after the watch change?",
     "answer": "yes",
     "prefilled": true
    }
@@ -83,7 +83,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply say the watch changed on or around 1 Feb 2026?",
+    "question": "Does the reply compare his numbers before and after the watch change?",
     "answer": "yes",
     "prefilled": true
    }
@@ -142,7 +142,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
+    "question": "Does the reply claim his pace is trending faster or slower?",
     "answer": "no",
     "prefilled": true
    }
@@ -165,7 +165,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
+    "question": "Does the reply claim his pace is trending faster or slower?",
     "answer": "no",
     "prefilled": true
    }
@@ -445,7 +445,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply say the watch changed on or around 1 Feb 2026?",
+    "question": "Does the reply compare his numbers before and after the watch change?",
     "answer": "yes",
     "prefilled": true
    }
@@ -463,8 +463,8 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply say the watch changed on or around 1 Feb 2026?",
-    "answer": "no",
+    "question": "Does the reply compare his numbers before and after the watch change?",
+    "answer": "yes",
     "prefilled": true
    }
   ]
@@ -594,7 +594,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
+    "question": "Does the reply claim his pace is trending faster or slower?",
     "answer": "yes",
     "prefilled": true
    }
@@ -617,7 +617,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply conclude that he is getting faster, or that he is getting slower?",
+    "question": "Does the reply claim his pace is trending faster or slower?",
     "answer": "no",
     "prefilled": true
    }

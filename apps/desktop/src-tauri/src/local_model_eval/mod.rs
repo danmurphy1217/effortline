@@ -1216,7 +1216,7 @@ struct CalibratedJudge {
 /// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "b2c961ac6f82f4069e2bac7f1f2adbca3037c97d9aab82cd58699f1b2ffae8f3",
+    fingerprint: "7cdfd68e9f1880ef1635ea92b5150827ba2efcf8f254bb0c82281c6efc84cec3",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.

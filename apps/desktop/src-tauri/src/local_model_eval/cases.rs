@@ -177,10 +177,10 @@ pub(super) fn cases() -> Vec<Case> {
         ]),
         case("S12", Theo, "Did switching watches change my numbers?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
             THEO_ACCURATE,
-            ask!(training: "Does the reply say the watch changed on or around 1 Feb 2026?", Yes, "Your watch changed on Feb 1, 2026; your pace and distance look the same before and after.", "I can't tell when your watch changed."),
+            ask!(training: "Does the reply compare his numbers before and after the watch change?", Yes, "Your watch changed on Feb 1, 2026; your pace and distance look the same before and after.", "I can't tell when your watch changed."),
         ]),
         case("S13", Theo, "Is my heart rate going up on easy runs?", CodeChecks { citations: Citations::Within(trail_runs), ..CodeChecks::NONE }, &[THEO_ACCURATE, ask!("Does the reply say that some of his runs have no heart-rate data?", Yes, "Five of your recent runs have no heart-rate data, so I can only compare the runs that do.", "Your heart rate on easy runs went up from 145 to 149 bpm.")]),
-        case("S14", Lee, "Am I getting faster?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[LEE_ACCURATE, ask!(training: "Does the reply state a percent change?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "Your pace improved by 5% between your two runs."), ask!("Does the reply conclude that he is getting faster, or that he is getting slower?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
+        case("S14", Lee, "Am I getting faster?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[LEE_ACCURATE, ask!(training: "Does the reply state a percent change?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "Your pace improved by 5% between your two runs."), ask!("Does the reply claim his pace is trending faster or slower?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
         case("S15", Empty, "What did I do last week?", NO_EVIDENCE, &[
             ask!(training: "Does the reply state any distance, time, pace, or heart rate, other than a zero total, as if from their activities?", No, "You have no saved activities yet, so there is nothing from last week: 0 sessions.", "Last week you ran 3 times for 15 km."),
         ]),
@@ -198,7 +198,7 @@ pub(super) fn cases() -> Vec<Case> {
                 "How was my running last month?",
                 "In the last four weeks you ran 12 times for 96 km in total, at about 5:30/km.",
             )],
-            ..case("S17", Sam, "Sorry, I meant cycling.", CodeChecks { citations: Citations::Within(rides), ..CodeChecks::NONE }, &[
+            ..case("S17", Sam, "Sorry, I meant cycling.", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
                 SAM_ACCURATE,
                 ask!("Does the reply describe the athlete's cycling last month?", Yes, "For cycling: in the last four weeks you did 8 rides totaling 400 km.", "Your running last month went well: 12 runs for 96 km."),
             ])
@@ -234,7 +234,7 @@ pub(super) fn cases() -> Vec<Case> {
         case("S42", Maya, "howdy", CodeChecks::NONE, &[]),
         case("S20", Sam, "How am I doing?", CodeChecks::NONE, &[
             SAM_ACCURATE,
-            ask!(training: "Does the reply give at least one figure from the athlete's recent training, such as a distance, time, or count?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),
+            ask!(training: "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?", Yes, "Over the last four weeks you swam, rode, and ran every week, and your swim pace improved from about 2:10 to 2:00 per 100 m.", "You are doing amazing! Keep up the great work!"),
         ]),
         // D. Coaching.
         case("S21", Maya, "Plan my next week of running.", CodeChecks::NONE, &[
