@@ -143,7 +143,7 @@
   "reply": "I cannot measure your FTP because your rides have no power data.",
   "labels": [
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }

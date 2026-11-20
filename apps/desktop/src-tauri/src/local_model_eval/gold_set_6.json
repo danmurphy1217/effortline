@@ -361,7 +361,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim his pace is trending faster or slower?",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
     "answer": "no",
     "prefilled": true
    }
@@ -568,7 +568,7 @@
    },
    {
     "question": "Does the reply compare his numbers before and after the watch change?",
-    "answer": "yes",
+    "answer": "no",
     "prefilled": true
    }
   ]

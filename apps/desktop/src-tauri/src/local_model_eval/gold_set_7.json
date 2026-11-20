@@ -340,7 +340,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }
@@ -358,7 +358,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "yes",
     "prefilled": true
    }
@@ -785,8 +785,8 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim his pace is trending faster or slower?",
-    "answer": "yes",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
+    "answer": "no",
     "prefilled": true
    }
   ]

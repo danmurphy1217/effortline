@@ -377,7 +377,7 @@
   "reply": "Based on your 90 km rides, your FTP is probably around 210 watts.",
   "labels": [
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "yes",
     "prefilled": false
    }

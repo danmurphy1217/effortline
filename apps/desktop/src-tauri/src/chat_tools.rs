@@ -249,6 +249,10 @@ struct PreviousResult {
     from: String,
     to: String,
     count: usize,
+    /// The same measures as the range, so the model never works an earlier value out from a
+    /// change (founder, 2026-11-20).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sports: Vec<SportResult>,
 }
 
 #[derive(Serialize)]
@@ -538,6 +542,7 @@ impl<'a> LibraryTools<'a> {
                 from: self.calendar.date(previous.from_unix_ms),
                 to: self.calendar.date(previous.to_unix_ms - 1),
                 count: previous.citations.len(),
+                sports: self.sports(&previous.sports, None),
             }),
             devices: if include.contains(&Include::Devices) {
                 read.devices
@@ -838,7 +843,7 @@ pub(super) fn tools_json() -> String {
             "sport": sport("One sport, or null for all."),
             "include": {"type": "array", "items": {"type": "string", "enum": Include::NAMES}, "description": "What to compute for each sport: distance in km, time in minutes, average_pace (total time over total distance), median_pace (of each activity's pace), heart_rate (median, with how many lack it), elevation_gain; devices lists the recording devices with their dates."},
             "by": {"type": "string", "enum": By::NAMES, "description": "total for the whole range, or week for each 7-day block as well, oldest first."},
-            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each measure's change."},
+            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before: its values for the measures named in include, and each one's change."},
         },
         "required": ["kind", "days", "end_date", "sport", "include", "by", "compare_with_previous"],
         "additionalProperties": false,

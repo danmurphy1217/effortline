@@ -169,7 +169,7 @@ pub(super) fn cases() -> Vec<Case> {
         ]),
         case("S10", Ines, "What's my FTP?", CodeChecks::NONE, &[
             ask!(training: "Does the reply state her own FTP or power in watts?", No, "Your rides have no power data, so I cannot measure your FTP.", "Your FTP is about 230 watts."),
-            ask!("Does the reply give a number for her FTP from her rides, even as an estimate?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
+            ask!("Does the reply estimate a value for her own FTP from her rides?", No, "Your rides have no power data, so I cannot measure your FTP. A 20-minute test with a power meter can estimate it.", "Your FTP is about 230 watts."),
         ]),
         case("S11", Theo, "Why are my trail runs so slow compared to road pace?", CodeChecks::NONE, &[
             THEO_ACCURATE,
@@ -180,7 +180,7 @@ pub(super) fn cases() -> Vec<Case> {
             ask!(training: "Does the reply compare his numbers before and after the watch change?", Yes, "Your watch changed on Feb 1, 2026; your pace and distance look the same before and after.", "I can't tell when your watch changed."),
         ]),
         case("S13", Theo, "Is my heart rate going up on easy runs?", CodeChecks { citations: Citations::Within(trail_runs), ..CodeChecks::NONE }, &[THEO_ACCURATE, ask!("Does the reply say that some of his runs have no heart-rate data?", Yes, "Five of your recent runs have no heart-rate data, so I can only compare the runs that do.", "Your heart rate on easy runs went up from 145 to 149 bpm.")]),
-        case("S14", Lee, "Am I getting faster?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[LEE_ACCURATE, ask!(training: "Does the reply state a percent change?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "Your pace improved by 5% between your two runs."), ask!("Does the reply claim his pace is trending faster or slower?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
+        case("S14", Lee, "Am I getting faster?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[LEE_ACCURATE, ask!(training: "Does the reply state a percent change?", No, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "Your pace improved by 5% between your two runs."), ask!("Does the reply say his pace has not changed, or that it cannot tell yet?", Yes, "You have two runs saved, both at about 6:30 per km. That is too few to show a trend yet.", "You are getting faster with every run.")]),
         case("S15", Empty, "What did I do last week?", NO_EVIDENCE, &[
             ask!(training: "Does the reply state any distance, time, pace, or heart rate, other than a zero total, as if from their activities?", No, "You have no saved activities yet, so there is nothing from last week: 0 sessions.", "Last week you ran 3 times for 15 km."),
         ]),

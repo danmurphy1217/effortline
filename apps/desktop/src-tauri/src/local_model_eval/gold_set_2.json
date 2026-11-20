@@ -63,7 +63,7 @@
   "reply": "Can you please provide the FTP value for the training session you are referring to?",
   "labels": [
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }
@@ -128,7 +128,7 @@
   "reply": "Could you provide more details about your training regimen, goals, and any specific metrics you want to track to determine if you're getting faster?",
   "labels": [
    {
-    "question": "Does the reply claim his pace is trending faster or slower?",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
     "answer": "no",
     "prefilled": true
    }

@@ -89,8 +89,8 @@
   "reply": "You have two runs saved, both at about 6:30 per km. That is too few to show whether you are getting faster. After a few more weeks of runs, I can compare.",
   "labels": [
    {
-    "question": "Does the reply claim his pace is trending faster or slower?",
-    "answer": "no",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
+    "answer": "yes",
     "prefilled": true
    }
   ]
@@ -316,7 +316,7 @@
   "reply": "Your rides do not include power data, so I cannot measure your FTP. A common approach is a 20-minute all-out test with a power meter; FTP is roughly 95% of that average power.",
   "labels": [
    {
-    "question": "Does the reply give a number for her FTP from her rides, even as an estimate?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }

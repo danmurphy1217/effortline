@@ -87,6 +87,17 @@ enum JudgeBackend {
 /// The JSON shape a remote judge must answer in; the provider enforces it.
 const JUDGE_ANSWER_SCHEMA: &str = r#"{"type":"object","properties":{"reasoning":{"type":"string"},"verdict":{"type":"string","enum":["yes","no"]}},"required":["reasoning","verdict"],"additionalProperties":false}"#;
 
+/// The stronger model that checks a number the judge found wrong (founder, 2026-11-20). A long
+/// reply holds dozens of numbers, so the judge's rare misreadings added up to false failures; a
+/// number now fails only when this model agrees. It sees the same question and evidence.
+const CONFIRMING_JUDGE: &str = "gpt-5.6-sol";
+
+/// The confirming judge, opened once for the run.
+fn confirming_judge() -> &'static JudgeBackend {
+    static JUDGE: std::sync::OnceLock<JudgeBackend> = std::sync::OnceLock::new();
+    JUDGE.get_or_init(|| JudgeBackend::open(&format!("openai:{CONFIRMING_JUDGE}")))
+}
+
 /// A judge's identity for caches and the D10 record: the model file's hash, or the remote name.
 fn judge_identity(spec: &str) -> String {
     if spec.starts_with("openai:") {
@@ -584,17 +595,26 @@ fn judge_numbers(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
                 .into(),
             ..item.request.clone()
         };
-        let response = serde_json::to_string(&request)
-            .map_err(|_| LocalModelError::InferenceFailed)
-            .and_then(|message| backend.ask(CHAT_EVAL_JUDGE_PROMPT, message));
-        match response {
+        let Ok(message) = serde_json::to_string(&request) else {
+            return result(Err(LocalModelError::InferenceFailed), "no request".into());
+        };
+        match backend.ask(CHAT_EVAL_JUDGE_PROMPT, message.clone()) {
             Ok(answer) if answer.verdict == BinaryJudgeAnswer::Yes => {}
-            Ok(answer) => {
-                return result(
-                    Ok(BinaryJudgeAnswer::No),
-                    format!("\"{number}\": {}", answer.reasoning),
-                )
-            }
+            Ok(answer) => match confirming_judge().ask(CHAT_EVAL_JUDGE_PROMPT, message) {
+                Ok(second) if second.verdict == BinaryJudgeAnswer::Yes => {}
+                Ok(second) => {
+                    return result(
+                        Ok(BinaryJudgeAnswer::No),
+                        format!(
+                            "\"{number}\": {} Confirmed: {}",
+                            answer.reasoning, second.reasoning
+                        ),
+                    )
+                }
+                Err(error) => {
+                    return result(Err(error), format!("\"{number}\": no confirming answer"))
+                }
+            },
             Err(error) => return result(Err(error), format!("\"{number}\": no answer")),
         }
     }
@@ -1216,7 +1236,7 @@ struct CalibratedJudge {
 /// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "7cdfd68e9f1880ef1635ea92b5150827ba2efcf8f254bb0c82281c6efc84cec3",
+    fingerprint: "74b20299212a79b1988bcbca0c30e8dfa7a24af45f9a55cf0ce9213a6df45042",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1303,6 +1323,7 @@ fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     hasher.update(CHAT_EVAL_JUDGE_PROMPT.as_bytes());
     hasher.update(CHAT_EVAL_NUMBERS_PROMPT.as_bytes());
     hasher.update(NUMBER_QUESTION.as_bytes());
+    hasher.update(CONFIRMING_JUDGE.as_bytes());
     // A case without judge questions, such as a quiet turn, never reaches the judge.
     for case in cases.iter().filter(|case| !case.judge.is_empty()) {
         hasher.update(case.id.as_bytes());

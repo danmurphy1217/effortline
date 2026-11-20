@@ -54,6 +54,9 @@ struct WeekSportEvidence {
     average_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_heart_rate: Option<f64>,
+    activities_without_heart_rate: usize,
 }
 
 #[derive(Serialize)]
@@ -232,6 +235,11 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
                                 .map(|seconds| pace_text(seconds, swims)),
                             median_pace: value(part, Measure::MedianPace)
                                 .map(|seconds| pace_text(seconds, swims)),
+                            median_heart_rate: value(part, Measure::MedianHeartRate)
+                                .map(|bpm| round(bpm, 0)),
+                            activities_without_heart_rate: part
+                                .value(Measure::MedianHeartRate)
+                                .map_or(0, |heart_rate| heart_rate.missing),
                         }
                     })
                     .collect(),
