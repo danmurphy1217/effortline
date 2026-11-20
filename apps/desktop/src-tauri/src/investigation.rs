@@ -1845,13 +1845,13 @@ mod tests {
         };
         assert!(
             week.contains(r#""count":6"#) && week.contains("Page 1 of 1, newest first."),
-            "totals and one page of rows: {week}"
+            "the count and one page of rows: {week}"
         );
-        // The totals' pace says it is a median; the longest run comes from a sorted list.
-        let totals: serde_json::Value = serde_json::from_str(week).unwrap();
-        let running = &totals["sports"][0];
-        assert!(running["median_pace"].is_string() && running.get("pace").is_none());
-        assert!(running.get("longest").is_none(), "{running}");
+        let listed: serde_json::Value = serde_json::from_str(week).unwrap();
+        assert!(
+            listed.get("sports").is_none() && listed.get("devices").is_none(),
+            "a list holds its page, not totals: {week}"
+        );
 
         let (_, seen, _) = scripted_turn(
             &mut session,
@@ -1859,7 +1859,7 @@ mod tests {
             "And compared with the days before?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","compare_with_previous":true}"#,
+                    r#"{"kind":"activities","days":4,"end_date":"2023-11-20","sport":"running","include":["distance","average_pace","median_pace"],"by":"total","compare_with_previous":true}"#,
                 ),
                 Ok(text_reply("Busier.")),
             ],
@@ -1873,7 +1873,24 @@ mod tests {
         assert!(
             compared.contains(r#""previous":{"from":"2023-11-13","to":"2023-11-16","count":2}"#)
                 && compared.contains(r#""change_from_previous":{"count":2"#),
-            "the range just before, with each total's change: {compared}"
+            "the range just before, with each measure's change: {compared}"
+        );
+        // Only the measures asked for, each pace named for what it is.
+        let totals: serde_json::Value = serde_json::from_str(compared).unwrap();
+        let running = &totals["sports"][0];
+        assert!(
+            running["km"].is_number()
+                && running["average_pace"].is_string()
+                && running["median_pace"].is_string(),
+            "{running}"
+        );
+        assert!(
+            running.get("minutes").is_none()
+                && running.get("median_heart_rate").is_none()
+                && running.get("activities_without_heart_rate").is_none()
+                && totals.get("devices").is_none()
+                && totals.get("weeks").is_none(),
+            "nothing that was not asked for: {compared}"
         );
 
         let (_, seen, _) = scripted_turn(
@@ -1882,7 +1899,7 @@ mod tests {
             "Did I run this month?",
             vec![
                 read(
-                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","compare_with_previous":false}"#,
+                    r#"{"kind":"activities","days":29,"end_date":"2026-03-01","sport":"running","include":[],"by":"total","compare_with_previous":false}"#,
                 ),
                 Ok(text_reply("Not since November 2023.")),
             ],

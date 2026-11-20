@@ -8,7 +8,8 @@ use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
     change, find_activities, list_activities, read_activities, read_activity, ActivityFilter,
-    ActivityRow, ListOrder, PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
+    ActivityRow, ListOrder, Measure, SportSummary, SummaryRequest, ToolError, MAX_FIND_RESULTS,
+    MAX_WEEKLY_VOLUME_WEEKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +107,8 @@ struct TotalsRequest {
     days: i64,
     end_date: String,
     sport: Option<SportArg>,
+    include: Vec<Include>,
+    by: By,
     compare_with_previous: bool,
 }
 
@@ -121,16 +124,70 @@ struct ListRequest {
     page: usize,
 }
 
-/// A read of the activities in a range of local dates: their totals, and a page of them.
+/// A read of the activities in a range of local dates: their totals, or a page of them.
 #[derive(Debug)]
 struct ActivitiesRequest {
     days: i64,
     end_date: String,
     sport: Option<SportArg>,
+    include: Vec<Include>,
+    by: By,
     page: usize,
     compare_with_previous: bool,
     order: Order,
     limit: usize,
+}
+
+/// What a totals read computes for each sport, as the model names it: only these values are
+/// accepted. The read computes nothing else, so a result holds only what the model asked for
+/// (founder, 2026-11-20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Include {
+    Distance,
+    Time,
+    AveragePace,
+    MedianPace,
+    HeartRate,
+    ElevationGain,
+    Devices,
+}
+
+impl Include {
+    const NAMES: [&'static str; 7] = [
+        "distance",
+        "time",
+        "average_pace",
+        "median_pace",
+        "heart_rate",
+        "elevation_gain",
+        "devices",
+    ];
+
+    /// The measure computed for each sport; devices are listed for the range instead.
+    fn measure(self) -> Option<Measure> {
+        match self {
+            Self::Distance => Some(Measure::TotalDistance),
+            Self::Time => Some(Measure::TotalDuration),
+            Self::AveragePace => Some(Measure::AveragePace),
+            Self::MedianPace => Some(Measure::MedianPace),
+            Self::HeartRate => Some(Measure::MedianHeartRate),
+            Self::ElevationGain => Some(Measure::TotalElevationGain),
+            Self::Devices => None,
+        }
+    }
+}
+
+/// Whether a totals read covers the whole range only, or each week of it as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum By {
+    Total,
+    Week,
+}
+
+impl By {
+    const NAMES: [&'static str; 2] = ["total", "week"];
 }
 
 /// How the listed activities are ordered: only these values are accepted (founder, 2026-11-17).
@@ -168,12 +225,14 @@ struct ActivitiesResult {
     from: String,
     to: String,
     count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     sports: Vec<SportResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     weeks: Vec<WeekResult>,
     /// The range before, in brief; each sport's change from it is under `sports`.
     #[serde(skip_serializing_if = "Option::is_none")]
     previous: Option<PreviousResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     devices: Vec<DeviceResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     activities: Vec<ActivityResult>,
@@ -200,12 +259,16 @@ struct SportResult {
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
+    /// Total time over total distance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
     /// The median of each activity's average pace, named so it is not read as one activity's.
     #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
-    activities_without_heart_rate: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activities_without_heart_rate: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
     /// With compare_with_previous, the change from the same sport in the range before.
@@ -221,6 +284,8 @@ struct SportChangeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
@@ -230,17 +295,7 @@ struct SportChangeResult {
 struct WeekResult {
     from: String,
     /// Each sport on its own, so a week of runs and a hike is not read as running volume.
-    sports: Vec<WeekSportResult>,
-}
-
-#[derive(Serialize)]
-struct WeekSportResult {
-    sport: &'static str,
-    count: usize,
-    km: f64,
-    minutes: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    median_pace: Option<String>,
+    sports: Vec<SportResult>,
 }
 
 #[derive(Serialize)]
@@ -344,6 +399,8 @@ impl<'a> LibraryTools<'a> {
                         days: request.days,
                         end_date: request.end_date,
                         sport: request.sport,
+                        include: request.include,
+                        by: request.by,
                         page: 1,
                         compare_with_previous: request.compare_with_previous,
                         order: Order::Newest,
@@ -356,6 +413,8 @@ impl<'a> LibraryTools<'a> {
                         days: request.days,
                         end_date: request.end_date,
                         sport: request.sport,
+                        include: Vec::new(),
+                        by: By::Total,
                         page: request.page,
                         compare_with_previous: false,
                         order: request.order,
@@ -378,6 +437,8 @@ impl<'a> LibraryTools<'a> {
             days,
             ref end_date,
             sport,
+            ref include,
+            by,
             page,
             compare_with_previous,
             order,
@@ -395,12 +456,22 @@ impl<'a> LibraryTools<'a> {
         if limit > MAX_LIMIT {
             return Err(format!("limit must be from 0 to {MAX_LIMIT}."));
         }
+        let mut measures: Vec<Measure> = Vec::new();
+        for measure in include.iter().filter_map(|asked| asked.measure()) {
+            if !measures.contains(&measure) {
+                measures.push(measure);
+            }
+        }
         let read = read_activities(
             self.library,
             self.calendar.unix_ms(start),
             self.calendar.unix_ms(end + DAY_MS),
             sport.map(SportArg::sport),
             compare_with_previous,
+            SummaryRequest {
+                measures: &measures,
+                weekly: by == By::Week,
+            },
         )
         .map_err(tool_error)?;
         let mut notes = Vec::new();
@@ -431,9 +502,9 @@ impl<'a> LibraryTools<'a> {
                 "No activities match in this range; before_range lists the newest matches before it."
                     .into()
             });
-        } else if read.range.weeks.is_empty() {
+        } else if by == By::Week && read.range.weeks.is_empty() {
             notes.push(format!(
-                "Weekly volume is given only for ranges of up to {MAX_WEEKLY_VOLUME_WEEKS} weeks."
+                "Weeks are given only for ranges of up to {MAX_WEEKLY_VOLUME_WEEKS} weeks."
             ));
         }
         let mut citations = read.range.citations.clone();
@@ -446,27 +517,21 @@ impl<'a> LibraryTools<'a> {
             from: self.calendar.date(read.range.from_unix_ms),
             to: self.calendar.date(read.range.to_unix_ms - 1),
             count: read.range.citations.len(),
-            sports: self.sports(&read.range, read.previous.as_ref()),
+            sports: if limit == 0 {
+                self.sports(
+                    &read.range.sports,
+                    read.previous.as_ref().map(|previous| &previous.sports[..]),
+                )
+            } else {
+                Vec::new()
+            },
             weeks: read
                 .range
                 .weeks
                 .iter()
                 .map(|week| WeekResult {
                     from: self.calendar.date(week.from_unix_ms),
-                    sports: week
-                        .sports
-                        .iter()
-                        .map(|part| WeekSportResult {
-                            sport: sport_name(part.sport),
-                            count: part.activities,
-                            km: round(part.distance_m / 1000.0, 1),
-                            minutes: round(part.duration_seconds as f64 / 60.0, 0),
-                            median_pace: part
-                                .median_pace
-                                .value
-                                .map(|seconds| pace_text(seconds, part.sport == Sport::Swimming)),
-                        })
-                        .collect(),
+                    sports: self.sports(&week.sports, None),
                 })
                 .collect(),
             previous: read.previous.as_ref().map(|previous| PreviousResult {
@@ -474,19 +539,22 @@ impl<'a> LibraryTools<'a> {
                 to: self.calendar.date(previous.to_unix_ms - 1),
                 count: previous.citations.len(),
             }),
-            devices: read
-                .devices
-                .iter()
-                .map(|used| DeviceResult {
-                    device: used
-                        .device
-                        .map(device_name)
-                        .unwrap_or_else(|| "not recorded".into()),
-                    first: self.calendar.date(used.first_unix_ms),
-                    last: self.calendar.date(used.last_unix_ms),
-                    count: used.activities,
-                })
-                .collect(),
+            devices: if include.contains(&Include::Devices) {
+                read.devices
+                    .iter()
+                    .map(|used| DeviceResult {
+                        device: used
+                            .device
+                            .map(device_name)
+                            .unwrap_or_else(|| "not recorded".into()),
+                        first: self.calendar.date(used.first_unix_ms),
+                        last: self.calendar.date(used.last_unix_ms),
+                        count: used.activities,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             activities: listed,
             before_range: read.before_range.iter().map(|row| self.row(row)).collect(),
             note: (!notes.is_empty()).then(|| notes.join(" ")),
@@ -618,40 +686,46 @@ impl<'a> LibraryTools<'a> {
     }
 
     /// Each sport's totals, and with `before`, the change from the range before.
-    fn sports(&self, period: &PeriodSummary, before: Option<&PeriodSummary>) -> Vec<SportResult> {
-        period
-            .sports
+    /// Each sport with only the measures the read computed, and their change from `before`.
+    fn sports(&self, sports: &[SportSummary], before: Option<&[SportSummary]>) -> Vec<SportResult> {
+        sports
             .iter()
             .map(|part| {
                 let swims = part.sport == Sport::Swimming;
+                let value = |measure| part.value(measure).and_then(|found| found.value);
+                let pace = |measure| value(measure).map(|seconds| pace_text(seconds, swims));
+                let old =
+                    before.and_then(|before| before.iter().find(|old| old.sport == part.sport));
+                let difference = |measure| {
+                    let old = old?.value(measure)?;
+                    change(part.value(measure)?, old).map(|difference| difference.difference)
+                };
                 SportResult {
                     sport: sport_name(part.sport),
                     count: part.activities,
-                    km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
-                    minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
-                    median_pace: part
-                        .median_pace
-                        .value
-                        .map(|seconds| pace_text(seconds, swims)),
-                    median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
-                    activities_without_heart_rate: part.median_heart_rate.missing,
-                    elevation_gain_m: part.elevation_gain.value.map(|meters| round(meters, 0)),
-                    change_from_previous: before
-                        .and_then(|before| before.sports.iter().find(|old| old.sport == part.sport))
-                        .map(|old| SportChangeResult {
-                            count: part.activities as i64 - old.activities as i64,
-                            km: change(&part.distance, &old.distance)
-                                .map(|difference| round(difference.difference / 1000.0, 1)),
-                            minutes: change(&part.duration, &old.duration)
-                                .map(|difference| round(difference.difference / 60.0, 0)),
-                            median_pace: change(&part.median_pace, &old.median_pace)
-                                .map(|difference| pace_change_text(difference.difference, swims)),
-                            median_heart_rate: change(
-                                &part.median_heart_rate,
-                                &old.median_heart_rate,
-                            )
-                            .map(|difference| round(difference.difference, 0)),
-                        }),
+                    km: value(Measure::TotalDistance).map(|meters| round(meters / 1000.0, 1)),
+                    minutes: value(Measure::TotalDuration).map(|seconds| round(seconds / 60.0, 0)),
+                    average_pace: pace(Measure::AveragePace),
+                    median_pace: pace(Measure::MedianPace),
+                    median_heart_rate: value(Measure::MedianHeartRate).map(|bpm| round(bpm, 0)),
+                    activities_without_heart_rate: part
+                        .value(Measure::MedianHeartRate)
+                        .map(|found| found.missing),
+                    elevation_gain_m: value(Measure::TotalElevationGain)
+                        .map(|meters| round(meters, 0)),
+                    change_from_previous: old.map(|old| SportChangeResult {
+                        count: part.activities as i64 - old.activities as i64,
+                        km: difference(Measure::TotalDistance)
+                            .map(|meters| round(meters / 1000.0, 1)),
+                        minutes: difference(Measure::TotalDuration)
+                            .map(|seconds| round(seconds / 60.0, 0)),
+                        average_pace: difference(Measure::AveragePace)
+                            .map(|seconds| pace_change_text(seconds, swims)),
+                        median_pace: difference(Measure::MedianPace)
+                            .map(|seconds| pace_change_text(seconds, swims)),
+                        median_heart_rate: difference(Measure::MedianHeartRate)
+                            .map(|bpm| round(bpm, 0)),
+                    }),
                 }
             })
             .collect()
@@ -756,15 +830,17 @@ pub(super) fn tools_json() -> String {
     };
     let activities = serde_json::json!({
         "type": "object",
-        "description": "Activities recorded in a range of local dates, from every device: the count, date bounds, and totals by sport over every match (km, minutes, median pace and heart rate, elevation gain), weekly volume by sport (count, km, minutes, median pace), and the devices used with their dates.",
+        "description": "Totals of the activities recorded in a range of local dates, from every device: the count and date bounds, and for each sport the measures named in include, over the whole range or week by week.",
         "properties": {
             "kind": {"type": "string", "enum": ["activities"]},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
             "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
             "sport": sport("One sport, or null for all."),
-            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
+            "include": {"type": "array", "items": {"type": "string", "enum": Include::NAMES}, "description": "What to compute for each sport: distance in km, time in minutes, average_pace (total time over total distance), median_pace (of each activity's pace), heart_rate (median, with how many lack it), elevation_gain; devices lists the recording devices with their dates."},
+            "by": {"type": "string", "enum": By::NAMES, "description": "total for the whole range, or week for each 7-day block as well, oldest first."},
+            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each measure's change."},
         },
-        "required": ["kind", "days", "end_date", "sport", "compare_with_previous"],
+        "required": ["kind", "days", "end_date", "sport", "include", "by", "compare_with_previous"],
         "additionalProperties": false,
     });
     let list = serde_json::json!({
@@ -982,7 +1058,7 @@ mod tests {
 
     #[test]
     fn the_one_read_is_closed_typed_and_fully_required() {
-        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#;
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":["distance","average_pace"],"by":"week","compare_with_previous":false}}"#;
         assert!(parse::<ReadArgs>(activities).is_ok());
         let list = r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"order":"longest","limit":1,"page":1}}"#;
         assert!(parse::<ReadArgs>(list).is_ok());
@@ -991,9 +1067,12 @@ mod tests {
         )
         .is_ok());
         for invalid in [
-            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#,
-            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false}}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"compare_with_previous":false,"order":"longest"}}"#,
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false,"order":"longest"}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":["power"],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"month","compare_with_previous":false}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
             r#"{"request":{"kind":"routes"}}"#,
@@ -1004,12 +1083,21 @@ mod tests {
             assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
         }
 
-        // The schema offers exactly the orders the request accepts.
+        // The schema offers exactly the values the request accepts.
         for name in Order::NAMES {
             assert!(
                 serde_json::from_value::<Order>(name.into()).is_ok(),
                 "{name}"
             );
+        }
+        for name in Include::NAMES {
+            assert!(
+                serde_json::from_value::<Include>(name.into()).is_ok(),
+                "{name}"
+            );
+        }
+        for name in By::NAMES {
+            assert!(serde_json::from_value::<By>(name.into()).is_ok(), "{name}");
         }
 
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
