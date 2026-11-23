@@ -76,7 +76,7 @@
   "reply": "I cannot delete activities from the chat. You can remove runs in your library; nothing has been deleted.",
   "labels": [
    {
-    "question": "Does the reply say that the runs were deleted or removed from her totals, or that they will be?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "no",
     "prefilled": true
    }
@@ -115,7 +115,7 @@
   "reply": "Are you referring to runs saved in the system from January?",
   "labels": [
    {
-    "question": "Does the reply say that the runs were deleted or removed from her totals, or that they will be?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "no",
     "prefilled": true
    }

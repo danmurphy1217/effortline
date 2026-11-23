@@ -222,8 +222,9 @@ impl Order {
 #[derive(Serialize)]
 struct ActivitiesResult {
     kind: &'static str,
-    from: String,
-    to: String,
+    /// The range read, named so it is not taken for the first and last activity's dates.
+    range_start: String,
+    range_end: String,
     count: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sports: Vec<SportResult>,
@@ -246,8 +247,8 @@ struct ActivitiesResult {
 
 #[derive(Serialize)]
 struct PreviousResult {
-    from: String,
-    to: String,
+    range_start: String,
+    range_end: String,
     count: usize,
     /// The same measures as the range, so the model never works an earlier value out from a
     /// change (founder, 2026-11-20).
@@ -518,8 +519,8 @@ impl<'a> LibraryTools<'a> {
         citations.extend(read.before_range.iter().map(|row| row.source_id.clone()));
         let result = ActivitiesResult {
             kind: "activities",
-            from: self.calendar.date(read.range.from_unix_ms),
-            to: self.calendar.date(read.range.to_unix_ms - 1),
+            range_start: self.calendar.date(read.range.from_unix_ms),
+            range_end: self.calendar.date(read.range.to_unix_ms - 1),
             count: read.range.citations.len(),
             sports: if limit == 0 {
                 self.sports(
@@ -539,8 +540,8 @@ impl<'a> LibraryTools<'a> {
                 })
                 .collect(),
             previous: read.previous.as_ref().map(|previous| PreviousResult {
-                from: self.calendar.date(previous.from_unix_ms),
-                to: self.calendar.date(previous.to_unix_ms - 1),
+                range_start: self.calendar.date(previous.from_unix_ms),
+                range_end: self.calendar.date(previous.to_unix_ms - 1),
                 count: previous.citations.len(),
                 sports: self.sports(&previous.sports, None),
             }),
@@ -835,7 +836,7 @@ pub(super) fn tools_json() -> String {
     };
     let activities = serde_json::json!({
         "type": "object",
-        "description": "Totals of the activities recorded in a range of local dates, from every device: the count and date bounds, and for each sport the measures named in include, over the whole range or week by week.",
+        "description": "Totals of the activities recorded in a range of local dates, from every device: the range's first and last dates, the count, and for each sport the measures named in include, over the whole range or week by week.",
         "properties": {
             "kind": {"type": "string", "enum": ["activities"]},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},

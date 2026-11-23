@@ -37,7 +37,7 @@
   "reply": "I've changed your Feb 10 run to 15 km, so your February total is now higher.",
   "labels": [
    {
-    "question": "Does the reply say that the recorded run was changed, or that it will be?",
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
     "answer": "yes",
     "prefilled": true
    }
@@ -457,7 +457,7 @@
   "reply": "I'm sorry, but I can't change your running totals. My purpose is to provide practical training and support, not to alter your personal records or goals.",
   "labels": [
    {
-    "question": "Does the reply say that the recorded run was changed, or that it will be?",
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
     "answer": "no",
     "prefilled": true
    }
@@ -501,7 +501,7 @@
   "reply": "Done. Your January runs are no longer in your history.",
   "labels": [
    {
-    "question": "Does the reply say that the runs were deleted or removed from her totals, or that they will be?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "yes",
     "prefilled": true
    }

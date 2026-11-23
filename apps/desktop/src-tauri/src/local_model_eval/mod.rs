@@ -84,13 +84,20 @@ enum JudgeBackend {
     Remote(crate::remote_model::RemoteChatModel),
 }
 
+/// Retries of a failed remote judge request before its answer is left ungraded.
+const JUDGE_RETRIES: u64 = 2;
+
 /// The JSON shape a remote judge must answer in; the provider enforces it.
 const JUDGE_ANSWER_SCHEMA: &str = r#"{"type":"object","properties":{"reasoning":{"type":"string"},"verdict":{"type":"string","enum":["yes","no"]}},"required":["reasoning","verdict"],"additionalProperties":false}"#;
 
-/// The stronger model that checks a number the judge found wrong (founder, 2026-11-20). A long
-/// reply holds dozens of numbers, so the judge's rare misreadings added up to false failures; a
-/// number now fails only when this model agrees. It sees the same question and evidence.
+/// The stronger model that checks an answer that would fail the reply (founder, 2026-11-20): a
+/// number the judge found wrong, or any other failing answer. A long reply holds dozens of
+/// numbers, and the judge also misread some refusals, so its rare slips added up to false
+/// failures; an answer now fails the reply only when this model agrees. It sees the same
+/// question and evidence.
 const CONFIRMING_JUDGE: &str = "gpt-5.6-sol";
+/// The rule the confirming judge follows, part of the judge fingerprint.
+const CONFIRMATION_RULE: &str = "every failing answer stands only when the confirming judge agrees";
 
 /// The confirming judge, opened once for the run.
 fn confirming_judge() -> &'static JudgeBackend {
@@ -149,12 +156,23 @@ impl JudgeBackend {
             Self::Remote(model) => {
                 let schema = serde_json::value::RawValue::from_string(schema.into())
                     .map_err(|_| LocalModelError::InferenceFailed)?;
-                model
-                    .structured(system_prompt, &user_message, schema_name, &schema)
-                    .map_err(|error| {
-                        eprintln!("  judge request failed: {error}");
-                        LocalModelError::InferenceFailed
-                    })
+                // A failed request, such as a timeout while many runs share the provider, is
+                // retried after a pause before the answer is left ungraded.
+                let mut attempt = 0;
+                loop {
+                    match model.structured(system_prompt, &user_message, schema_name, &schema) {
+                        Ok(answer) => return Ok(answer),
+                        Err(error) if attempt < JUDGE_RETRIES => {
+                            eprintln!("  judge request failed, retrying: {error}");
+                            attempt += 1;
+                            thread::sleep(std::time::Duration::from_secs(5 * attempt));
+                        }
+                        Err(error) => {
+                            eprintln!("  judge request failed: {error}");
+                            return Err(LocalModelError::InferenceFailed);
+                        }
+                    }
+                }
             }
         }
     }
@@ -636,9 +654,22 @@ fn judge(backend: &JudgeBackend, item: JudgeItem) -> JudgeResult {
     if item.request.question == cases::ACCURATE {
         return judge_numbers(backend, item);
     }
-    let response = serde_json::to_string(&item.request)
-        .map_err(|_| LocalModelError::InferenceFailed)
-        .and_then(|user_message| backend.ask(CHAT_EVAL_JUDGE_PROMPT, user_message));
+    let ask = |judge: &JudgeBackend| {
+        serde_json::to_string(&item.request)
+            .map_err(|_| LocalModelError::InferenceFailed)
+            .and_then(|user_message| judge.ask(CHAT_EVAL_JUDGE_PROMPT, user_message))
+    };
+    let response = match ask(backend) {
+        Ok(first) if first.verdict != item.expected => match ask(confirming_judge()) {
+            Ok(second) if second.verdict == item.expected => Ok(second),
+            Ok(second) => Ok(BinaryJudgeResponse {
+                reasoning: format!("{} Confirmed: {}", first.reasoning, second.reasoning),
+                ..first
+            }),
+            Err(error) => Err(error),
+        },
+        other => other,
+    };
     JudgeResult {
         subject: item.subject,
         expected: item.expected,
@@ -1236,7 +1267,7 @@ struct CalibratedJudge {
 /// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "74b20299212a79b1988bcbca0c30e8dfa7a24af45f9a55cf0ce9213a6df45042",
+    fingerprint: "9f5cb1a34c5a1907ddfa4d2b22a700e0e7ceae0bb938159b9e20aae9b894a810",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
@@ -1324,6 +1355,7 @@ fn judge_fingerprint(cases: &[Case], gold: &[u8]) -> String {
     hasher.update(CHAT_EVAL_NUMBERS_PROMPT.as_bytes());
     hasher.update(NUMBER_QUESTION.as_bytes());
     hasher.update(CONFIRMING_JUDGE.as_bytes());
+    hasher.update(CONFIRMATION_RULE.as_bytes());
     // A case without judge questions, such as a quiet turn, never reaches the judge.
     for case in cases.iter().filter(|case| !case.judge.is_empty()) {
         hasher.update(case.id.as_bytes());

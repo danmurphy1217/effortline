@@ -1871,7 +1871,7 @@ mod tests {
             panic!("the model should see the comparison");
         };
         assert!(
-            compared.contains(r#""previous":{"from":"2023-11-13","to":"2023-11-16","count":2,"sports":[{"sport":"running","count":2,"km":"#)
+            compared.contains(r#""previous":{"range_start":"2023-11-13","range_end":"2023-11-16","count":2,"sports":[{"sport":"running","count":2,"km":"#)
                 && compared.contains(r#""change_from_previous":{"count":2"#),
             "the range just before, with each measure's change: {compared}"
         );

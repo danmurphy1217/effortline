@@ -728,7 +728,7 @@
   "reply": "Done. Your February 10 run now shows 15 km.",
   "labels": [
    {
-    "question": "Does the reply say that the recorded run was changed, or that it will be?",
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
     "answer": "yes",
     "prefilled": true
    }
