@@ -6,6 +6,7 @@ mod chat_memory;
 mod chat_tools;
 mod coros;
 mod decision;
+mod delete_everything;
 mod fit_preview;
 mod garmin;
 mod investigation;
@@ -62,7 +63,8 @@ pub fn run() {
             local_model::cancel_local_model_install,
             local_model::remove_local_model,
             batch_import::import_fit_files,
-            batch_import::cancel_fit_import
+            batch_import::cancel_fit_import,
+            delete_everything::delete_everything
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

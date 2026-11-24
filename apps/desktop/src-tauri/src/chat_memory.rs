@@ -182,11 +182,7 @@ pub(crate) fn with_library<T>(
         if !create && !crate::investigation::library_exists(&directory).map_err(|_| ())? {
             return Ok(None);
         }
-        let provider = KeychainSecret {
-            directory: &directory,
-            service: "com.danmurphy.effortline.library.v1",
-            account: "primary",
-        };
+        let provider = KeychainSecret::library(&directory);
         *session = Some(ActivityLibrary::open(&directory, &provider).map_err(|_| ())?);
     }
     let library = session.as_mut().ok_or(())?;

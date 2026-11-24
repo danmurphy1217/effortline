@@ -21,6 +21,13 @@ const BATCH_VERSION: u8 = 1;
 #[derive(Default)]
 pub(super) struct BatchCancellation(Mutex<Option<ActiveBatch>>);
 
+impl BatchCancellation {
+    /// Whether a file import is running; an unreadable state counts as running.
+    pub(super) fn is_active(&self) -> bool {
+        self.0.lock().map_or(true, |batch| batch.is_some())
+    }
+}
+
 struct ActiveBatch {
     id: String,
     cancelled: Arc<AtomicBool>,
@@ -228,11 +235,7 @@ pub(super) async fn import_fit_files(
                 };
             }
         };
-        let provider = KeychainSecret {
-            directory: &directory,
-            service: "com.danmurphy.effortline.library.v1",
-            account: "primary",
-        };
+        let provider = KeychainSecret::library(&directory);
         let library_state = app.state::<LibraryState>();
         let Ok(mut session) = library_state.0.try_lock() else {
             return BatchResponse::Error {

@@ -159,6 +159,17 @@ pub(super) enum TrainingChatError {
 #[derive(Default)]
 pub(super) struct TrainingChatState(std::sync::Mutex<TrainingChatSession>);
 
+impl TrainingChatState {
+    /// Hold the chat while `delete` runs, so no turn or compaction saves meanwhile, then forget it;
+    /// the next turn reads the chat from the library again. `None` when the chat cannot be held.
+    pub(super) fn forget_after<T>(&self, delete: impl FnOnce() -> T) -> Option<T> {
+        let mut session = self.0.lock().ok()?;
+        let result = delete();
+        *session = TrainingChatSession::default();
+        Some(result)
+    }
+}
+
 /// The one long-running chat (founder, 2026-11-16). The library keeps it; this holds it in memory
 /// and tracks what is not saved yet.
 #[derive(Default)]
@@ -807,11 +818,7 @@ impl ChatToolbox for AppToolbox<'_> {
             report(InvestigationStage::OpeningLibrary);
             match library_exists(&library_directory) {
                 Ok(true) => {
-                    let provider = KeychainSecret {
-                        directory: &library_directory,
-                        service: "com.danmurphy.effortline.library.v1",
-                        account: "primary",
-                    };
+                    let provider = KeychainSecret::library(&library_directory);
                     match ActivityLibrary::open(&library_directory, &provider) {
                         Ok(library) => *library_session = Some(library),
                         Err(_) => {
@@ -1218,11 +1225,7 @@ pub(super) async fn investigate_recent_running(
                     }
                 }
             }
-            let provider = KeychainSecret {
-                directory: &directory,
-                service: "com.danmurphy.effortline.library.v1",
-                account: "primary",
-            };
+            let provider = KeychainSecret::library(&directory);
             match ActivityLibrary::open(&directory, &provider) {
                 Ok(library) => *session = Some(library),
                 Err(error) => {

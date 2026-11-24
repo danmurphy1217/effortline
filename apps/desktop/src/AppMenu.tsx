@@ -1,0 +1,134 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { deleteEverything, deleteMessage } from "./deleteEverything";
+
+/** The header's More menu: actions for the whole app rather than the chat. */
+export function AppMenu({ busy }: { busy: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (
+        !(event.target instanceof Node) ||
+        !menuRef.current?.contains(event.target)
+      )
+        close();
+    }
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, close]);
+
+  return (
+    <div className="app-menu" ref={menuRef}>
+      <button
+        type="button"
+        className="quiet"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        More
+      </button>
+      {open && (
+        <div className="app-menu-popover" role="menu" aria-label="More">
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item danger-text"
+            disabled={busy}
+            title={
+              busy ? "Wait for the sync, import, or reply to end" : undefined
+            }
+            onClick={() => {
+              close();
+              setConfirming(true);
+            }}
+          >
+            Delete everything…
+          </button>
+        </div>
+      )}
+      {confirming && <DeleteDialog onCancel={() => setConfirming(false)} />}
+    </div>
+  );
+}
+
+/** Confirms Delete everything. There is no backup yet, so the dialog says so plainly (D14). */
+function DeleteDialog({ onCancel }: { onCancel: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  async function confirm() {
+    setDeleting(true);
+    setMessage(null);
+    try {
+      await deleteEverything();
+      // Start again from a clean slate, as on a first launch.
+      window.location.reload();
+    } catch (error) {
+      setMessage(deleteMessage(error));
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog"
+      aria-labelledby="delete-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!deleting) onCancel();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void confirm();
+        }}
+      >
+        <h2 id="delete-dialog-title">Delete everything?</h2>
+        <p className="model-notice">
+          This deletes every saved activity, its original file, and your chat
+          from this Mac. It also removes your Garmin and COROS logins and your
+          API keys. Effortline has no backup yet, so you cannot undo this. The
+          model on this Mac stays.
+        </p>
+        {message && (
+          <p role="alert" className="install-error">
+            {message}
+          </p>
+        )}
+        <div className="key-dialog-actions">
+          <button
+            type="button"
+            className="quiet"
+            disabled={deleting}
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="primary danger" disabled={deleting}>
+            {deleting ? "Deleting…" : "Delete everything"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

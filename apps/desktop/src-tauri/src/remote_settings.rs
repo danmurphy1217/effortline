@@ -387,6 +387,25 @@ pub(super) fn remove_remote_api_key(
     select(&app, selected, settings.local_mode)
 }
 
+/// Remove every provider's key and the model choice, for Delete everything. The chat then uses the
+/// model on this Mac until the athlete picks again.
+pub(super) fn forget_all(app: &tauri::AppHandle) -> Result<(), ()> {
+    let keys_removed = [Provider::OpenAi, Provider::Anthropic]
+        .into_iter()
+        .map(keychain::remove)
+        .fold(true, |all, removed| all & removed.is_ok());
+    let settings_removed = match settings_path(app).map(std::fs::remove_file) {
+        Some(Ok(())) => true,
+        Some(Err(error)) => error.kind() == std::io::ErrorKind::NotFound,
+        None => false,
+    };
+    if keys_removed && settings_removed {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
 /// How the model on this Mac answers.
 pub(super) fn local_mode(app: &tauri::AppHandle) -> LocalMode {
     load(app).local_mode

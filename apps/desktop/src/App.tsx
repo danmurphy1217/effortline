@@ -46,6 +46,7 @@ import {
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Avatar, Onboarding } from "./Onboarding";
+import { AppMenu } from "./AppMenu";
 import { SourcesMenu } from "./Sources";
 import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
@@ -817,6 +818,9 @@ function Chat() {
             storage={secureStorage}
             importing={importing || chatBusy}
             onAddFiles={() => void addFitFiles()}
+          />
+          <AppMenu
+            busy={importing || chatBusy || secureStorage.syncing !== null}
           />
         </div>
       </header>

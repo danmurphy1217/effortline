@@ -136,15 +136,22 @@ pub(super) async fn sync_service(
     if !crate::app_lock::is_unlocked() {
         return error(SyncError::Locked);
     }
+    // While Delete everything runs, no sync starts, so none can save into a new library.
+    let Some(ticket) = crate::delete_everything::begin_sync() else {
+        return error(SyncError::LibraryUnavailable);
+    };
     let service = request.service;
     let login = match load_login(service) {
         Ok(Some(login)) => login,
         Ok(None) => return error(SyncError::NoLogin),
         Err(()) => return error(SyncError::Locked),
     };
-    tauri::async_runtime::spawn_blocking(move || match service {
-        Service::Coros => sync_coros(&app, &login, &on_progress),
-        Service::Garmin => sync_garmin(&app, &login, &on_progress),
+    tauri::async_runtime::spawn_blocking(move || {
+        let _running = ticket;
+        match service {
+            Service::Coros => sync_coros(&app, &login, &on_progress),
+            Service::Garmin => sync_garmin(&app, &login, &on_progress),
+        }
     })
     .await
     .unwrap_or(error(SyncError::Unreachable))
@@ -174,11 +181,7 @@ impl<'a> Importer<'a> {
     /// Import one FIT file. The library is held only while it saves, so the chat can read it
     /// meanwhile.
     fn import(&mut self, bytes: &[u8]) {
-        let provider = KeychainSecret {
-            directory: &self.directory,
-            service: "com.danmurphy.effortline.library.v1",
-            account: "primary",
-        };
+        let provider = KeychainSecret::library(&self.directory);
         let library_state = self.app.state::<LibraryState>();
         let saved = library_state.0.lock().ok().and_then(|mut library| {
             save_bytes_in_session(&mut library, bytes, &self.directory, &provider, &mut |_| {}).ok()
