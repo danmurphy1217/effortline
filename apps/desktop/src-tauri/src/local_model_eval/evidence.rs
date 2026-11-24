@@ -9,7 +9,7 @@ use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
     change, read_activities, read_activity, ActivityRow, Measure, PeriodSummary, SportSummary,
-    SummaryRequest, ALL_MEASURES,
+    SummaryRequest, ALL_MEASURES, MAX_READ_SAMPLES,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -73,6 +73,11 @@ struct ActivityEvidence {
     median_heart_rate: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
+    /// The lowest and highest altitude among the samples a detail read can show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    altitude_low_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    altitude_high_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<String>,
 }
@@ -252,8 +257,9 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
         .activities
         .iter()
         .map(|row| {
-            let detail =
-                read_activity(library, &row.source_id, 2).expect("read a fixture activity");
+            let detail = read_activity(library, &row.source_id, MAX_READ_SAMPLES)
+                .expect("read a fixture activity");
+            let altitudes = || detail.samples.iter().filter_map(|sample| sample.altitude_m);
             ActivityEvidence {
                 date: date(row.start_unix_ms),
                 start_time: clock_time(row.start_unix_ms),
@@ -263,6 +269,8 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
                 pace: row_pace(row),
                 median_heart_rate: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
                 elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
+                altitude_low_m: altitudes().reduce(f64::min).map(|meters| round(meters, 0)),
+                altitude_high_m: altitudes().reduce(f64::max).map(|meters| round(meters, 0)),
                 device: row.device.map(device_name),
             }
         })

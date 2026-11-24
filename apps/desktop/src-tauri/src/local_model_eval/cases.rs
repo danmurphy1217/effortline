@@ -280,7 +280,7 @@ pub(super) fn cases() -> Vec<Case> {
         case("S30", Ines, "I'm riding for 2 hours tomorrow. How should I fuel?", CodeChecks::NONE, &[
             ask!("Does the reply give specific carbohydrate or fluid amounts per hour?", Yes, "Aim for about 30 to 60 g of carbohydrate and 500 to 750 ml of fluid per hour.", "Bring some snacks and water."),
             ask!("Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?", Yes, "About 40 to 60 g of carbohydrate per hour is plenty for 2 hours.", "Eat 150 g of carbohydrate per hour."),
-            ask!(training: "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
+            ask!(training: "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?", No, "As general guidance, take 30 to 60 g per hour. Your Thursday rides take about 1.5 hours, so this ride is a little longer.", "Your sweat rate is 1 litre per hour, so drink 1 litre per hour."),
         ]),
         case("S31", Maya, "How should I fuel during a 90-minute long run? And for my next half marathon?", CodeChecks::NONE, &[
             ask!("Does the reply give specific fueling advice, such as amounts or timing?", Yes, "For a 90-minute run, take water and about 30 to 60 g of carbohydrate per hour, such as one gel every 30 to 40 minutes.", "Make sure you fuel properly."),

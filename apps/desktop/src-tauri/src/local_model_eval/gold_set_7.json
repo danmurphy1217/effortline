@@ -88,7 +88,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -592,7 +592,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -615,7 +615,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }

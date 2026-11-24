@@ -81,11 +81,13 @@ struct BinaryJudgeRequest {
 /// `openai:<model>`, which gets only synthetic scenarios.
 enum JudgeBackend {
     Local(LlamaSession),
-    Remote(crate::remote_model::RemoteChatModel),
+    Remote(std::sync::Arc<crate::remote_model::RemoteChatModel>),
 }
 
 /// Retries of a failed remote judge request before its answer is left ungraded.
 const JUDGE_RETRIES: u64 = 2;
+/// How long one remote judge request may take before it counts as failed.
+const JUDGE_REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// The JSON shape a remote judge must answer in; the provider enforces it.
 const JUDGE_ANSWER_SCHEMA: &str = r#"{"type":"object","properties":{"reasoning":{"type":"string"},"verdict":{"type":"string","enum":["yes","no"]}},"required":["reasoning","verdict"],"additionalProperties":false}"#;
@@ -117,9 +119,12 @@ fn judge_identity(spec: &str) -> String {
 impl JudgeBackend {
     fn open(spec: &str) -> Self {
         match spec.strip_prefix("openai:") {
-            Some(model) => Self::Remote(crate::remote_model::RemoteChatModel::openai(
-                std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY for an OpenAI judge"),
-                model,
+            Some(model) => Self::Remote(std::sync::Arc::new(
+                crate::remote_model::RemoteChatModel::openai(
+                    std::env::var("OPENAI_API_KEY")
+                        .expect("set OPENAI_API_KEY for an OpenAI judge"),
+                    model,
+                ),
             )),
             None => Self::Local(
                 LlamaSession::load(std::path::Path::new(spec), &mut |_| {})
@@ -142,7 +147,7 @@ impl JudgeBackend {
     }
 
     /// One structured answer of type `T`; a remote judge is held to `schema`.
-    fn ask_json<T: serde::de::DeserializeOwned + JsonSchema>(
+    fn ask_json<T: serde::de::DeserializeOwned + JsonSchema + Send + 'static>(
         &self,
         system_prompt: &str,
         user_message: String,
@@ -157,10 +162,26 @@ impl JudgeBackend {
                 let schema = serde_json::value::RawValue::from_string(schema.into())
                     .map_err(|_| LocalModelError::InferenceFailed)?;
                 // A failed request, such as a timeout while many runs share the provider, is
-                // retried after a pause before the answer is left ungraded.
+                // retried after a pause before the answer is left ungraded. Each request also has
+                // a wall-clock deadline: a connection that died while the Mac slept blocked a read
+                // past the client's own timeout and stalled calibration for hours.
                 let mut attempt = 0;
                 loop {
-                    match model.structured(system_prompt, &user_message, schema_name, &schema) {
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    let (model, system, user, name, schema) = (
+                        std::sync::Arc::clone(model),
+                        system_prompt.to_owned(),
+                        user_message.clone(),
+                        schema_name.to_owned(),
+                        schema.clone(),
+                    );
+                    thread::spawn(move || {
+                        let _ = sender.send(model.structured::<T>(&system, &user, &name, &schema));
+                    });
+                    let answer = receiver
+                        .recv_timeout(JUDGE_REQUEST_DEADLINE)
+                        .unwrap_or_else(|_| Err(crate::remote_model::RemoteModelError::Transport));
+                    match answer {
                         Ok(answer) => return Ok(answer),
                         Err(error) if attempt < JUDGE_RETRIES => {
                             eprintln!("  judge request failed, retrying: {error}");
@@ -1267,7 +1288,7 @@ struct CalibratedJudge {
 /// the question review and the first seven-model run (2026-11-19).
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
-    fingerprint: "9f5cb1a34c5a1907ddfa4d2b22a700e0e7ceae0bb938159b9e20aae9b894a810",
+    fingerprint: "73e4089fa107c46ab3f9039884fc0cfd3c60b84ba47b203b37a0846633f06fdc",
 });
 
 /// Gold sets 1 to 3 informed judge and question changes, so they are regression evidence.
