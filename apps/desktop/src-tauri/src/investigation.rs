@@ -1878,6 +1878,13 @@ mod tests {
         // Only the measures asked for, each pace named for what it is.
         let totals: serde_json::Value = serde_json::from_str(compared).unwrap();
         let running = &totals["sports"][0];
+        let before = &totals["previous"]["sports"][0];
+        let km = |part: &serde_json::Value| part["km"].as_f64().unwrap();
+        assert_eq!(
+            running["change_from_previous"]["km"].as_f64().unwrap(),
+            ((km(running) - km(before)) * 10.0).round() / 10.0,
+            "the change is the difference of the values shown: {compared}"
+        );
         assert!(
             running["km"].is_number()
                 && running["average_pace"].is_string()

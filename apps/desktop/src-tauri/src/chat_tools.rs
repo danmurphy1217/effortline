@@ -7,8 +7,8 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
-    change, find_activities, list_activities, read_activities, read_activity, ActivityFilter,
-    ActivityRow, ListOrder, Measure, SportSummary, SummaryRequest, ToolError, MAX_FIND_RESULTS,
+    find_activities, list_activities, read_activities, read_activity, ActivityFilter, ActivityRow,
+    ListOrder, Measure, SportSummary, SummaryRequest, ToolError, MAX_FIND_RESULTS,
     MAX_WEEKLY_VOLUME_WEEKS,
 };
 use serde::{Deserialize, Serialize};
@@ -702,10 +702,14 @@ impl<'a> LibraryTools<'a> {
                 let pace = |measure| value(measure).map(|seconds| pace_text(seconds, swims));
                 let old =
                     before.and_then(|before| before.iter().find(|old| old.sport == part.sport));
-                let difference = |measure| {
-                    let old = old?.value(measure)?;
-                    change(part.value(measure)?, old).map(|difference| difference.difference)
+                // A change is the difference of the two values as the result shows them, so a
+                // model reading "2:03", "2:10", and the change sees numbers that agree.
+                let shown_change = |measure, shown: &dyn Fn(f64) -> f64| {
+                    let before = old?.value(measure)?.value?;
+                    Some(shown(value(measure)?) - shown(before))
                 };
+                let pace_unit = if swims { 10.0 } else { 1.0 };
+                let shown_pace = |seconds: f64| (seconds / pace_unit).round() * pace_unit;
                 SportResult {
                     sport: sport_name(part.sport),
                     count: part.activities,
@@ -721,16 +725,20 @@ impl<'a> LibraryTools<'a> {
                         .map(|meters| round(meters, 0)),
                     change_from_previous: old.map(|old| SportChangeResult {
                         count: part.activities as i64 - old.activities as i64,
-                        km: difference(Measure::TotalDistance)
-                            .map(|meters| round(meters / 1000.0, 1)),
-                        minutes: difference(Measure::TotalDuration)
-                            .map(|seconds| round(seconds / 60.0, 0)),
-                        average_pace: difference(Measure::AveragePace)
+                        km: shown_change(Measure::TotalDistance, &|meters| {
+                            round(meters / 1000.0, 1)
+                        })
+                        .map(|km| round(km, 1)),
+                        minutes: shown_change(Measure::TotalDuration, &|seconds| {
+                            round(seconds / 60.0, 0)
+                        }),
+                        average_pace: shown_change(Measure::AveragePace, &shown_pace)
                             .map(|seconds| pace_change_text(seconds, swims)),
-                        median_pace: difference(Measure::MedianPace)
+                        median_pace: shown_change(Measure::MedianPace, &shown_pace)
                             .map(|seconds| pace_change_text(seconds, swims)),
-                        median_heart_rate: difference(Measure::MedianHeartRate)
-                            .map(|bpm| round(bpm, 0)),
+                        median_heart_rate: shown_change(Measure::MedianHeartRate, &|bpm| {
+                            round(bpm, 0)
+                        }),
                     }),
                 }
             })
