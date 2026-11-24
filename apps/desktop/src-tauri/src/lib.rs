@@ -1,4 +1,5 @@
 mod diagnostics;
+mod export_import;
 use tauri::Manager;
 mod app_lock;
 mod batch_import;
@@ -64,6 +65,7 @@ pub fn run() {
             local_model::remove_local_model,
             batch_import::import_fit_files,
             batch_import::cancel_fit_import,
+            export_import::import_export,
             delete_everything::delete_everything
         ])
         .build(tauri::generate_context!())

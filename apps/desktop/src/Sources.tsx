@@ -1,3 +1,4 @@
+import type { ExportSource } from "./exportImport";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   saveServiceLogin,
@@ -164,10 +165,12 @@ export function SourceRows({
   storage,
   importing,
   onAddFiles,
+  onImportExport,
 }: {
   storage: SecureStorage;
   importing: boolean;
   onAddFiles: () => void;
+  onImportExport: (source: ExportSource) => void;
 }) {
   return (
     <div className="setup-card">
@@ -187,6 +190,29 @@ export function SourceRows({
           </button>
         </div>
       </div>
+      <div className="setup-row">
+        <div className="setup-row-main">
+          <span className="setup-name">Garmin or COROS export</span>
+          <span className="setup-row-buttons">
+            <button
+              type="button"
+              className="quiet small"
+              disabled={importing}
+              onClick={() => onImportExport("zip")}
+            >
+              Zip…
+            </button>
+            <button
+              type="button"
+              className="quiet small"
+              disabled={importing}
+              onClick={() => onImportExport("folder")}
+            >
+              Folder…
+            </button>
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -196,10 +222,12 @@ export function SourcesMenu({
   storage,
   importing,
   onAddFiles,
+  onImportExport,
 }: {
   storage: SecureStorage;
   importing: boolean;
   onAddFiles: () => void;
+  onImportExport: (source: ExportSource) => void;
 }) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -244,6 +272,10 @@ export function SourcesMenu({
             onAddFiles={() => {
               close();
               onAddFiles();
+            }}
+            onImportExport={(source) => {
+              close();
+              onImportExport(source);
             }}
           />
           <p className="setup-footnote">

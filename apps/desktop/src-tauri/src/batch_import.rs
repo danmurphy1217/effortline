@@ -33,15 +33,47 @@ struct ActiveBatch {
     cancelled: Arc<AtomicBool>,
 }
 
-struct ActiveBatchGuard<'a> {
+/// The one running import, of picked files or of an export, until it is dropped.
+pub(super) struct StartedBatch<'a> {
     state: &'a BatchCancellation,
-    id: String,
+    pub(super) id: String,
+    pub(super) cancelled: Arc<AtomicBool>,
 }
 
-impl Drop for ActiveBatchGuard<'_> {
+impl Drop for StartedBatch<'_> {
     fn drop(&mut self) {
         clear_active_batch(self.state, &self.id);
     }
+}
+
+/// Start an import with a new random ID that `cancel_fit_import` can stop, unless one is running.
+pub(super) fn start_batch(
+    state: &BatchCancellation,
+) -> Result<StartedBatch<'_>, BatchCommandError> {
+    let mut batch_random = [0_u8; 16];
+    getrandom::fill(&mut batch_random).map_err(|_| BatchCommandError::RandomnessUnavailable)?;
+    let id = batch_random
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut active = state
+        .0
+        .try_lock()
+        .map_err(|_| BatchCommandError::LibraryBusy)?;
+    if active.is_some() {
+        return Err(BatchCommandError::LibraryBusy);
+    }
+    *active = Some(ActiveBatch {
+        id: id.clone(),
+        cancelled: cancelled.clone(),
+    });
+    drop(active);
+    Ok(StartedBatch {
+        state,
+        id,
+        cancelled,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -152,40 +184,17 @@ pub(super) async fn import_fit_files(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let app = worker_app;
         let diagnostics = app.state::<Diagnostics>();
-        let mut batch_random = [0_u8; 16];
-        if getrandom::fill(&mut batch_random).is_err() {
-            return BatchResponse::Error {
-                version: BATCH_VERSION,
-                code: BatchCommandError::RandomnessUnavailable,
-            };
-        }
-        let batch_id = batch_random
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        let cancelled = Arc::new(AtomicBool::new(false));
         let cancel_state = app.state::<BatchCancellation>();
-        let Ok(mut active) = cancel_state.0.try_lock() else {
-            return BatchResponse::Error {
-                version: BATCH_VERSION,
-                code: BatchCommandError::LibraryBusy,
-            };
+        let batch = match start_batch(&cancel_state) {
+            Ok(batch) => batch,
+            Err(code) => {
+                return BatchResponse::Error {
+                    version: BATCH_VERSION,
+                    code,
+                }
+            }
         };
-        if active.is_some() {
-            return BatchResponse::Error {
-                version: BATCH_VERSION,
-                code: BatchCommandError::LibraryBusy,
-            };
-        }
-        *active = Some(ActiveBatch {
-            id: batch_id.clone(),
-            cancelled: cancelled.clone(),
-        });
-        drop(active);
-        let _active_guard = ActiveBatchGuard {
-            state: &cancel_state,
-            id: batch_id.clone(),
-        };
+        let (batch_id, cancelled) = (batch.id.clone(), batch.cancelled.clone());
 
         let paths = match app
             .dialog()

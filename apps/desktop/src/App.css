@@ -227,6 +227,11 @@ button:focus-visible {
   gap: 0.75rem;
 }
 
+.setup-row-buttons {
+  display: flex;
+  gap: 0.25rem;
+}
+
 .setup-name {
   display: flex;
   flex-direction: column;

@@ -1,5 +1,6 @@
 //! Local diagnostics accept only reviewed, typed fields. Never pass raw errors or activity data.
 use crate::batch_import::{BatchCommandError, BatchFileStatus};
+use crate::export_import::ExportImportError;
 use crate::fit_preview::{PreviewError, PreviewResponse};
 use crate::investigation::{InvestigationOutcome, InvestigationStage};
 use crate::library_save::{LibraryCheckResponse, SaveError, SaveProgress, SaveResponse};
@@ -57,6 +58,18 @@ pub(super) enum Event {
         total: usize,
         cancelled: bool,
         error: Option<BatchCommandError>,
+    },
+    ExportImportStarted,
+    /// Counts only: never a file name or path.
+    ExportImportFinished {
+        elapsed_ms: f64,
+        found: usize,
+        saved: usize,
+        already_present: usize,
+        failed: usize,
+        unreadable: usize,
+        cancelled: bool,
+        error: Option<ExportImportError>,
     },
     InvestigationStarted,
     InvestigationStage {
