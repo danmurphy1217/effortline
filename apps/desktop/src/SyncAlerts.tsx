@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { HelpFallbackDialog } from "./AppMenu";
+import { openHelpEmail } from "./help";
 import { syncAlert } from "./secureStorage";
 import type { SecureStorage } from "./useSecureStorage";
 
@@ -12,6 +14,7 @@ export function SyncAlerts({ storage }: { storage: SecureStorage }) {
   const [dismissed, setDismissed] = useState<Partial<Record<string, number>>>(
     {},
   );
+  const [helpFallback, setHelpFallback] = useState<string | null>(null);
   const alerts = storage.needsAttention.flatMap((service) => {
     const status = storage.syncStatus[service.service];
     const text = syncAlert(service.name, status ?? null);
@@ -44,6 +47,20 @@ export function SyncAlerts({ storage }: { storage: SecureStorage }) {
             <button
               type="button"
               className="quiet small"
+              onClick={() => {
+                void openHelpEmail({
+                  kind: "sync_problem",
+                  service: service.service,
+                })
+                  .then(setHelpFallback)
+                  .catch(() => setHelpFallback(""));
+              }}
+            >
+              Report
+            </button>
+            <button
+              type="button"
+              className="quiet small"
               aria-label={`Dismiss the ${service.name} sync problem`}
               onClick={() =>
                 setDismissed((current) => ({
@@ -57,6 +74,12 @@ export function SyncAlerts({ storage }: { storage: SecureStorage }) {
           </span>
         </div>
       ))}
+      {helpFallback !== null && (
+        <HelpFallbackDialog
+          address={helpFallback}
+          onClose={() => setHelpFallback(null)}
+        />
+      )}
     </section>
   );
 }

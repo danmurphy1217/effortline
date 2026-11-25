@@ -234,6 +234,50 @@ fn next_status(
     }
 }
 
+/// A service's last sync in one line for a support email: what happened and when, never the
+/// login or any activity.
+pub(crate) fn support_line(app: &tauri::AppHandle, service: Service) -> String {
+    let name = service.name();
+    if !matches!(load_login(service), Ok(Some(_))) {
+        return format!("{name}: not connected");
+    }
+    let mut state = load_state(app);
+    let Some(status) = state.status_mut(service).take() else {
+        return format!("{name}: connected, not synced yet");
+    };
+    let outcome = match status.outcome {
+        SyncOutcome::Done {
+            imported,
+            already_present,
+            unreadable,
+            failed,
+        } => format!(
+            "done ({imported} added, {already_present} already saved, {unreadable} unreadable, {failed} did not come through)"
+        ),
+        SyncOutcome::Error { code } => format!(
+            "failed ({})",
+            serde_json::to_value(code)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        ),
+    };
+    let local = |unix_ms: i64| {
+        chrono::DateTime::from_timestamp_millis(unix_ms)
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    let last_full = status.last_success_at.map_or("never".into(), local);
+    format!(
+        "{name}: last sync {outcome} at {}; last full sync {last_full}",
+        local(status.attempted_at)
+    )
+}
+
 /// Forget every sync date and result, for Delete everything: a service connected again syncs
 /// its whole first window.
 pub(crate) fn forget_sync_state(app: &tauri::AppHandle) -> Result<(), ()> {

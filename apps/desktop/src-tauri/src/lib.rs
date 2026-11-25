@@ -18,6 +18,7 @@ mod remote_model;
 mod remote_settings;
 mod secure_storage;
 mod service_sync;
+mod support;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -55,6 +56,7 @@ pub fn run() {
             secure_storage::remove_service_login,
             service_sync::sync_service,
             service_sync::sync_status,
+            support::open_help_email,
             fit_preview::preview_fit_activity,
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,

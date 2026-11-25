@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteEverything, deleteMessage } from "./deleteEverything";
+import { openHelpEmail } from "./help";
 
 /** The header's More menu: actions for the whole app rather than the chat. */
 export function AppMenu({ busy }: { busy: boolean }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [showingLicenses, setShowingLicenses] = useState(false);
+  /** Shown when the mail app did not open: where to write instead. */
+  const [helpFallback, setHelpFallback] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
 
@@ -48,6 +51,19 @@ export function AppMenu({ busy }: { busy: boolean }) {
             className="menu-item"
             onClick={() => {
               close();
+              openHelpEmail({ kind: "general" })
+                .then(setHelpFallback)
+                .catch(() => setHelpFallback(""));
+            }}
+          >
+            Get help…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              close();
               setShowingLicenses(true);
             }}
           >
@@ -73,6 +89,12 @@ export function AppMenu({ busy }: { busy: boolean }) {
       {confirming && <DeleteDialog onCancel={() => setConfirming(false)} />}
       {showingLicenses && (
         <LicensesDialog onClose={() => setShowingLicenses(false)} />
+      )}
+      {helpFallback !== null && (
+        <HelpFallbackDialog
+          address={helpFallback}
+          onClose={() => setHelpFallback(null)}
+        />
       )}
     </div>
   );
@@ -189,6 +211,44 @@ function LicensesDialog({ onClose }: { onClose: () => void }) {
       ) : (
         <pre className="license-text">{notices ?? "Loading…"}</pre>
       )}
+      <div className="key-dialog-actions">
+        <button type="button" className="primary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/** When the mail app did not open, where to write instead. */
+export function HelpFallbackDialog({
+  address,
+  onClose,
+}: {
+  address: string;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog"
+      aria-labelledby="help-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <h2 id="help-dialog-title">Get help</h2>
+      <p className="model-notice">
+        {address
+          ? `Effortline could not open your mail app. Email ${address} and say what happened.`
+          : "Effortline could not open your mail app. Try again."}
+      </p>
       <div className="key-dialog-actions">
         <button type="button" className="primary" onClick={onClose}>
           Close
