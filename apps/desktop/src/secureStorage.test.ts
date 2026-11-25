@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   SecureStorageFailure,
   secureStorageMessage,
-  syncMessage,
+  syncAlert,
+  syncStatusLine,
+  timeAgo,
+  type ServiceSyncStatus,
 } from "./secureStorage.ts";
 
 void test("each login failure names the service, and unknown errors get a safe message", () => {
@@ -17,24 +20,49 @@ void test("each login failure names the service, and unknown errors get a safe m
   );
 });
 
-void test("a sync result says what was added, and a run with nothing new says so", () => {
-  const done = {
-    version: 1 as const,
-    status: "done" as const,
-    service: "coros" as const,
-    already_present: 4,
-    failed: 0,
+void test("a service's status says when it last synced, and a failure says why and what to do", () => {
+  const now = Date.UTC(2026, 10, 25, 15, 0);
+  const hour = 60 * 60_000;
+  const synced: ServiceSyncStatus = {
+    attempted_at: now - 2 * hour,
+    last_success_at: now - 2 * hour,
+    outcome: {
+      status: "done",
+      imported: 2,
+      already_present: 0,
+      unreadable: 0,
+      failed: 0,
+    },
+  };
+  assert.equal(syncStatusLine("COROS", synced, now), "Synced 2 hours ago.");
+  assert.equal(syncAlert("COROS", synced), null, "a full sync needs nothing");
+  const unreachable: ServiceSyncStatus = {
+    attempted_at: now - 5 * 60_000,
+    last_success_at: now - 26 * hour,
+    outcome: { status: "error", code: "unreachable" },
   };
   assert.equal(
-    syncMessage("COROS", { ...done, imported: 3 }),
-    "Added 3 new activities from COROS.",
+    syncStatusLine("Garmin Connect", unreachable, now),
+    "Sync failed 5 minutes ago. Effortline could not reach Garmin Connect. It tries again every hour. Last full sync on Nov 24.",
   );
   assert.equal(
-    syncMessage("COROS", { ...done, imported: 1, failed: 2 }),
-    "Added 1 new activity from COROS. 2 could not be read.",
+    syncAlert("Garmin Connect", unreachable),
+    "Garmin Connect did not sync: Effortline could not reach it. New activities may be missing until it does.",
   );
   assert.equal(
-    syncMessage("COROS", { ...done, imported: 0 }),
-    "COROS is up to date.",
+    syncAlert("Garmin Connect", {
+      ...unreachable,
+      outcome: { status: "error", code: "sign_in_unfinished" },
+    }),
+    "Garmin Connect did not sync. Garmin Connect needs you to sign in again.",
   );
+  assert.equal(
+    syncAlert("COROS", {
+      ...unreachable,
+      outcome: { status: "error", code: "locked" },
+    }),
+    null,
+    "a locked app is not a sync failure",
+  );
+  assert.equal(timeAgo(now - 30_000, now), "just now");
 });

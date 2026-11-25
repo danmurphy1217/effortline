@@ -1,3 +1,4 @@
+import { syncStatusLine } from "./secureStorage";
 import type { ExportSource } from "./exportImport";
 import type { ReactNode } from "react";
 import type { LocalModelProgress, LocalModelStatus } from "./localModel";
@@ -108,7 +109,17 @@ export function Onboarding({
     .filter((service) => service.username !== null)
     .map((service) => service.name);
   const dataNotes = services
-    .map((service) => storage.notes[service.service])
+    .map(
+      (service) =>
+        storage.notes[service.service] ??
+        (service.username
+          ? syncStatusLine(
+              service.name,
+              storage.syncStatus[service.service] ?? null,
+              storage.now,
+            )
+          : null),
+    )
     .filter((text): text is string => Boolean(text));
 
   return (

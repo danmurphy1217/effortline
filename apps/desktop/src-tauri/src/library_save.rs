@@ -254,6 +254,22 @@ pub(super) enum SaveError {
     FitNotActivity,
 }
 
+impl SaveError {
+    /// The file is not a readable activity, so reading it again would fail the same way.
+    pub(super) fn is_unreadable_file(self) -> bool {
+        matches!(
+            self,
+            Self::FitTooLarge
+                | Self::FitTooManyRecords
+                | Self::FitTooManyDefinitions
+                | Self::FitTruncated
+                | Self::FitCorrupt
+                | Self::FitUnsupported
+                | Self::FitNotActivity
+        )
+    }
+}
+
 impl From<LibraryError> for SaveError {
     fn from(error: LibraryError) -> Self {
         match error {

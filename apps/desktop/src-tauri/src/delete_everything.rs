@@ -1,6 +1,7 @@
 //! Delete everything (D14): the library, with every saved activity, its original files, and the
 //! chat; the library's Keychain key; the Garmin and COROS logins and the Garmin web session, so the
-//! launch sync cannot bring the activities back; and the API keys and the model choice. The model
+//! launch sync cannot bring the activities back; the sync dates and results; and the API keys and
+//! the model choice. The model
 //! file on this Mac stays, since it holds nothing about the athlete. There is no backup yet, so the
 //! app asks first.
 
@@ -127,7 +128,8 @@ fn delete_all(app: &tauri::AppHandle) -> Result<(), DeleteError> {
                 .map_err(|_| DeleteError::SecretsNotDeleted)
         })
         .unwrap_or(Err(DeleteError::LibraryNotDeleted))?;
-    let settings_removed = crate::remote_settings::forget_all(app).is_ok();
+    let settings_removed = crate::remote_settings::forget_all(app).is_ok()
+        && crate::service_sync::forget_sync_state(app).is_ok();
     if logins_removed && settings_removed {
         Ok(())
     } else {

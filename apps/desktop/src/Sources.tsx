@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   saveServiceLogin,
   secureStorageMessage,
+  syncNeedsAttention,
+  syncStatusLine,
   type ServiceStatus,
 } from "./secureStorage";
 import type { SecureStorage } from "./useSecureStorage";
@@ -23,7 +25,17 @@ function ServiceRow({
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const note = storage.notes[service.service];
+  const status = storage.syncStatus[service.service] ?? null;
+  // A note from what the athlete just did, else how the last sync went.
+  const note =
+    storage.notes[service.service] ??
+    (service.username
+      ? syncStatusLine(service.name, status, storage.now)
+      : null);
+  const attention =
+    service.username !== null &&
+    !storage.notes[service.service] &&
+    syncNeedsAttention(status);
 
   function close() {
     setAdding(false);
@@ -94,7 +106,10 @@ function ServiceRow({
         )}
       </div>
       {note && (
-        <p className="setup-note" role="status">
+        <p
+          className={attention ? "setup-note attention" : "setup-note"}
+          role="status"
+        >
           {note}
         </p>
       )}
@@ -263,6 +278,12 @@ export function SourcesMenu({
         onClick={() => setOpen(!open)}
       >
         {storage.syncing ? "Syncing…" : "Sources"}
+        {storage.needsAttention.length > 0 && !storage.syncing && (
+          <span
+            className="attention-dot"
+            aria-label="A sync needs your attention"
+          />
+        )}
       </button>
       {open && (
         <div className="sources-popover" role="dialog" aria-label="Sources">

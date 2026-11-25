@@ -355,6 +355,50 @@ button:focus-visible {
   white-space: pre-wrap;
 }
 
+.attention-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-left: 0.35rem;
+  border-radius: 50%;
+  background: var(--error);
+  vertical-align: middle;
+}
+
+.setup-note.attention {
+  color: var(--error);
+}
+
+.sync-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: min(48rem, calc(100% - 2rem));
+  margin: 0.5rem auto 0;
+}
+
+.sync-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.7rem;
+  background: var(--error-bubble);
+  color: var(--error);
+  font-size: 0.85rem;
+}
+
+.sync-alert p {
+  margin: 0;
+}
+
+.sync-alert-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+}
+
 .danger-text {
   color: var(--error);
 }

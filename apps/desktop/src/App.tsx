@@ -53,6 +53,7 @@ import {
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Avatar, Onboarding } from "./Onboarding";
 import { AppMenu } from "./AppMenu";
+import { SyncAlerts } from "./SyncAlerts";
 import { SourcesMenu } from "./Sources";
 import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
@@ -877,6 +878,8 @@ function Chat() {
           />
         </div>
       </header>
+
+      <SyncAlerts storage={secureStorage} />
 
       <section className="import-status" aria-label="Import" aria-live="polite">
         {importState.status === "running" && (

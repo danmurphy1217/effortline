@@ -1,7 +1,9 @@
 //! Sync activities from a connected service into the library (D14). Each new activity's original
 //! FIT file goes through the same import as "Add FIT files", so a file already saved is skipped.
 //! The first sync reads the last `FIRST_SYNC_DAYS`; later syncs start a day before the last one.
-//! COROS is read from Rust; Garmin Connect from its own window (`garmin.rs`).
+//! COROS is read from Rust; Garmin Connect from its own window (`garmin.rs`). Each service syncs
+//! on launch, with Sync now, and every hour while the app is open. Each result and its time are
+//! kept with the sync dates, and the window hears of each one, so a failure stays in view.
 
 use crate::garmin::{SyncEvent, SyncFile, SyncList, SyncReport, SyncStatus};
 use crate::library_save::{save_bytes_in_session, LibraryState};
@@ -9,7 +11,8 @@ use crate::library_secret::KeychainSecret;
 use crate::secure_storage::{load_login, Service};
 use effortline_core::library::ImportStatus;
 use serde::{Deserialize, Serialize};
-use tauri::{ipc::Channel, Manager};
+use std::sync::Mutex;
+use tauri::{ipc::Channel, Emitter, Manager};
 
 const VERSION: u8 = 1;
 const SYNC_FILE: &str = "service-sync.json";
@@ -20,6 +23,13 @@ const GARMIN_SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(
 const GARMIN_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// A Garmin original archive larger than this is not an activity.
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+/// How often each connected service syncs while the app is open, such as in the background.
+const SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// The window event that carries a service's sync status.
+const STATUS_EVENT: &str = "sync-status";
+
+/// One sync at a time, whether the athlete, the launch, or the hourly timer starts it.
+static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +38,7 @@ pub(super) struct SyncRequest {
     service: Service,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum SyncError {
     InvalidRequest,
@@ -51,6 +61,9 @@ pub(super) enum SyncResponse {
         service: Service,
         imported: usize,
         already_present: usize,
+        /// Files that are not readable activities; a later sync would read them the same way.
+        unreadable: usize,
+        /// Files that did not arrive or could not be saved; the next sync tries them again.
         failed: usize,
     },
     Error {
@@ -67,7 +80,8 @@ pub(super) struct SyncProgress {
     total: usize,
 }
 
-/// The last day each service synced through, as YYYYMMDD. It holds no secret.
+/// The last day each service synced through, as YYYYMMDD, and how its last sync went. It holds no
+/// secret and no activity data.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SyncState {
@@ -75,6 +89,159 @@ struct SyncState {
     coros: Option<u32>,
     #[serde(default)]
     garmin: Option<u32>,
+    #[serde(default)]
+    coros_status: Option<ServiceSyncStatus>,
+    #[serde(default)]
+    garmin_status: Option<ServiceSyncStatus>,
+}
+
+impl SyncState {
+    fn status_mut(&mut self, service: Service) -> &mut Option<ServiceSyncStatus> {
+        match service {
+            Service::Coros => &mut self.coros_status,
+            Service::Garmin => &mut self.garmin_status,
+        }
+    }
+}
+
+/// How a service's last sync went, and when it last synced fully.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ServiceSyncStatus {
+    /// Unix milliseconds.
+    attempted_at: i64,
+    last_success_at: Option<i64>,
+    outcome: SyncOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum SyncOutcome {
+    Done {
+        imported: usize,
+        already_present: usize,
+        unreadable: usize,
+        failed: usize,
+    },
+    Error {
+        code: SyncError,
+    },
+}
+
+/// A service's status for the window: on each change, and when the window asks.
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct ServiceStatusView {
+    service: Service,
+    syncing: bool,
+    status: Option<ServiceSyncStatus>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StatusRequest {
+    version: u8,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct StatusResponse {
+    version: u8,
+    services: Vec<ServiceStatusView>,
+}
+
+/// Each service's last sync, for the window as it opens.
+#[tauri::command]
+pub(super) fn sync_status(app: tauri::AppHandle, request: StatusRequest) -> StatusResponse {
+    let state = load_state(&app);
+    let syncing = SYNCING.lock().map(|running| *running).unwrap_or(None);
+    let _ = request.version;
+    StatusResponse {
+        version: VERSION,
+        services: Service::ALL
+            .iter()
+            .map(|&service| ServiceStatusView {
+                service,
+                syncing: syncing == Some(service),
+                status: match service {
+                    Service::Coros => state.coros_status.clone(),
+                    Service::Garmin => state.garmin_status.clone(),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// The service syncing now, if any.
+static SYNCING: Mutex<Option<Service>> = Mutex::new(None);
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn tell_window(app: &tauri::AppHandle, service: Service, syncing: bool) {
+    let status = load_state(app).status_mut(service).clone();
+    let _ = app.emit(
+        STATUS_EVENT,
+        ServiceStatusView {
+            service,
+            syncing,
+            status,
+        },
+    );
+}
+
+/// Keep how a sync went.
+fn record(app: &tauri::AppHandle, service: Service, response: &SyncResponse) {
+    let mut state = load_state(app);
+    let previous = state.status_mut(service).take();
+    *state.status_mut(service) = Some(next_status(previous, response, now_ms()));
+    store_state(app, &state);
+}
+
+/// A service's status after a sync. The time of the last full sync moves only when nothing is
+/// left to retry.
+fn next_status(
+    previous: Option<ServiceSyncStatus>,
+    response: &SyncResponse,
+    now: i64,
+) -> ServiceSyncStatus {
+    let mut last_success_at = previous.and_then(|status| status.last_success_at);
+    let outcome = match *response {
+        SyncResponse::Done {
+            imported,
+            already_present,
+            unreadable,
+            failed,
+            ..
+        } => {
+            if failed == 0 {
+                last_success_at = Some(now);
+            }
+            SyncOutcome::Done {
+                imported,
+                already_present,
+                unreadable,
+                failed,
+            }
+        }
+        SyncResponse::Error { code, .. } => SyncOutcome::Error { code },
+    };
+    ServiceSyncStatus {
+        attempted_at: now,
+        last_success_at,
+        outcome,
+    }
+}
+
+/// Forget every sync date and result, for Delete everything: a service connected again syncs
+/// its whole first window.
+pub(crate) fn forget_sync_state(app: &tauri::AppHandle) -> Result<(), ()> {
+    match state_path(app).map(std::fs::remove_file) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(()),
+    }
 }
 
 fn error(code: SyncError) -> SyncResponse {
@@ -133,28 +300,65 @@ pub(super) async fn sync_service(
     if request.version != VERSION {
         return error(SyncError::InvalidRequest);
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        run_sync(&app, request.service, true, &|progress| {
+            let _ = on_progress.send(progress);
+        })
+    })
+    .await
+    .unwrap_or(error(SyncError::Unreachable))
+}
+
+/// Sync one service and keep how it went. With `interactive`, Garmin Connect shows its window
+/// when it needs the athlete, such as for a code; an hourly sync stops there instead.
+fn run_sync(
+    app: &tauri::AppHandle,
+    service: Service,
+    interactive: bool,
+    on_progress: &dyn Fn(SyncProgress),
+) -> SyncResponse {
     if !crate::app_lock::is_unlocked() {
         return error(SyncError::Locked);
     }
     // While Delete everything runs, no sync starts, so none can save into a new library.
-    let Some(ticket) = crate::delete_everything::begin_sync() else {
+    let Some(_ticket) = crate::delete_everything::begin_sync() else {
         return error(SyncError::LibraryUnavailable);
     };
-    let service = request.service;
     let login = match load_login(service) {
         Ok(Some(login)) => login,
         Ok(None) => return error(SyncError::NoLogin),
         Err(()) => return error(SyncError::Locked),
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let _running = ticket;
-        match service {
-            Service::Coros => sync_coros(&app, &login, &on_progress),
-            Service::Garmin => sync_garmin(&app, &login, &on_progress),
+    let Ok(_one_at_a_time) = SYNC_LOCK.lock() else {
+        return error(SyncError::LibraryUnavailable);
+    };
+    if let Ok(mut syncing) = SYNCING.lock() {
+        *syncing = Some(service);
+    }
+    tell_window(app, service, true);
+    let response = match service {
+        Service::Coros => sync_coros(app, &login, on_progress),
+        Service::Garmin => sync_garmin(app, &login, interactive, on_progress),
+    };
+    record(app, service, &response);
+    if let Ok(mut syncing) = SYNCING.lock() {
+        *syncing = None;
+    }
+    tell_window(app, service, false);
+    response
+}
+
+/// Sync each connected service every `SYNC_EVERY` while the app is open. The launch sync comes
+/// from the window, so the first of these runs an hour after launch.
+pub(super) fn start_hourly_sync(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(SYNC_EVERY);
+        for service in Service::ALL {
+            if matches!(load_login(service), Ok(Some(_))) {
+                let _ = run_sync(&app, service, false, &|_| {});
+            }
         }
-    })
-    .await
-    .unwrap_or(error(SyncError::Unreachable))
+    });
 }
 
 /// Where synced files are imported, and the counts so far.
@@ -163,6 +367,7 @@ struct Importer<'a> {
     directory: std::path::PathBuf,
     imported: usize,
     already_present: usize,
+    unreadable: usize,
     failed: usize,
 }
 
@@ -174,6 +379,7 @@ impl<'a> Importer<'a> {
             directory,
             imported: 0,
             already_present: 0,
+            unreadable: 0,
             failed: 0,
         })
     }
@@ -183,13 +389,16 @@ impl<'a> Importer<'a> {
     fn import(&mut self, bytes: &[u8]) {
         let provider = KeychainSecret::library(&self.directory);
         let library_state = self.app.state::<LibraryState>();
-        let saved = library_state.0.lock().ok().and_then(|mut library| {
-            save_bytes_in_session(&mut library, bytes, &self.directory, &provider, &mut |_| {}).ok()
+        let saved = library_state.0.lock().ok().map(|mut library| {
+            save_bytes_in_session(&mut library, bytes, &self.directory, &provider, &mut |_| {})
         });
-        match saved.map(|result| result.status) {
-            Some(ImportStatus::Saved) => self.imported += 1,
-            Some(ImportStatus::AlreadyPresent) => self.already_present += 1,
-            None => self.failed += 1,
+        match saved {
+            Some(Ok(result)) if result.status == ImportStatus::Saved => self.imported += 1,
+            Some(Ok(_)) => self.already_present += 1,
+            // A file that is not a readable activity would fail the same way next time, so it
+            // does not hold back the sync dates.
+            Some(Err(code)) if code.is_unreadable_file() => self.unreadable += 1,
+            _ => self.failed += 1,
         }
     }
 
@@ -199,6 +408,7 @@ impl<'a> Importer<'a> {
             service,
             imported: self.imported,
             already_present: self.already_present,
+            unreadable: self.unreadable,
             failed: self.failed,
         }
     }
@@ -217,7 +427,8 @@ fn iso_day(day: u32) -> String {
 fn sync_garmin(
     app: &tauri::AppHandle,
     login: &crate::secure_storage::Login,
-    on_progress: &Channel<SyncProgress>,
+    interactive: bool,
+    on_progress: &dyn Fn(SyncProgress),
 ) -> SyncResponse {
     let today = chrono::Local::now().date_naive();
     let mut state = load_state(app);
@@ -251,7 +462,7 @@ fn sync_garmin(
                     return error(SyncError::ServiceChanged);
                 };
                 total = Some(list.count);
-                let _ = on_progress.send(SyncProgress {
+                on_progress(SyncProgress {
                     version: VERSION,
                     done: 0,
                     total: list.count,
@@ -278,7 +489,7 @@ fn sync_garmin(
                     }
                     _ => importer.failed += 1,
                 }
-                let _ = on_progress.send(SyncProgress {
+                on_progress(SyncProgress {
                     version: VERSION,
                     done: archives,
                     total: total.unwrap_or(archives).max(archives),
@@ -300,6 +511,9 @@ fn sync_garmin(
             }
             // Garmin is asking for something the saved login cannot answer, such as a code.
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if total.is_none() && !shown => {
+                if !interactive {
+                    return error(SyncError::SignInUnfinished);
+                }
                 sync.show();
                 shown = true;
             }
@@ -320,7 +534,7 @@ fn sync_garmin(
 fn sync_coros(
     app: &tauri::AppHandle,
     login: &crate::secure_storage::Login,
-    on_progress: &Channel<SyncProgress>,
+    on_progress: &dyn Fn(SyncProgress),
 ) -> SyncResponse {
     let session = match crate::coros::sign_in(login) {
         Ok(session) => session,
@@ -342,7 +556,7 @@ fn sync_coros(
             Ok(bytes) => importer.import(&bytes),
             Err(_) => importer.failed += 1,
         }
-        let _ = on_progress.send(SyncProgress {
+        on_progress(SyncProgress {
             version: VERSION,
             done: done + 1,
             total,
@@ -380,19 +594,54 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_closed_and_the_state_file_holds_days_only() {
+    fn requests_are_closed_and_the_state_file_holds_days_and_results_only() {
         assert!(serde_json::from_str::<SyncRequest>(r#"{"version":1,"service":"coros"}"#).is_ok());
         assert!(
             serde_json::from_str::<SyncRequest>(r#"{"version":1,"service":"coros","days":9}"#)
                 .is_err()
         );
+        let older: SyncState = serde_json::from_str(r#"{"coros":20261116,"garmin":null}"#)
+            .expect("a file from before results were kept still reads");
+        assert_eq!(older.coros, Some(20261116));
         let state = SyncState {
             coros: Some(20261116),
-            garmin: None,
+            coros_status: Some(next_status(None, &error(SyncError::Unreachable), 5)),
+            ..SyncState::default()
         };
         assert_eq!(
             serde_json::to_string(&state).unwrap(),
-            r#"{"coros":20261116,"garmin":null}"#
+            r#"{"coros":20261116,"garmin":null,"coros_status":{"attempted_at":5,"last_success_at":null,"outcome":{"status":"error","code":"unreachable"}},"garmin_status":null}"#
+        );
+    }
+
+    #[test]
+    fn the_last_full_sync_moves_only_when_nothing_is_left_to_retry() {
+        let done = |unreadable, failed| SyncResponse::Done {
+            version: VERSION,
+            service: Service::Coros,
+            imported: 1,
+            already_present: 0,
+            unreadable,
+            failed,
+        };
+        let full = next_status(None, &done(1, 0), 10);
+        assert_eq!(
+            full.last_success_at,
+            Some(10),
+            "an unreadable file is not retried"
+        );
+        let partial = next_status(Some(full.clone()), &done(0, 2), 20);
+        assert_eq!(
+            (partial.attempted_at, partial.last_success_at),
+            (20, Some(10))
+        );
+        let failed = next_status(Some(partial), &error(SyncError::Unreachable), 30);
+        assert_eq!(failed.last_success_at, Some(10));
+        assert_eq!(
+            failed.outcome,
+            SyncOutcome::Error {
+                code: SyncError::Unreachable
+            }
         );
     }
 }

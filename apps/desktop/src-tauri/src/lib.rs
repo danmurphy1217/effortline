@@ -35,6 +35,7 @@ pub fn run() {
             );
             app.manage(diagnostics);
             local_model::warm_chat_model(app.handle().clone());
+            service_sync::start_hourly_sync(app.handle().clone());
             Ok(())
         })
         .manage(fit_preview::PreviewState::default())
@@ -53,6 +54,7 @@ pub fn run() {
             secure_storage::save_service_login,
             secure_storage::remove_service_login,
             service_sync::sync_service,
+            service_sync::sync_status,
             fit_preview::preview_fit_activity,
             library_save::save_preview_to_library,
             library_save::check_preview_in_library,
