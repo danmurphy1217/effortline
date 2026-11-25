@@ -35,6 +35,8 @@ fi
 
 cd "$repo"
 pnpm --dir apps/desktop install --frozen-lockfile
+# The app lists the licenses of exactly what this build ships (D4).
+pnpm --dir apps/desktop licenses
 # Tauri signs with the hardened runtime, notarizes, and staples when the variables above are set.
 pnpm --dir apps/desktop tauri build --target "$target" --bundles app,dmg
 

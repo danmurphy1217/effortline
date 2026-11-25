@@ -339,6 +339,22 @@ button:focus-visible {
   opacity: 0.5;
 }
 
+.licenses-dialog {
+  width: min(44rem, calc(100vw - 2rem));
+}
+
+.license-text {
+  max-height: 55vh;
+  overflow: auto;
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+
 .danger-text {
   color: var(--error);
 }

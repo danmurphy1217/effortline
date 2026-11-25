@@ -21,7 +21,7 @@ Before any tester release, audit the on-device diagnostic logs and traces so tha
 
 ## macOS release build
 
-Testers get a signed and notarized Apple Silicon disk image, so it opens without a Gatekeeper warning. `scripts/release-macos.sh` builds it, checks the signature, notarizes and staples the app and the disk image, and confirms that macOS accepts both. The founder's account holds the credentials; they never enter the repository.
+Testers get a signed and notarized Apple Silicon disk image, so it opens without a Gatekeeper warning. `scripts/release-macos.sh` regenerates the license notices the app shows (D4), builds it, checks the signature, notarizes and staples the app and the disk image, and confirms that macOS accepts both. The founder's account holds the credentials; they never enter the repository.
 
 One-time setup:
 

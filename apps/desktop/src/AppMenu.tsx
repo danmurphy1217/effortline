@@ -5,6 +5,7 @@ import { deleteEverything, deleteMessage } from "./deleteEverything";
 export function AppMenu({ busy }: { busy: boolean }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [showingLicenses, setShowingLicenses] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
 
@@ -44,6 +45,17 @@ export function AppMenu({ busy }: { busy: boolean }) {
           <button
             type="button"
             role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              close();
+              setShowingLicenses(true);
+            }}
+          >
+            Licenses
+          </button>
+          <button
+            type="button"
+            role="menuitem"
             className="menu-item danger-text"
             disabled={busy}
             title={
@@ -59,6 +71,9 @@ export function AppMenu({ busy }: { busy: boolean }) {
         </div>
       )}
       {confirming && <DeleteDialog onCancel={() => setConfirming(false)} />}
+      {showingLicenses && (
+        <LicensesDialog onClose={() => setShowingLicenses(false)} />
+      )}
     </div>
   );
 }
@@ -129,6 +144,56 @@ function DeleteDialog({ onCancel }: { onCancel: () => void }) {
           </button>
         </div>
       </form>
+    </dialog>
+  );
+}
+
+/** Effortline's license and the third-party notices, as `pnpm licenses` wrote them (D4). */
+function LicensesDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [notices, setNotices] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    fetch("/third-party-licenses.txt")
+      .then((response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        return response.text();
+      })
+      .then(setNotices)
+      .catch(() => setFailed(true));
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog licenses-dialog"
+      aria-labelledby="licenses-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <h2 id="licenses-dialog-title">Licenses</h2>
+      <p className="model-notice">
+        Effortline is free software under the GNU General Public License,
+        version 3. It includes the third-party software listed below, each under
+        its own license.
+      </p>
+      {failed ? (
+        <p role="alert" className="install-error">
+          Effortline could not open its license list.
+        </p>
+      ) : (
+        <pre className="license-text">{notices ?? "Loading…"}</pre>
+      )}
+      <div className="key-dialog-actions">
+        <button type="button" className="primary" onClick={onClose}>
+          Close
+        </button>
+      </div>
     </dialog>
   );
 }

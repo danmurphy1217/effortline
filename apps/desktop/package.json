@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "node --experimental-strip-types --test src/*.test.ts",
+    "licenses": "node ../../scripts/third-party-licenses.mjs",
     "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint src vite.config.ts --max-warnings 0",
     "format:check": "prettier --check src vite.config.ts eslint.config.mjs index.html package.json tsconfig.json tsconfig.node.json",
