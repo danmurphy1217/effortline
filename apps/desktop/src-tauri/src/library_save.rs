@@ -143,11 +143,7 @@ pub(super) async fn check_preview_in_library(
             Ok(path) => path.join("library"),
             Err(_) => return LibraryCheckResponse::error(SaveError::LibraryLocationUnavailable),
         };
-        let provider = KeychainSecret {
-            directory: &directory,
-            service: "com.danmurphy.effortline.library.v1",
-            account: "primary",
-        };
+        let provider = KeychainSecret::library(&directory);
         let state = app.state::<LibraryState>();
         let Ok(mut session) = state.0.try_lock() else {
             return LibraryCheckResponse::error(SaveError::LibraryBusy);
@@ -258,6 +254,22 @@ pub(super) enum SaveError {
     FitNotActivity,
 }
 
+impl SaveError {
+    /// The file is not a readable activity, so reading it again would fail the same way.
+    pub(super) fn is_unreadable_file(self) -> bool {
+        matches!(
+            self,
+            Self::FitTooLarge
+                | Self::FitTooManyRecords
+                | Self::FitTooManyDefinitions
+                | Self::FitTruncated
+                | Self::FitCorrupt
+                | Self::FitUnsupported
+                | Self::FitNotActivity
+        )
+    }
+}
+
 impl From<LibraryError> for SaveError {
     fn from(error: LibraryError) -> Self {
         match error {
@@ -310,11 +322,7 @@ pub(super) async fn save_preview_to_library(
             Ok(path) => path.join("library"),
             Err(_) => return SaveResponse::error(SaveError::LibraryLocationUnavailable),
         };
-        let provider = KeychainSecret {
-            directory: &directory,
-            service: "com.danmurphy.effortline.library.v1",
-            account: "primary",
-        };
+        let provider = KeychainSecret::library(&directory);
         let library_state = app.state::<LibraryState>();
         let Ok(mut library) = library_state.0.try_lock() else {
             return SaveResponse::error(SaveError::LibraryBusy);

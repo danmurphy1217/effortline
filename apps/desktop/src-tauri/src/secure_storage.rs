@@ -147,6 +147,11 @@ fn clean_login(username: &str, password: &str) -> Option<Login> {
         })
 }
 
+/// Remove a service's saved login; no login is not an error.
+pub(crate) fn remove_login(service: Service) -> Result<(), ()> {
+    keychain::remove(service.keychain_service(), KEYCHAIN_ACCOUNT)
+}
+
 /// The saved login for a service, or `None` when there is none.
 pub(crate) fn load_login(service: Service) -> Result<Option<Login>, ()> {
     match keychain::read(service.keychain_service(), KEYCHAIN_ACCOUNT)? {
@@ -267,7 +272,7 @@ pub(super) fn remove_service_login(
     if !crate::app_lock::is_unlocked() {
         return error(SecureStorageError::Locked);
     }
-    if keychain::remove(request.service.keychain_service(), KEYCHAIN_ACCOUNT).is_err() {
+    if remove_login(request.service).is_err() {
         return error(SecureStorageError::KeychainUnavailable);
     }
     if request.service == Service::Garmin {

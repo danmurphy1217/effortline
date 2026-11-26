@@ -1,3 +1,5 @@
+import { syncStatusLine } from "./secureStorage";
+import type { ExportSource } from "./exportImport";
 import type { ReactNode } from "react";
 import type { LocalModelProgress, LocalModelStatus } from "./localModel";
 import {
@@ -62,6 +64,7 @@ export function Onboarding({
   storage,
   importing,
   onAddFiles,
+  onImportExport,
   suggestions,
   canSend,
   onAsk,
@@ -79,6 +82,7 @@ export function Onboarding({
   storage: SecureStorage;
   importing: boolean;
   onAddFiles: () => void;
+  onImportExport: (source: ExportSource) => void;
   suggestions: readonly string[];
   canSend: boolean;
   onAsk: (text: string) => void;
@@ -105,7 +109,17 @@ export function Onboarding({
     .filter((service) => service.username !== null)
     .map((service) => service.name);
   const dataNotes = services
-    .map((service) => storage.notes[service.service])
+    .map(
+      (service) =>
+        storage.notes[service.service] ??
+        (service.username
+          ? syncStatusLine(
+              service.name,
+              storage.syncStatus[service.service] ?? null,
+              storage.now,
+            )
+          : null),
+    )
     .filter((text): text is string => Boolean(text));
 
   return (
@@ -222,6 +236,7 @@ export function Onboarding({
               storage={storage}
               importing={importing}
               onAddFiles={onAddFiles}
+              onImportExport={onImportExport}
             />
             <p className="setup-footnote">
               New activities sync each time you open me. Logins stay encrypted

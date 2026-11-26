@@ -21,9 +21,15 @@ import {
   importFitFiles,
   importProgressMessage,
   importResultMessages,
-  type BatchProgress,
   type ImportResultMessages,
 } from "./librarySave";
+import {
+  exportErrorMessage,
+  exportProgressMessage,
+  exportResultMessages,
+  importExport,
+  type ExportSource,
+} from "./exportImport";
 import {
   investigationProgressMessage,
   MAX_CHAT_MESSAGE_CHARS,
@@ -46,6 +52,8 @@ import {
 } from "./remoteModel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Avatar, Onboarding } from "./Onboarding";
+import { AppMenu } from "./AppMenu";
+import { SyncAlerts } from "./SyncAlerts";
 import { SourcesMenu } from "./Sources";
 import { useSecureStorage } from "./useSecureStorage";
 import "./App.css";
@@ -70,7 +78,8 @@ type ImportState =
   | {
       status: "running";
       batchId: string | null;
-      progress: BatchProgress | null;
+      /** What the import is doing now, for a file import or an export. */
+      message: string;
       cancelRequested: boolean;
     }
   | { status: "done"; result: ImportResultMessages }
@@ -753,14 +762,18 @@ function Chat() {
     setImportState({
       status: "running",
       batchId: null,
-      progress: null,
+      message: importProgressMessage(null),
       cancelRequested: false,
     });
     try {
       const result = await importFitFiles((progress) => {
         setImportState((current) =>
           current.status === "running"
-            ? { ...current, progress, batchId: progress.batch_id }
+            ? {
+                ...current,
+                message: importProgressMessage(progress),
+                batchId: progress.batch_id,
+              }
             : current,
         );
       });
@@ -773,6 +786,47 @@ function Chat() {
         setImportState({
           status: "error",
           message: batchCommandErrorMessage(result.code),
+        });
+      } else {
+        setImportState({ status: "idle" });
+      }
+    } catch {
+      setImportState({
+        status: "error",
+        message: "Effortline could not start the import. Try again.",
+      });
+    }
+  }
+
+  async function importProviderExport(source: ExportSource) {
+    if (importing || chatBusy) return;
+    setImportState({
+      status: "running",
+      batchId: null,
+      message: exportProgressMessage(null),
+      cancelRequested: false,
+    });
+    try {
+      const result = await importExport(source, (progress) => {
+        setImportState((current) =>
+          current.status === "running"
+            ? {
+                ...current,
+                message: exportProgressMessage(progress),
+                batchId: progress.batch_id,
+              }
+            : current,
+        );
+      });
+      if (result.status === "completed") {
+        setImportState({
+          status: "done",
+          result: exportResultMessages(result),
+        });
+      } else if (result.status === "error") {
+        setImportState({
+          status: "error",
+          message: exportErrorMessage(result.code),
         });
       } else {
         setImportState({ status: "idle" });
@@ -817,14 +871,20 @@ function Chat() {
             storage={secureStorage}
             importing={importing || chatBusy}
             onAddFiles={() => void addFitFiles()}
+            onImportExport={(source) => void importProviderExport(source)}
+          />
+          <AppMenu
+            busy={importing || chatBusy || secureStorage.syncing !== null}
           />
         </div>
       </header>
 
+      <SyncAlerts storage={secureStorage} />
+
       <section className="import-status" aria-label="Import" aria-live="polite">
         {importState.status === "running" && (
           <div className="import-line">
-            <p>{importProgressMessage(importState.progress)}</p>
+            <p>{importState.message}</p>
             {importState.batchId && (
               <button
                 type="button"
@@ -874,6 +934,7 @@ function Chat() {
             storage={secureStorage}
             importing={importing || chatBusy}
             onAddFiles={() => void addFitFiles()}
+            onImportExport={(source) => void importProviderExport(source)}
             suggestions={SUGGESTIONS}
             canSend={canSend}
             onAsk={(text) => void sendMessage(text, false)}
