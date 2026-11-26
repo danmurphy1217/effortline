@@ -58,13 +58,13 @@ The founder drew this line on 2026-11-16. It comes before the M1 exit gate; libr
 | --- | --- | --- |
 | Installs and runs on a clean Mac | Signed, notarized build ([M1-18](#m1-18-about-screen-and-release-readiness), part) | Planned |
 | No-liability statement | The line under the message box; the founder reviews its wording ([M1-9](#m1-9-coaching-with-a-no-liability-statement)) | Partial |
-| Licenses | Published GPLv3 source and an in-app license list ([M1-18](#m1-18-about-screen-and-release-readiness), part) | Planned |
+| Licenses | Published GPLv3 source and an in-app license list ([M1-18](#m1-18-about-screen-and-release-readiness), part) | Partial: More > Licenses lists Effortline's GPLv3 text and every shipped dependency's license; the founder reviews it, and the source is not published yet |
 | Real files work | [M1-17](#m1-17-real-device-coverage-check) | Planned |
-| Delete everything | Delete the library and its Keychain key ([M1-16](#m1-16-export-and-delete-any-data), part) | Planned |
+| Delete everything | Delete the library and its Keychain key ([M1-16](#m1-16-export-and-delete-any-data), part) | Built (More > Delete everything); to test on a clean Mac |
 | Chat quality floor | The evaluation on the pinned models | Measured on the latest runs; recheck on the release build |
 | Diagnostics audit | The [pre-release gate](../engineering/delivery.md#pre-release-gate) | Passed for the chat MVP; recheck on the release build |
-| Send feedback | An email draft to the founder's chosen address | Planned |
-| Garmin and COROS in one step | Sign-in check, then sync, zip and folder import | Planned |
+| Send feedback | An email draft to the founder's chosen address | Built (More > Get help, and Report on a sync problem) |
+| Garmin and COROS in one step | Sign-in check, then sync, zip and folder import | Built: sync on launch, hourly, and with Sync now; sync problems in a banner; zip and folder import of exports. To test on a clean Mac |
 
 ### M1 status on `main` (commit `ca46e8d`)
 
