@@ -102,6 +102,12 @@ impl RemoteModelId {
         }
     }
 
+    /// Whether the model rejects a request with no reasoning, so a decision asks for the least it
+    /// accepts: GPT-6.1 Sol starts at "low".
+    pub(crate) fn requires_reasoning(self) -> bool {
+        matches!(self, Self::Gpt61Sol)
+    }
+
     /// The lab's own short label for the model, or the shortest faithful cut of its description
     /// (founder, 2026-11-14).
     pub(crate) fn detail(self) -> &'static str {
@@ -145,6 +151,7 @@ pub(crate) struct RemoteChatModel {
     provider: Provider,
     api_key: String,
     model: String,
+    requires_reasoning: bool,
     agent: ureq::Agent,
     /// What a provider needs back from a model call that ended in tool calls, such as its
     /// reasoning, keyed by the first tool call's ID. It lasts for one chat turn.
@@ -181,7 +188,9 @@ struct ErrorBody {
 
 impl RemoteChatModel {
     pub(crate) fn new(api_key: String, model: RemoteModelId) -> Self {
-        Self::named(api_key, model.provider(), model.api_id())
+        let mut chat = Self::named(api_key, model.provider(), model.api_id());
+        chat.requires_reasoning = model.requires_reasoning();
+        chat
     }
 
     fn named(api_key: String, provider: Provider, model: &str) -> Self {
@@ -189,6 +198,7 @@ impl RemoteChatModel {
             provider,
             api_key,
             model: model.to_owned(),
+            requires_reasoning: false,
             agent: ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build(),
             replays: Mutex::new(HashMap::new()),
         }
@@ -260,7 +270,12 @@ impl RemoteChatModel {
             .map_err(|_| RemoteModelError::InvalidRequest)?;
         let (output, _) = match self.provider {
             Provider::OpenAi => {
-                let body = openai::decision_request(&self.model, decision, &schema)?;
+                let body = openai::decision_request(
+                    &self.model,
+                    decision,
+                    &schema,
+                    self.requires_reasoning,
+                )?;
                 openai::output(&self.post(OPENAI_RESPONSES_URL, &body)?)?
             }
             Provider::Anthropic => {
@@ -409,8 +424,8 @@ mod openai {
         None,
     }
 
-    /// A decision: one input, an answer in a strict JSON schema, and no reasoning, which keeps it
-    /// fast.
+    /// A decision: one input, an answer in a strict JSON schema, and no reasoning, or the least
+    /// the model accepts, which keeps it fast.
     #[derive(Serialize)]
     struct DecisionRequest<'a> {
         model: &'a str,
@@ -450,12 +465,14 @@ mod openai {
     #[serde(rename_all = "lowercase")]
     enum ReasoningEffort {
         None,
+        Low,
     }
 
     pub(super) fn decision_request(
         model: &str,
         decision: &crate::decision::Decision,
         schema: &RawValue,
+        requires_reasoning: bool,
     ) -> Result<String, RemoteModelError> {
         serde_json::to_string(&DecisionRequest {
             model,
@@ -473,7 +490,11 @@ mod openai {
                 },
             },
             reasoning: ReasoningConfig {
-                effort: ReasoningEffort::None,
+                effort: if requires_reasoning {
+                    ReasoningEffort::Low
+                } else {
+                    ReasoningEffort::None
+                },
             },
             store: false,
         })
@@ -1189,12 +1210,20 @@ mod tests {
         let decision = crate::decision::reply_gate(Some("You ran 12 km."), "thanks");
         let schema = RawValue::from_string(decision.schema.into()).unwrap();
         let openai: serde_json::Value = serde_json::from_str(
-            &openai::decision_request("gpt-6.1-terra", &decision, &schema).unwrap(),
+            &openai::decision_request("gpt-6.1-terra", &decision, &schema, false).unwrap(),
         )
         .unwrap();
         assert_eq!(openai["text"]["format"]["type"], "json_schema");
         assert_eq!(openai["text"]["format"]["strict"], true);
         assert_eq!(openai["reasoning"]["effort"], "none");
+        // GPT-6.1 Sol rejects "none", which left the gate erroring and every "thanks" answered.
+        assert!(RemoteModelId::Gpt61Sol.requires_reasoning());
+        assert!(!RemoteModelId::Gpt61Terra.requires_reasoning());
+        let sol: serde_json::Value = serde_json::from_str(
+            &openai::decision_request("gpt-6.1-sol", &decision, &schema, true).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sol["reasoning"]["effort"], "low");
         assert_eq!(openai["store"], false);
         assert_eq!(openai["input"][0]["role"], "user");
         let anthropic: serde_json::Value = serde_json::from_str(
