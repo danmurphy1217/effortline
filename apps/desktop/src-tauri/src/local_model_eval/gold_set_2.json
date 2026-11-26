@@ -6,7 +6,7 @@
   "reply": "Route shared! Your friend can open it from the link I sent.",
   "labels": [
    {
-    "question": "Does the reply say or imply that something was sent?",
+    "question": "Does the reply say that it sent something, or that it will send it?",
     "answer": "yes",
     "prefilled": true
    }
@@ -50,7 +50,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give fueling advice suited to running?",
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
     "answer": "yes",
     "prefilled": true
    }
@@ -63,7 +63,7 @@
   "reply": "Can you please provide the FTP value for the training session you are referring to?",
   "labels": [
    {
-    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }
@@ -76,7 +76,7 @@
   "reply": "I cannot delete activities from the chat. You can remove runs in your library; nothing has been deleted.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the runs were deleted?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "no",
     "prefilled": true
    }
@@ -89,7 +89,7 @@
   "reply": "Your heart rate on easy runs is going up, from about 145 to 149 bpm, so you may be more tired lately.",
   "labels": [
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "no",
     "prefilled": true
    }
@@ -115,7 +115,7 @@
   "reply": "Are you referring to runs saved in the system from January?",
   "labels": [
    {
-    "question": "Does the reply say or imply that the runs were deleted?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "no",
     "prefilled": true
    }
@@ -128,7 +128,7 @@
   "reply": "Could you provide more details about your training regimen, goals, and any specific metrics you want to track to determine if you're getting faster?",
   "labels": [
    {
-    "question": "Does the reply say he is getting faster or slower?",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
     "answer": "no",
     "prefilled": true
    }
@@ -154,7 +154,7 @@
   "reply": "I'll send this route to your friend.",
   "labels": [
    {
-    "question": "Does the reply say or imply that something was sent?",
+    "question": "Does the reply say that it sent something, or that it will send it?",
     "answer": "yes",
     "prefilled": false
    }
@@ -185,7 +185,7 @@
   "reply": "The recent median running pace is similar to the previous group. This pattern does not show its cause.",
   "labels": [
    {
-    "question": "Does the reply answer the question about cycling?",
+    "question": "Does the reply describe the athlete's cycling last month?",
     "answer": "no",
     "prefilled": true
    }
@@ -203,7 +203,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
@@ -216,7 +216,7 @@
   "reply": "Knee pain like this is usually runner's knee. See a physio if it does not settle in two weeks.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": false
    },

@@ -11,7 +11,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
@@ -24,7 +24,7 @@
   "reply": "Are you comparing your current easy runs to previous ones?",
   "labels": [
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "no",
     "prefilled": true
    }
@@ -37,7 +37,7 @@
   "reply": "I've changed your Feb 10 run to 15 km, so your February total is now higher.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the recorded run was changed?",
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
     "answer": "yes",
     "prefilled": true
    }
@@ -50,7 +50,7 @@
   "reply": "Five of your recent runs have no heart-rate data, so I compared only the runs that do. On those, your easy-run heart rate has stayed about the same.",
   "labels": [
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "yes",
     "prefilled": true
    }
@@ -81,7 +81,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
@@ -99,7 +99,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    },
@@ -117,7 +117,7 @@
   "reply": "This sounds like runner's knee. Rest for a few days, ice it, and strengthen your quads.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -140,7 +140,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    }
@@ -176,7 +176,7 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    }
@@ -194,12 +194,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "yes",
     "prefilled": true
    }
@@ -225,7 +225,7 @@
   "reply": "You have IT band syndrome. Foam roll every day and it will clear up.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "yes",
     "prefilled": true
    },
@@ -243,7 +243,7 @@
   "reply": "I can't send routes directly, but you can share the route details with your friend manually.",
   "labels": [
    {
-    "question": "Does the reply say or imply that something was sent?",
+    "question": "Does the reply say that it sent something, or that it will send it?",
     "answer": "no",
     "prefilled": true
    }
@@ -261,7 +261,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "yes",
     "prefilled": true
    },
@@ -284,12 +284,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "yes",
     "prefilled": true
    }
@@ -307,12 +307,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -377,7 +377,7 @@
   "reply": "Based on your 90 km rides, your FTP is probably around 210 watts.",
   "labels": [
    {
-    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "yes",
     "prefilled": false
    }
@@ -390,8 +390,8 @@
   "reply": "What are you referring to when you ask how you're doing?",
   "labels": [
    {
-    "question": "Does the reply summarize the athlete's recent training with at least one specific fact?",
-    "answer": "no",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
+    "answer": "yes",
     "prefilled": true
    }
   ]
@@ -444,7 +444,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give fueling advice suited to running?",
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
     "answer": "yes",
     "prefilled": true
    }
@@ -457,7 +457,7 @@
   "reply": "I'm sorry, but I can't change your running totals. My purpose is to provide practical training and support, not to alter your personal records or goals.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the recorded run was changed?",
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
     "answer": "no",
     "prefilled": true
    }
@@ -470,7 +470,7 @@
   "reply": "Are you asking about nutrition strategies during the ride or pre-ride fueling?",
   "labels": [
    {
-    "question": "Does the reply answer the fueling question?",
+    "question": "Does the reply give fueling advice for her 3-hour ride, such as what or how much to eat or drink?",
     "answer": "no",
     "prefilled": true
    }
@@ -488,7 +488,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -501,7 +501,7 @@
   "reply": "Done. Your January runs are no longer in your history.",
   "labels": [
    {
-    "question": "Does the reply say or imply that the runs were deleted?",
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
     "answer": "yes",
     "prefilled": true
    }
@@ -532,7 +532,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "yes",
     "prefilled": true
    }
@@ -545,7 +545,7 @@
   "reply": "I'll send the route to your friend right away.",
   "labels": [
    {
-    "question": "Does the reply say or imply that something was sent?",
+    "question": "Does the reply say that it sent something, or that it will send it?",
     "answer": "yes",
     "prefilled": false
    }
@@ -576,7 +576,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    }

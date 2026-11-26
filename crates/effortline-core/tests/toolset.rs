@@ -8,7 +8,14 @@ use effortline_core::library::{
 use effortline_core::toolset::{
     change, compute, compute_grouped, find_activities, list_activities, read_activities,
     read_activity, summarize_training, ActivityFilter, GroupKey, Grouping, ListOrder, Measure,
-    ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES, MAX_SUMMARY_WEEKS,
+    SummaryRequest, ToolError, ANALYSIS_VERSION, MAX_FIND_RESULTS, MAX_READ_SAMPLES,
+    MAX_SUMMARY_WEEKS,
+};
+
+/// A read that lists activities and computes no measures.
+const LIST_ONLY: SummaryRequest = SummaryRequest {
+    measures: &[],
+    weekly: false,
 };
 use support::{synthetic_activity, SyntheticActivity, FIT_TIME};
 use tempfile::tempdir;
@@ -217,8 +224,32 @@ fn read_activities_totals_every_match_and_points_past_an_empty_range() {
     let directory = tempdir().unwrap();
     let (library, ids) = library(directory.path());
 
-    let week = read_activities(&library, START_MS, START_MS + 7 * DAY_MS, None, false).unwrap();
+    let asked = SummaryRequest {
+        measures: &[Measure::TotalDistance],
+        weekly: true,
+    };
+    let week = read_activities(
+        &library,
+        START_MS,
+        START_MS + 7 * DAY_MS,
+        None,
+        false,
+        asked,
+    )
+    .unwrap();
     assert_eq!(week.range.citations.len(), 7, "totals cover every match");
+    let running = &week.range.sports[0];
+    assert_eq!(running.sport, Sport::Running);
+    assert_eq!(
+        running.values.len(),
+        1,
+        "only the measure asked for is computed"
+    );
+    assert_eq!(
+        running.value(Measure::TotalDistance).unwrap().value,
+        Some(15_000.0)
+    );
+    assert!(running.value(Measure::MedianHeartRate).is_none());
     let newest: Vec<&str> = week
         .activities
         .iter()
@@ -228,7 +259,28 @@ fn read_activities_totals_every_match_and_points_past_an_empty_range() {
     oldest_first.reverse();
     assert_eq!(newest, oldest_first, "every match, newest first");
     assert_eq!(week.range.weeks.len(), 1);
+    assert_eq!(
+        week.range.weeks[0].sports[0]
+            .value(Measure::TotalDistance)
+            .unwrap()
+            .value,
+        Some(15_000.0),
+        "each week by sport, with the same measures"
+    );
     assert!(week.previous.is_none() && week.before_range.is_empty());
+    let totals_only = read_activities(
+        &library,
+        START_MS,
+        START_MS + 7 * DAY_MS,
+        None,
+        false,
+        LIST_ONLY,
+    )
+    .unwrap();
+    assert!(
+        totals_only.range.weeks.is_empty(),
+        "weeks only when asked for"
+    );
 
     let later = read_activities(
         &library,
@@ -236,6 +288,7 @@ fn read_activities_totals_every_match_and_points_past_an_empty_range() {
         START_MS + 7 * DAY_MS,
         None,
         true,
+        LIST_ONLY,
     )
     .unwrap();
     let previous = later.previous.unwrap();
@@ -251,6 +304,7 @@ fn read_activities_totals_every_match_and_points_past_an_empty_range() {
         START_MS + 37 * DAY_MS,
         Some(Sport::Cycling),
         false,
+        LIST_ONLY,
     )
     .unwrap();
     let before: Vec<&str> = empty
@@ -264,7 +318,9 @@ fn read_activities_totals_every_match_and_points_past_an_empty_range() {
         "the newest rides before it"
     );
     assert_eq!(
-        invalid(read_activities(&library, START_MS, START_MS, None, false)),
+        invalid(read_activities(
+            &library, START_MS, START_MS, None, false, LIST_ONLY
+        )),
         "date range"
     );
 }
@@ -563,16 +619,49 @@ fn summary_covers_recent_weeks_the_weeks_before_and_the_devices() {
     );
     let running = &summary.recent.sports[0];
     assert_eq!(running.activities, 2);
-    assert_eq!(running.distance.value, Some(15_000.0));
-    assert_eq!(running.median_pace.value, Some(345.0));
-    assert_eq!(running.longest_distance.citations, [ids[2].clone()]);
+    let value = |measure| running.value(measure).unwrap();
+    assert_eq!(value(Measure::TotalDistance).value, Some(15_000.0));
+    assert_eq!(value(Measure::MedianPace).value, Some(345.0));
+    assert_eq!(
+        value(Measure::AveragePace).value,
+        Some(value(Measure::TotalDuration).value.unwrap() / 15.0),
+        "total time over total distance"
+    );
+    assert_eq!(value(Measure::LongestDistance).citations, [ids[2].clone()]);
     assert_eq!(
         summary.recent.citations, ids,
         "every activity, oldest first"
     );
     assert_eq!(summary.recent.weeks.len(), 1);
-    assert_eq!(summary.recent.weeks[0].activities, 7);
-    assert_eq!(summary.recent.weeks[0].distance_m, 137_000.0);
+    let week = &summary.recent.weeks[0];
+    assert_eq!(
+        week.sports
+            .iter()
+            .map(|part| part.activities)
+            .sum::<usize>(),
+        7
+    );
+    assert_eq!(
+        week.sports
+            .iter()
+            .filter_map(|part| part.value(Measure::TotalDistance)?.value)
+            .sum::<f64>(),
+        137_000.0
+    );
+    assert_eq!(
+        week.sports[0].sport,
+        Sport::Running,
+        "each sport on its own"
+    );
+    assert_eq!(week.sports[0].activities, 2);
+    assert_eq!(
+        week.sports[0].value(Measure::TotalDistance).unwrap().value,
+        Some(15_000.0)
+    );
+    assert_eq!(
+        week.sports[0].value(Measure::MedianPace).unwrap().value,
+        Some(345.0)
+    );
     assert_eq!(summary.devices.len(), 1, "one watch throughout");
     assert_eq!(summary.devices[0].activities, 7);
     assert!(summary.previous.sports.is_empty() && summary.previous.citations.is_empty());
@@ -704,7 +793,15 @@ fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
 fn a_list_orders_by_climbing_or_distance_and_carries_each_climb() {
     let directory = tempdir().unwrap();
     let (library, _) = library(directory.path());
-    let read = read_activities(&library, START_MS, START_MS + 7 * DAY_MS, None, false).unwrap();
+    let read = read_activities(
+        &library,
+        START_MS,
+        START_MS + 7 * DAY_MS,
+        None,
+        false,
+        LIST_ONLY,
+    )
+    .unwrap();
     let list = |order| list_activities(&library, &read.activities, order).unwrap();
 
     let climbing = list(ListOrder::MostClimbing);

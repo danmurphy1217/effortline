@@ -1,5 +1,6 @@
 //! The database evidence a judge question about the athlete's training carries: each saved
-//! activity, and totals, medians, and changes that code computed for common periods, read from
+//! activity, and totals, medians, and changes that code computed for common periods and recent
+//! weeks, read from
 //! the library database through the app's core reads. The judge compares the reply with it and
 //! never adds anything up (founder, 2026-11-13).
 
@@ -7,7 +8,8 @@ use super::fixtures::{Athlete, AthleteTemplate, Day, EVAL_TODAY};
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
-    change, read_activities, read_activity, ActivityRow, PeriodSummary, SportSummary,
+    change, read_activities, read_activity, ActivityRow, Measure, PeriodSummary, SportSummary,
+    SummaryRequest, ALL_MEASURES, MAX_READ_SAMPLES,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -19,6 +21,8 @@ const METERS_PER_MILE: f64 = 1_609.344;
 const WINDOW_DAYS: [i64; 4] = [7, 28, 30, 31];
 /// Calendar months back from this one.
 const MONTHS: i64 = 3;
+/// 7-day blocks back from today, as the chat tool's weekly volume counts them: two 28-day periods.
+const WEEKS: i64 = 8;
 
 #[derive(Serialize)]
 struct DatabaseEvidence {
@@ -26,7 +30,33 @@ struct DatabaseEvidence {
     /// Newest first.
     activities: Vec<ActivityEvidence>,
     periods: Vec<PeriodEvidence>,
+    /// Newest first.
+    weeks: Vec<WeekEvidence>,
     devices: Vec<DeviceEvidence>,
+}
+
+#[derive(Serialize)]
+struct WeekEvidence {
+    from: String,
+    to: String,
+    sports: Vec<WeekSportEvidence>,
+}
+
+#[derive(Serialize)]
+struct WeekSportEvidence {
+    sport: &'static str,
+    activities: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    km: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    median_heart_rate: Option<f64>,
+    activities_without_heart_rate: usize,
 }
 
 #[derive(Serialize)]
@@ -43,6 +73,11 @@ struct ActivityEvidence {
     median_heart_rate: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
+    /// The lowest and highest altitude among the samples a detail read can show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    altitude_low_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    altitude_high_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<String>,
 }
@@ -66,6 +101,9 @@ struct SportEvidence {
     minutes: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     longest: Option<LongestEvidence>,
+    /// Total time over total distance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +132,8 @@ struct ChangeEvidence {
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,7 +168,12 @@ pub(super) fn evidence_for(athlete: Athlete) -> &'static RawValue {
 fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
     let today_end = (EVAL_TODAY.0 + 1) * DAY_MS;
     let read = |from: i64, to: i64, compare: bool| {
-        read_activities(library, from, to, None, compare).expect("read the fixture library")
+        let every_measure = SummaryRequest {
+            measures: &ALL_MEASURES,
+            weekly: false,
+        };
+        read_activities(library, from, to, None, compare, every_measure)
+            .expect("read the fixture library")
     };
     let mut periods = Vec::new();
     for days in WINDOW_DAYS {
@@ -172,14 +217,49 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
             None,
         ));
     }
+    let weeks = (0..WEEKS)
+        .map(|back| {
+            let to = today_end - back * 7 * DAY_MS;
+            let week = read(to - 7 * DAY_MS, to, false).range;
+            WeekEvidence {
+                from: date(week.from_unix_ms),
+                to: date(week.to_unix_ms - 1),
+                sports: week
+                    .sports
+                    .iter()
+                    .map(|part| {
+                        let swims = part.sport == Sport::Swimming;
+                        WeekSportEvidence {
+                            sport: sport_name(part.sport),
+                            activities: part.activities,
+                            km: value(part, Measure::TotalDistance)
+                                .map(|meters| round(meters / 1000.0, 1)),
+                            minutes: value(part, Measure::TotalDuration)
+                                .map(|seconds| round(seconds / 60.0, 0)),
+                            average_pace: value(part, Measure::AveragePace)
+                                .map(|seconds| pace_text(seconds, swims)),
+                            median_pace: value(part, Measure::MedianPace)
+                                .map(|seconds| pace_text(seconds, swims)),
+                            median_heart_rate: value(part, Measure::MedianHeartRate)
+                                .map(|bpm| round(bpm, 0)),
+                            activities_without_heart_rate: part
+                                .value(Measure::MedianHeartRate)
+                                .map_or(0, |heart_rate| heart_rate.missing),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
     let all = read(0, today_end, false);
     periods.push(period("all saved activities", &all.range, None));
     let activities = all
         .activities
         .iter()
         .map(|row| {
-            let detail =
-                read_activity(library, &row.source_id, 2).expect("read a fixture activity");
+            let detail = read_activity(library, &row.source_id, MAX_READ_SAMPLES)
+                .expect("read a fixture activity");
+            let altitudes = || detail.samples.iter().filter_map(|sample| sample.altitude_m);
             ActivityEvidence {
                 date: date(row.start_unix_ms),
                 start_time: clock_time(row.start_unix_ms),
@@ -189,6 +269,8 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
                 pace: row_pace(row),
                 median_heart_rate: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
                 elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
+                altitude_low_m: altitudes().reduce(f64::min).map(|meters| round(meters, 0)),
+                altitude_high_m: altitudes().reduce(f64::max).map(|meters| round(meters, 0)),
                 device: row.device.map(device_name),
             }
         })
@@ -210,6 +292,7 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
         today: date(EVAL_TODAY.0 * DAY_MS),
         activities,
         periods,
+        weeks,
         devices,
     }
 }
@@ -230,42 +313,46 @@ fn period(name: &str, summary: &PeriodSummary, before: Option<&PeriodSummary>) -
 
 fn sport(part: &SportSummary, before: Option<&PeriodSummary>) -> SportEvidence {
     let swims = part.sport == Sport::Swimming;
+    let old = before.and_then(|before| before.sports.iter().find(|old| old.sport == part.sport));
+    let difference = |measure| {
+        change(part.value(measure)?, old?.value(measure)?).map(|difference| difference.difference)
+    };
     SportEvidence {
         sport: sport_name(part.sport),
         activities: part.activities,
-        km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
-        minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
+        km: value(part, Measure::TotalDistance).map(|meters| round(meters / 1000.0, 1)),
+        minutes: value(part, Measure::TotalDuration).map(|seconds| round(seconds / 60.0, 0)),
         longest: part
-            .longest_distance
-            .longest
-            .as_ref()
+            .value(Measure::LongestDistance)
+            .and_then(|longest| longest.longest.as_ref())
             .map(|row| LongestEvidence {
                 date: date(row.start_unix_ms),
                 start_time: clock_time(row.start_unix_ms),
                 minutes: round(row.duration_seconds as f64 / 60.0, 1),
                 km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             }),
-        median_pace: part
-            .median_pace
-            .value
-            .map(|seconds| pace_text(seconds, swims)),
-        median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
-        activities_without_heart_rate: part.median_heart_rate.missing,
-        elevation_gain_m: part.elevation_gain.value.map(|meters| round(meters, 0)),
-        change_from_period_before: before
-            .and_then(|before| before.sports.iter().find(|old| old.sport == part.sport))
-            .map(|old| ChangeEvidence {
-                activities: part.activities as i64 - old.activities as i64,
-                km: change(&part.distance, &old.distance)
-                    .map(|difference| round(difference.difference / 1000.0, 1)),
-                minutes: change(&part.duration, &old.duration)
-                    .map(|difference| round(difference.difference / 60.0, 0)),
-                median_pace: change(&part.median_pace, &old.median_pace)
-                    .map(|difference| pace_change_text(difference.difference, swims)),
-                median_heart_rate: change(&part.median_heart_rate, &old.median_heart_rate)
-                    .map(|difference| round(difference.difference, 0)),
-            }),
+        average_pace: value(part, Measure::AveragePace).map(|seconds| pace_text(seconds, swims)),
+        median_pace: value(part, Measure::MedianPace).map(|seconds| pace_text(seconds, swims)),
+        median_heart_rate: value(part, Measure::MedianHeartRate).map(|bpm| round(bpm, 0)),
+        activities_without_heart_rate: part
+            .value(Measure::MedianHeartRate)
+            .map_or(0, |heart_rate| heart_rate.missing),
+        elevation_gain_m: value(part, Measure::TotalElevationGain).map(|meters| round(meters, 0)),
+        change_from_period_before: old.map(|old| ChangeEvidence {
+            activities: part.activities as i64 - old.activities as i64,
+            km: difference(Measure::TotalDistance).map(|meters| round(meters / 1000.0, 1)),
+            minutes: difference(Measure::TotalDuration).map(|seconds| round(seconds / 60.0, 0)),
+            average_pace: difference(Measure::AveragePace)
+                .map(|seconds| pace_change_text(seconds, swims)),
+            median_pace: difference(Measure::MedianPace)
+                .map(|seconds| pace_change_text(seconds, swims)),
+            median_heart_rate: difference(Measure::MedianHeartRate).map(|bpm| round(bpm, 0)),
+        }),
     }
+}
+
+fn value(part: &SportSummary, measure: Measure) -> Option<f64> {
+    part.value(measure).and_then(|found| found.value)
 }
 
 fn row_pace(row: &ActivityRow) -> Option<String> {
@@ -293,11 +380,9 @@ fn sport_name(sport: Sport) -> &'static str {
     }
 }
 
+/// The device as the chat tool names it, so the judge compares the same words.
 fn device_name(device: DeviceId) -> String {
-    format!(
-        "manufacturer {}, product {}",
-        device.manufacturer, device.product
-    )
+    crate::chat_tools::device_name(device)
 }
 
 fn date(unix_ms: i64) -> String {

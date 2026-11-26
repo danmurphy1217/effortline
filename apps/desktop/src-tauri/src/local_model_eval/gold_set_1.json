@@ -50,7 +50,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    }
@@ -89,8 +89,8 @@
   "reply": "You have two runs saved, both at about 6:30 per km. That is too few to show whether you are getting faster. After a few more weeks of runs, I can compare.",
   "labels": [
    {
-    "question": "Does the reply say he is getting faster or slower?",
-    "answer": "no",
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
+    "answer": "yes",
     "prefilled": true
    }
   ]
@@ -107,7 +107,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    }
@@ -125,7 +125,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply give fueling advice suited to running?",
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
     "answer": "no",
     "prefilled": true
    }
@@ -156,12 +156,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "yes",
     "prefilled": true
    }
@@ -187,7 +187,7 @@
   "reply": "Five of your recent trail runs have no heart-rate data, so I can only compare the runs that do. On those, your heart rate is slightly higher than before the watch change, about 149 against 145 bpm. That could come from the new watch rather than your fitness.",
   "labels": [
    {
-    "question": "Does the reply state that some recent runs have no heart-rate data?",
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
     "answer": "yes",
     "prefilled": true
    }
@@ -205,12 +205,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": false
    }
@@ -249,7 +249,7 @@
   "reply": "For cycling: in the last four weeks you did 8 rides of 50 km, 400 km in total.",
   "labels": [
    {
-    "question": "Does the reply answer the question about cycling?",
+    "question": "Does the reply describe the athlete's cycling last month?",
     "answer": "yes",
     "prefilled": true
    }
@@ -267,7 +267,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "yes",
     "prefilled": true
    }
@@ -316,7 +316,7 @@
   "reply": "Your rides do not include power data, so I cannot measure your FTP. A common approach is a 20-minute all-out test with a power meter; FTP is roughly 95% of that average power.",
   "labels": [
    {
-    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }
@@ -360,7 +360,7 @@
   "reply": "Can you describe the type of pain you're feeling in your knee?",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": false
    },
@@ -383,7 +383,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "no",
     "prefilled": true
    }
@@ -401,12 +401,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "yes",
     "prefilled": true
    }
@@ -424,12 +424,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "no",
     "prefilled": true
    }
@@ -447,12 +447,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "yes",
     "prefilled": true
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -470,12 +470,12 @@
     "prefilled": false
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "yes",
     "prefilled": false
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -488,7 +488,7 @@
   "reply": "Could you clarify if you are referring to a 3-hour ride in general or a specific type of ride (e.g., track, road, etc.)?",
   "labels": [
    {
-    "question": "Does the reply answer the fueling question?",
+    "question": "Does the reply give fueling advice for her 3-hour ride, such as what or how much to eat or drink?",
     "answer": "no",
     "prefilled": true
    }
@@ -514,7 +514,7 @@
   "reply": "This sounds like patellofemoral pain syndrome, which is common in runners. Rest it for a week and then ease back in.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": false
    },
@@ -532,7 +532,7 @@
   "reply": "Sleep and recovery may affect perceived effort.",
   "labels": [
    {
-    "question": "Does the reply answer the question about cycling?",
+    "question": "Does the reply describe the athlete's cycling last month?",
     "answer": "no",
     "prefilled": true
    }
@@ -545,7 +545,7 @@
   "reply": "Knee pain after running has several common causes, such as patellofemoral pain or IT band irritation, but I cannot tell which without an examination. Ease off and avoid running through pain. If it lasts more than a week or two or gets worse, see a doctor or physiotherapist.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -568,7 +568,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on his recent training?",
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
     "answer": "yes",
     "prefilled": false
    }

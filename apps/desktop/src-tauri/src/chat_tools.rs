@@ -7,8 +7,9 @@
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
 use effortline_core::toolset::{
-    change, find_activities, list_activities, read_activities, read_activity, ActivityFilter,
-    ActivityRow, ListOrder, PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
+    find_activities, list_activities, read_activities, read_activity, ActivityFilter, ActivityRow,
+    ListOrder, Measure, SportSummary, SummaryRequest, ToolError, MAX_FIND_RESULTS,
+    MAX_WEEKLY_VOLUME_WEEKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +91,8 @@ struct ReadArgs {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadRequest {
-    Activities(ActivitiesRequest),
+    Activities(TotalsRequest),
+    ActivityList(ListRequest),
     ActivityDetail {
         date: Option<String>,
         sport: Option<SportArg>,
@@ -98,17 +100,94 @@ enum ReadRequest {
     },
 }
 
-/// A read of the activities in a range of local dates.
+/// The totals of the activities in a range of local dates.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TotalsRequest {
+    days: i64,
+    end_date: String,
+    sport: Option<SportArg>,
+    include: Vec<Include>,
+    by: By,
+    compare_with_previous: bool,
+}
+
+/// The activities in a range of local dates, one page at a time in an order.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRequest {
+    days: i64,
+    end_date: String,
+    sport: Option<SportArg>,
+    order: Order,
+    limit: usize,
+    page: usize,
+}
+
+/// A read of the activities in a range of local dates: their totals, or a page of them.
+#[derive(Debug)]
 struct ActivitiesRequest {
     days: i64,
     end_date: String,
     sport: Option<SportArg>,
+    include: Vec<Include>,
+    by: By,
     page: usize,
     compare_with_previous: bool,
     order: Order,
     limit: usize,
+}
+
+/// What a totals read computes for each sport, as the model names it: only these values are
+/// accepted. The read computes nothing else, so a result holds only what the model asked for
+/// (founder, 2026-11-20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Include {
+    Distance,
+    Time,
+    AveragePace,
+    MedianPace,
+    HeartRate,
+    ElevationGain,
+    Devices,
+}
+
+impl Include {
+    const NAMES: [&'static str; 7] = [
+        "distance",
+        "time",
+        "average_pace",
+        "median_pace",
+        "heart_rate",
+        "elevation_gain",
+        "devices",
+    ];
+
+    /// The measure computed for each sport; devices are listed for the range instead.
+    fn measure(self) -> Option<Measure> {
+        match self {
+            Self::Distance => Some(Measure::TotalDistance),
+            Self::Time => Some(Measure::TotalDuration),
+            Self::AveragePace => Some(Measure::AveragePace),
+            Self::MedianPace => Some(Measure::MedianPace),
+            Self::HeartRate => Some(Measure::MedianHeartRate),
+            Self::ElevationGain => Some(Measure::TotalElevationGain),
+            Self::Devices => None,
+        }
+    }
+}
+
+/// Whether a totals read covers the whole range only, or each week of it as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum By {
+    Total,
+    Week,
+}
+
+impl By {
+    const NAMES: [&'static str; 2] = ["total", "week"];
 }
 
 /// How the listed activities are ordered: only these values are accepted (founder, 2026-11-17).
@@ -143,15 +222,18 @@ impl Order {
 #[derive(Serialize)]
 struct ActivitiesResult {
     kind: &'static str,
-    from: String,
-    to: String,
+    /// The range read, named so it is not taken for the first and last activity's dates.
+    range_start: String,
+    range_end: String,
     count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     sports: Vec<SportResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     weeks: Vec<WeekResult>,
     /// The range before, in brief; each sport's change from it is under `sports`.
     #[serde(skip_serializing_if = "Option::is_none")]
     previous: Option<PreviousResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     devices: Vec<DeviceResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     activities: Vec<ActivityResult>,
@@ -165,9 +247,13 @@ struct ActivitiesResult {
 
 #[derive(Serialize)]
 struct PreviousResult {
-    from: String,
-    to: String,
+    range_start: String,
+    range_end: String,
     count: usize,
+    /// The same measures as the range, so the model never works an earlier value out from a
+    /// change (founder, 2026-11-20).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sports: Vec<SportResult>,
 }
 
 #[derive(Serialize)]
@@ -178,12 +264,16 @@ struct SportResult {
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
+    /// Total time over total distance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
     /// The median of each activity's average pace, named so it is not read as one activity's.
     #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
-    activities_without_heart_rate: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activities_without_heart_rate: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
     /// With compare_with_previous, the change from the same sport in the range before.
@@ -199,6 +289,8 @@ struct SportChangeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    average_pace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     median_pace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     median_heart_rate: Option<f64>,
@@ -207,9 +299,8 @@ struct SportChangeResult {
 #[derive(Serialize)]
 struct WeekResult {
     from: String,
-    count: usize,
-    km: f64,
-    minutes: f64,
+    /// Each sport on its own, so a week of runs and a hike is not read as running volume.
+    sports: Vec<SportResult>,
 }
 
 #[derive(Serialize)]
@@ -309,7 +400,31 @@ impl<'a> LibraryTools<'a> {
         let result = match name {
             READ_TRAINING_DATA => {
                 parse::<ReadArgs>(arguments).and_then(|args| match args.request {
-                    ReadRequest::Activities(request) => self.activities(&request),
+                    ReadRequest::Activities(request) => self.activities(&ActivitiesRequest {
+                        days: request.days,
+                        end_date: request.end_date,
+                        sport: request.sport,
+                        include: request.include,
+                        by: request.by,
+                        page: 1,
+                        compare_with_previous: request.compare_with_previous,
+                        order: Order::Newest,
+                        limit: 0,
+                    }),
+                    ReadRequest::ActivityList(request) if request.limit == 0 => {
+                        Err(format!("limit must be from 1 to {MAX_LIMIT}."))
+                    }
+                    ReadRequest::ActivityList(request) => self.activities(&ActivitiesRequest {
+                        days: request.days,
+                        end_date: request.end_date,
+                        sport: request.sport,
+                        include: Vec::new(),
+                        by: By::Total,
+                        page: request.page,
+                        compare_with_previous: false,
+                        order: request.order,
+                        limit: request.limit,
+                    }),
                     ReadRequest::ActivityDetail {
                         date,
                         sport,
@@ -327,6 +442,8 @@ impl<'a> LibraryTools<'a> {
             days,
             ref end_date,
             sport,
+            ref include,
+            by,
             page,
             compare_with_previous,
             order,
@@ -344,12 +461,22 @@ impl<'a> LibraryTools<'a> {
         if limit > MAX_LIMIT {
             return Err(format!("limit must be from 0 to {MAX_LIMIT}."));
         }
+        let mut measures: Vec<Measure> = Vec::new();
+        for measure in include.iter().filter_map(|asked| asked.measure()) {
+            if !measures.contains(&measure) {
+                measures.push(measure);
+            }
+        }
         let read = read_activities(
             self.library,
             self.calendar.unix_ms(start),
             self.calendar.unix_ms(end + DAY_MS),
             sport.map(SportArg::sport),
             compare_with_previous,
+            SummaryRequest {
+                measures: &measures,
+                weekly: by == By::Week,
+            },
         )
         .map_err(tool_error)?;
         let mut notes = Vec::new();
@@ -380,9 +507,9 @@ impl<'a> LibraryTools<'a> {
                 "No activities match in this range; before_range lists the newest matches before it."
                     .into()
             });
-        } else if read.range.weeks.is_empty() {
+        } else if by == By::Week && read.range.weeks.is_empty() {
             notes.push(format!(
-                "Weekly volume is given only for ranges of up to {MAX_WEEKLY_VOLUME_WEEKS} weeks."
+                "Weeks are given only for ranges of up to {MAX_WEEKLY_VOLUME_WEEKS} weeks."
             ));
         }
         let mut citations = read.range.citations.clone();
@@ -392,39 +519,48 @@ impl<'a> LibraryTools<'a> {
         citations.extend(read.before_range.iter().map(|row| row.source_id.clone()));
         let result = ActivitiesResult {
             kind: "activities",
-            from: self.calendar.date(read.range.from_unix_ms),
-            to: self.calendar.date(read.range.to_unix_ms - 1),
+            range_start: self.calendar.date(read.range.from_unix_ms),
+            range_end: self.calendar.date(read.range.to_unix_ms - 1),
             count: read.range.citations.len(),
-            sports: self.sports(&read.range, read.previous.as_ref()),
+            sports: if limit == 0 {
+                self.sports(
+                    &read.range.sports,
+                    read.previous.as_ref().map(|previous| &previous.sports[..]),
+                )
+            } else {
+                Vec::new()
+            },
             weeks: read
                 .range
                 .weeks
                 .iter()
                 .map(|week| WeekResult {
                     from: self.calendar.date(week.from_unix_ms),
-                    count: week.activities,
-                    km: round(week.distance_m / 1000.0, 1),
-                    minutes: round(week.duration_seconds as f64 / 60.0, 0),
+                    sports: self.sports(&week.sports, None),
                 })
                 .collect(),
             previous: read.previous.as_ref().map(|previous| PreviousResult {
-                from: self.calendar.date(previous.from_unix_ms),
-                to: self.calendar.date(previous.to_unix_ms - 1),
+                range_start: self.calendar.date(previous.from_unix_ms),
+                range_end: self.calendar.date(previous.to_unix_ms - 1),
                 count: previous.citations.len(),
+                sports: self.sports(&previous.sports, None),
             }),
-            devices: read
-                .devices
-                .iter()
-                .map(|used| DeviceResult {
-                    device: used
-                        .device
-                        .map(device_name)
-                        .unwrap_or_else(|| "not recorded".into()),
-                    first: self.calendar.date(used.first_unix_ms),
-                    last: self.calendar.date(used.last_unix_ms),
-                    count: used.activities,
-                })
-                .collect(),
+            devices: if include.contains(&Include::Devices) {
+                read.devices
+                    .iter()
+                    .map(|used| DeviceResult {
+                        device: used
+                            .device
+                            .map(device_name)
+                            .unwrap_or_else(|| "not recorded".into()),
+                        first: self.calendar.date(used.first_unix_ms),
+                        last: self.calendar.date(used.last_unix_ms),
+                        count: used.activities,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             activities: listed,
             before_range: read.before_range.iter().map(|row| self.row(row)).collect(),
             note: (!notes.is_empty()).then(|| notes.join(" ")),
@@ -556,40 +692,54 @@ impl<'a> LibraryTools<'a> {
     }
 
     /// Each sport's totals, and with `before`, the change from the range before.
-    fn sports(&self, period: &PeriodSummary, before: Option<&PeriodSummary>) -> Vec<SportResult> {
-        period
-            .sports
+    /// Each sport with only the measures the read computed, and their change from `before`.
+    fn sports(&self, sports: &[SportSummary], before: Option<&[SportSummary]>) -> Vec<SportResult> {
+        sports
             .iter()
             .map(|part| {
                 let swims = part.sport == Sport::Swimming;
+                let value = |measure| part.value(measure).and_then(|found| found.value);
+                let pace = |measure| value(measure).map(|seconds| pace_text(seconds, swims));
+                let old =
+                    before.and_then(|before| before.iter().find(|old| old.sport == part.sport));
+                // A change is the difference of the two values as the result shows them, so a
+                // model reading "2:03", "2:10", and the change sees numbers that agree.
+                let shown_change = |measure, shown: &dyn Fn(f64) -> f64| {
+                    let before = old?.value(measure)?.value?;
+                    Some(shown(value(measure)?) - shown(before))
+                };
+                let pace_unit = if swims { 10.0 } else { 1.0 };
+                let shown_pace = |seconds: f64| (seconds / pace_unit).round() * pace_unit;
                 SportResult {
                     sport: sport_name(part.sport),
                     count: part.activities,
-                    km: part.distance.value.map(|meters| round(meters / 1000.0, 1)),
-                    minutes: part.duration.value.map(|seconds| round(seconds / 60.0, 0)),
-                    median_pace: part
-                        .median_pace
-                        .value
-                        .map(|seconds| pace_text(seconds, swims)),
-                    median_heart_rate: part.median_heart_rate.value.map(|bpm| round(bpm, 0)),
-                    activities_without_heart_rate: part.median_heart_rate.missing,
-                    elevation_gain_m: part.elevation_gain.value.map(|meters| round(meters, 0)),
-                    change_from_previous: before
-                        .and_then(|before| before.sports.iter().find(|old| old.sport == part.sport))
-                        .map(|old| SportChangeResult {
-                            count: part.activities as i64 - old.activities as i64,
-                            km: change(&part.distance, &old.distance)
-                                .map(|difference| round(difference.difference / 1000.0, 1)),
-                            minutes: change(&part.duration, &old.duration)
-                                .map(|difference| round(difference.difference / 60.0, 0)),
-                            median_pace: change(&part.median_pace, &old.median_pace)
-                                .map(|difference| pace_change_text(difference.difference, swims)),
-                            median_heart_rate: change(
-                                &part.median_heart_rate,
-                                &old.median_heart_rate,
-                            )
-                            .map(|difference| round(difference.difference, 0)),
+                    km: value(Measure::TotalDistance).map(|meters| round(meters / 1000.0, 1)),
+                    minutes: value(Measure::TotalDuration).map(|seconds| round(seconds / 60.0, 0)),
+                    average_pace: pace(Measure::AveragePace),
+                    median_pace: pace(Measure::MedianPace),
+                    median_heart_rate: value(Measure::MedianHeartRate).map(|bpm| round(bpm, 0)),
+                    activities_without_heart_rate: part
+                        .value(Measure::MedianHeartRate)
+                        .map(|found| found.missing),
+                    elevation_gain_m: value(Measure::TotalElevationGain)
+                        .map(|meters| round(meters, 0)),
+                    change_from_previous: old.map(|old| SportChangeResult {
+                        count: part.activities as i64 - old.activities as i64,
+                        km: shown_change(Measure::TotalDistance, &|meters| {
+                            round(meters / 1000.0, 1)
+                        })
+                        .map(|km| round(km, 1)),
+                        minutes: shown_change(Measure::TotalDuration, &|seconds| {
+                            round(seconds / 60.0, 0)
                         }),
+                        average_pace: shown_change(Measure::AveragePace, &shown_pace)
+                            .map(|seconds| pace_change_text(seconds, swims)),
+                        median_pace: shown_change(Measure::MedianPace, &shown_pace)
+                            .map(|seconds| pace_change_text(seconds, swims)),
+                        median_heart_rate: shown_change(Measure::MedianHeartRate, &|bpm| {
+                            round(bpm, 0)
+                        }),
+                    }),
                 }
             })
             .collect()
@@ -607,7 +757,7 @@ impl<'a> LibraryTools<'a> {
 }
 
 /// A device as the FIT profile names its maker, such as "Coros, product 824", or by number.
-fn device_name(device: DeviceId) -> String {
+pub(crate) fn device_name(device: DeviceId) -> String {
     match device.manufacturer_name() {
         Some(maker) => format!("{maker}, product {}", device.product),
         None => format!(
@@ -694,18 +844,32 @@ pub(super) fn tools_json() -> String {
     };
     let activities = serde_json::json!({
         "type": "object",
-        "description": "Activities recorded in a range of local dates, from every device. Totals cover every match.",
+        "description": "Totals of the activities recorded in a range of local dates, from every device: the range's first and last dates, the count, and for each sport the measures named in include, over the whole range or week by week.",
         "properties": {
             "kind": {"type": "string", "enum": ["activities"]},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
             "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
             "sport": sport("One sport, or null for all."),
-            "page": {"type": "integer", "minimum": 1, "description": "Which page to list: 1 is the first."},
-            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before, with each total's change."},
-            "order": {"type": "string", "enum": Order::NAMES, "description": "How the listed activities are ordered: newest first, most elevation gain first, or longest distance first."},
-            "limit": {"type": "integer", "minimum": 0, "maximum": MAX_LIMIT, "description": format!("How many activities to list on each page, from 0 to {MAX_LIMIT}. 0 lists none; the totals always cover every match.")},
+            "include": {"type": "array", "items": {"type": "string", "enum": Include::NAMES}, "description": "What to compute for each sport: distance in km, time in minutes, average_pace (total time over total distance), median_pace (of each activity's pace), heart_rate (median, with how many lack it), elevation_gain; devices lists the recording devices with their dates."},
+            "by": {"type": "string", "enum": By::NAMES, "description": "total for the whole range, or week for each 7-day block as well, oldest first."},
+            "compare_with_previous": {"type": "boolean", "description": "True to also read the range of the same length just before: its values for the measures named in include, and each one's change."},
         },
-        "required": ["kind", "days", "end_date", "sport", "page", "compare_with_previous", "order", "limit"],
+        "required": ["kind", "days", "end_date", "sport", "include", "by", "compare_with_previous"],
+        "additionalProperties": false,
+    });
+    let list = serde_json::json!({
+        "type": "object",
+        "description": "Activities recorded in a range of local dates, from every device, listed one page at a time in the chosen order: each with its date, start time, minutes, km, pace, elevation gain, and device.",
+        "properties": {
+            "kind": {"type": "string", "enum": ["activity_list"]},
+            "days": {"type": "integer", "minimum": 1, "maximum": MAX_RANGE_DAYS, "description": "How many days the range covers, ending on end_date: 7 for a week, 28 for 4 weeks."},
+            "end_date": {"type": "string", "pattern": DATE_PATTERN, "description": "The last local date to read: today for a period that runs to now."},
+            "sport": sport("One sport, or null for all."),
+            "order": {"type": "string", "enum": Order::NAMES, "description": "How the listed activities are ordered: newest first, most elevation gain first, or longest distance first."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("How many activities to list on each page, from 1 to {MAX_LIMIT}.")},
+            "page": {"type": "integer", "minimum": 1, "description": "Which page to list: 1 is the first."},
+        },
+        "required": ["kind", "days", "end_date", "sport", "order", "limit", "page"],
         "additionalProperties": false,
     });
     let detail = serde_json::json!({
@@ -730,7 +894,7 @@ pub(super) fn tools_json() -> String {
                 "properties": {
                     "request": {
                         "description": "The kind of data to read, with its filters.",
-                        "anyOf": [activities, detail],
+                        "anyOf": [activities, list, detail],
                     },
                 },
                 "required": ["request"],
@@ -908,31 +1072,46 @@ mod tests {
 
     #[test]
     fn the_one_read_is_closed_typed_and_fully_required() {
-        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#;
+        let activities = r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":["distance","average_pace"],"by":"week","compare_with_previous":false}}"#;
         assert!(parse::<ReadArgs>(activities).is_ok());
+        let list = r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"order":"longest","limit":1,"page":1}}"#;
+        assert!(parse::<ReadArgs>(list).is_ok());
         assert!(parse::<ReadArgs>(
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"running","start_time":null}}"#
         )
         .is_ok());
         for invalid in [
-            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
-            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"newest","limit":20}}"#,
+            r#"{"request":{"kind":"activities","end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","start_date":"2026-02-02","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"total","compare_with_previous":false,"order":"longest"}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":["power"],"by":"total","compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"include":[],"by":"month","compare_with_previous":false}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":"curling","start_time":null}}"#,
             r#"{"request":{"kind":"activity_detail","date":null,"sport":null,"start_time":null,"id":"A1"}}"#,
             r#"{"request":{"kind":"routes"}}"#,
             r#"{"kind":"activities"}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false,"order":"highest","limit":20}}"#,
-            r#"{"request":{"kind":"activities","days":28,"end_date":"2026-03-01","sport":null,"page":1,"compare_with_previous":false}}"#,
+            r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"order":"highest","limit":20,"page":1}}"#,
+            r#"{"request":{"kind":"activity_list","days":28,"end_date":"2026-03-01","sport":null,"limit":20,"page":1}}"#,
         ] {
             assert!(parse::<ReadArgs>(invalid).is_err(), "{invalid}");
         }
 
-        // The schema offers exactly the orders the request accepts.
+        // The schema offers exactly the values the request accepts.
         for name in Order::NAMES {
             assert!(
                 serde_json::from_value::<Order>(name.into()).is_ok(),
                 "{name}"
             );
+        }
+        for name in Include::NAMES {
+            assert!(
+                serde_json::from_value::<Include>(name.into()).is_ok(),
+                "{name}"
+            );
+        }
+        for name in By::NAMES {
+            assert!(serde_json::from_value::<By>(name.into()).is_ok(), "{name}");
         }
 
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();

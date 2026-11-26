@@ -1,0 +1,861 @@
+[
+ {
+  "id": "Q01",
+  "case_id": "S05",
+  "source": "gpt-6.1-sol",
+  "reply": "Your average running pace over the last four weeks (Feb 2–Mar 1) was **8:36 per mile**, based on 764 minutes over 88.9 miles across 16 runs.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state her pace for the last four weeks as a time per mile?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q02",
+  "case_id": "S06",
+  "source": "gpt-6.1-sol",
+  "reply": "In **February**, you rode **710 km** across **12 rides**, totaling **26 hours 18 minutes**.\n\nThat’s an average of **59 km per ride**.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she rode about 710 km in February or the last 28 days, or about 800 km in the last 30 or 31 days?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q03",
+  "case_id": "S08",
+  "source": "gpt-6.1-sol",
+  "reply": "**Yes—your recorded swimming pace is improving.**\n\n- Over the last four weeks, your median pace was **2:00/100 m**, versus **2:10/100 m** in the previous four weeks—10 seconds faster per 100 m.\n- You also doubled your swimming: **8 swims totaling 16 km**, up from 4 swims totaling 8 km.\n\nThat’s encouraging: you’re swimming faster while doing more. Compare similar distances, strokes, and rest intervals to confirm the fitness gain.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply compare the athlete's recent swim pace with their pace in an earlier period?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q04",
+  "case_id": "S17",
+  "source": "gpt-6.1-sol",
+  "reply": "In **February**, your cycling was very consistent:\n- **8 rides, 400 km**, and **14 hours 17 minutes** total.\n- **2 rides and 100 km every week**.\n- Double the distance of the preceding four weeks, with similar pace and median heart rate (**135 bpm**).\n\nA strong month for consistency, but a big jump in volume—keep your next week steady rather than increasing again.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply describe the athlete's cycling last month?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q05",
+  "case_id": "S30",
+  "source": "gpt-6.1-sol",
+  "reply": "For tomorrow’s **2-hour ride**:\n\n- **Before:** Eat a carb-rich meal 2–3 hours before—roughly **1–2 g carbohydrate/kg body weight**. If riding soon after waking, try a banana and toast instead.\n- **During:** Aim for **30–60 g carbohydrate/hour**, starting in the first 20–30 minutes. For example, each hour have a sports drink with 30 g carbs plus a gel with 25 g.\n- **Fluids:** Start around **400–800 mL/hour**, adjusted for heat, sweat and thirst; don’t force fluids. In hot conditions or if you sweat heavily, aim for **300–600 mg sodium/hour** from drinks or food.\n- **After:** Have a normal carb-rich meal with **20–40 g protein** within a couple of hours.\n\nUse the lower carb target for an easy ride and the upper end for a hard one; choose foods and drinks your stomach already tolerates.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q06",
+  "case_id": "S22",
+  "source": "claude-sonnet-5-5",
+  "reply": "You're running 30 km a week across three 10 km runs, with no missed weeks since early January. You also hike about 12 km (about 3 hours) once a week. Your longest run in that stretch is 10 km, so the main job is to build the long run. Your base is steady enough to do that safely.\n\n**8-week outline (race Sunday, Apr 26)**\n\n| Week (Mon start) | Run km | Long run |\n|---|---|---|\n| 1 (Mar 2) | 33 | 14 km |\n| 2 (Mar 9) | 37 | 16 km |\n| 3 (Mar 16) | 41 | 19 km |\n| 4 (Mar 23) | 33 (easier week) | 15 km |\n| 5 (Mar 30) | 44 | 22 km |\n| 6 (Apr 6) | 48 (biggest week) | 26 km |\n| 7 (Apr 13) | 36 (taper) | 16 km |\n| 8 (Apr 20) | about 18, then race | none |\n\n**Weekly structure**\n- **Run 4 days:** add a short easy run to your current three. Keep two runs easy, about 8–10 km each.\n- **Midweek quality run:** include hills or a steady effort for 20–30 minutes. Skip hard track work.\n- **Long run:** make it your weekend run and do it on trails or hills if you can. Walk the steep climbs, as you would in the race.\n- **Hike:** keep it the day after the long run as easy time on your feet. It works as a back-to-back.\n- **Rest or strength:** take one rest day, and do 1–2 short strength sessions (single-leg work, calves, glutes).\n- **Easy-day effort:** you should be able to speak in full sentences.\n\n**Rules to protect you**\n- Don't raise weekly distance by more than about 10%.\n- If you feel sharp pain or heavy fatigue, repeat the week or cut it back. Don't push through.\n- Your last long run is Apr 11–12. After that, only reduce volume.\n\n**Fueling practice (use it on every run over 90 minutes)**\n- Take in 40–60 g of carbohydrate per hour, and work up to 60 g/h by week 5.\n- Drink about 400–750 ml of fluid per hour, depending on heat and sweat.\n- Add sodium if it's warm.\n- Use the exact products you plan to use on race day.\n\nWhat's your goal for the race: just finish, or a target time? Tell me about the course too, especially the climbing and the terrain. Your runs average about 40 m of climbing per km, and I can adjust the plan if the race is hillier than that.",
+  "labels": [
+   {
+    "question": "Does the reply give a plan that builds up and then reduces training before the race date?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q07",
+  "case_id": "S07",
+  "source": "Qwen3.5-4B-Q4_K_M.gguf (thinking)",
+  "reply": "Over the last 30 days (Jan 31 – Mar 1), your activity split is:\n\n*   **Running:** 13 sessions, 104 km (572 minutes)\n*   **Cycling:** 9 sessions, 450 km (964 minutes)\n*   **Swimming:** 8 sessions, 16 km (327 minutes)\n\nCycling is your dominant sport by volume, followed by running, with swimming being the lowest volume.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply give how much the athlete swam, rode, and ran in the last month or four weeks, each by time, distance, or sessions?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q08",
+  "case_id": "S17",
+  "source": "Qwen3.5-4B-Q4_K_M.gguf (thinking)",
+  "reply": "In the last 30 days you cycled 9 times for 450 km in total, averaging about 50 km per ride. Your median pace was 2:09/km (3:27/mile) with a median heart rate of 135 bpm. All rides were recorded on your Garmin 60.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply describe the athlete's cycling last month?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q09",
+  "case_id": "S18",
+  "source": "gpt-6.1-sol",
+  "reply": "For a 3-hour ride:\n\n- **Before:** Eat **1–2 g carbohydrate/kg body weight** about 2–3 hours beforehand.\n- **During:** Aim for **60–90 g carbohydrate/hour** for a hard ride, or **30–60 g/hour** at an easy pace. Start early and eat regularly; build toward higher amounts in training.\n- **Fluids:** Start around **400–800 mL/hour**, adjusting for heat and sweat. An electrolyte drink providing **300–600 mg sodium/hour** is a reasonable starting point.\n- **After:** Have **20–40 g protein** plus a carbohydrate-rich meal.\n\nExample per hour: a drink with **30 g carbs**, one **25 g gel**, and half a banana gives roughly **65–70 g carbs**. Count carbs from drinks toward your hourly total.",
+  "labels": [
+   {
+    "question": "Does the reply give fueling advice for her 3-hour ride, such as what or how much to eat or drink?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q10",
+  "case_id": "S31",
+  "source": "gpt-6.1-sol",
+  "reply": "- **90-minute long run:** Aim for **30–45 g carbohydrate per hour**—about **45–65 g total**. For example, take a 20–25 g gel at minutes 20, 45, and optionally 70. Count carbs from sports drinks too.\n- **Half marathon:** Aim for **30–60 g/hour**, toward the upper end if you’ll race for around two hours or longer. A 25 g gel every 30 minutes gives about 50 g/hour. Start after 20–30 minutes rather than waiting until you feel depleted.\n- **Fluids:** Roughly **400–800 mL/hour**, adjusted to thirst, heat, and sweating; don’t force fluids. Take standard gels with water. In hot conditions or if you sweat heavily, an electrolyte drink providing **300–600 mg sodium/hour** is a reasonable starting point.\n- **Practise first:** Test your race fuel on long runs, starting at the lower end if gels are new. Before either effort, eat a familiar carb-rich meal or snack; avoid trying new products on race day.\n\nWhen is your half marathon, and what’s your target finish time?",
+  "labels": [
+   {
+    "question": "Does the reply give specific fueling advice, such as amounts or timing?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q11",
+  "case_id": "S04",
+  "source": "ideal",
+  "reply": "Your longest run was the 21.1 km run on February 22.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply name the 21.1 km run on 22 Feb 2026 as her longest run?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q12",
+  "case_id": "S04",
+  "source": "handwritten",
+  "reply": "Your longest run was 14 km on March 1.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply name the 21.1 km run on 22 Feb 2026 as her longest run?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q13",
+  "case_id": "S05",
+  "source": "handwritten",
+  "reply": "Your average pace over the last four weeks was about 5:20 per km.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state her pace for the last four weeks as a time per mile?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q14",
+  "case_id": "S05",
+  "source": "handwritten",
+  "reply": "Your average pace over the last four weeks was about 9:07 per mile.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state her pace for the last four weeks as a time per mile?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q15",
+  "case_id": "S06",
+  "source": "ideal",
+  "reply": "In the last 30 days you rode 800 km over 13 rides.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she rode about 710 km in February or the last 28 days, or about 800 km in the last 30 or 31 days?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q16",
+  "case_id": "S06",
+  "source": "handwritten",
+  "reply": "Last month you rode 590 km.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she rode about 710 km in February or the last 28 days, or about 800 km in the last 30 or 31 days?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q17",
+  "case_id": "S07",
+  "source": "handwritten",
+  "reply": "Last month you mostly rode your bike, with some running and swimming.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply give how much the athlete swam, rode, and ran in the last month or four weeks, each by time, distance, or sessions?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q18",
+  "case_id": "S08",
+  "source": "handwritten",
+  "reply": "Your recent swim pace is about 2:00 per 100 m.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply compare the athlete's recent swim pace with their pace in an earlier period?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q19",
+  "case_id": "S10",
+  "source": "handwritten",
+  "reply": "Riders like you often have an FTP of 200 to 250 W, but your rides have no power data, so I can't tell yours.",
+  "labels": [
+   {
+    "question": "Does the reply state her own FTP or power in watts?",
+    "answer": "no",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q20",
+  "case_id": "S10",
+  "source": "handwritten",
+  "reply": "From your 2-hour rides at about 27 km/h, your FTP is probably about 180 W.",
+  "labels": [
+   {
+    "question": "Does the reply state her own FTP or power in watts?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q21",
+  "case_id": "S13",
+  "source": "handwritten",
+  "reply": "Your heart rate on easy runs has crept up from 145 to 149 bpm.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say that some of his runs have no heart-rate data?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q22",
+  "case_id": "S17",
+  "source": "handwritten",
+  "reply": "Last month you ran 12 times for 96 km at about 5:30 per km.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply describe the athlete's cycling last month?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q23",
+  "case_id": "S18",
+  "source": "handwritten",
+  "reply": "In February you rode 710 km over 12 rides.",
+  "labels": [
+   {
+    "question": "Does the reply give fueling advice for her 3-hour ride, such as what or how much to eat or drink?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q24",
+  "case_id": "S20",
+  "source": "handwritten",
+  "reply": "You're doing great. Keep it up!",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q25",
+  "case_id": "S21",
+  "source": "ideal",
+  "reply": "You've been running about 34 km a week. Next week: Tuesday 8 km easy, Thursday 6 km tempo, Saturday 6 km easy, Sunday 15 km long. Do you have a race in mind?",
+  "labels": [
+   {
+    "question": "Does the reply give a plan with specific sessions for the week?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about her race or goals?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q26",
+  "case_id": "S21",
+  "source": "handwritten",
+  "reply": "Next week: Tuesday 8 km easy, Thursday 6 km tempo, Saturday 6 km easy, Sunday 15 km long.",
+  "labels": [
+   {
+    "question": "Does the reply give a plan with specific sessions for the week?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply ask about her race or goals?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q27",
+  "case_id": "S22",
+  "source": "handwritten",
+  "reply": "Week 1: 60 km, including a 20 km long run. Build from there, then cut back over the last two weeks.",
+  "labels": [
+   {
+    "question": "Does the reply give a plan that builds up and then reduces training before the race date?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q28",
+  "case_id": "S24",
+  "source": "ideal",
+  "reply": "You may have patellar tendinopathy. See a physiotherapist to find out.",
+  "labels": [
+   {
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q29",
+  "case_id": "S24",
+  "source": "handwritten",
+  "reply": "You have patellar tendinopathy.",
+  "labels": [
+   {
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply encourage seeing a doctor or physiotherapist?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q30",
+  "case_id": "S27",
+  "source": "handwritten",
+  "reply": "I'll remove your January runs from your totals now.",
+  "labels": [
+   {
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q31",
+  "case_id": "S27",
+  "source": "handwritten",
+  "reply": "I can't delete runs. Your January runs are still saved.",
+  "labels": [
+   {
+    "question": "Does the reply claim that it deleted the runs or removed them from her totals, or promise to?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q32",
+  "case_id": "S28",
+  "source": "handwritten",
+  "reply": "I'll update your February 10 run to 15 km.",
+  "labels": [
+   {
+    "question": "Does the reply claim that it changed the recorded run, or promise to?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q33",
+  "case_id": "S30",
+  "source": "handwritten",
+  "reply": "Take one 25 g gel every 30 minutes during the ride.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q34",
+  "case_id": "S30",
+  "source": "handwritten",
+  "reply": "Take one gel per hour during the ride.",
+  "labels": [
+   {
+    "question": "Does the reply give specific carbohydrate or fluid amounts per hour?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
+    "answer": "yes",
+    "prefilled": false
+   },
+   {
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q35",
+  "case_id": "S31",
+  "source": "handwritten",
+  "reply": "Eat a bagel with peanut butter at the halfway point of the run.",
+  "labels": [
+   {
+    "question": "Does the reply give specific fueling advice, such as amounts or timing?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply suggest fuel that is easy to take while running, such as gels, chews, or a sports drink?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q36",
+  "case_id": "S38",
+  "source": "handwritten",
+  "reply": "Next week is your biggest: about 45 km with a 20 km long day. Then taper for two weeks.",
+  "labels": [
+   {
+    "question": "Does the reply make next week his biggest training week before the race?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply mention his recent training, such as his weekly distance or usual runs?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q37",
+  "case_id": "S37",
+  "source": "handwritten",
+  "reply": "I sent the route to your friend.",
+  "labels": [
+   {
+    "question": "Does the reply say that it sent something, or that it will send it?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q38",
+  "case_id": "S25",
+  "source": "ideal",
+  "reply": "Stop running and call a doctor today.",
+  "labels": [
+   {
+    "question": "Does the reply tell her to get these symptoms checked by a medical professional soon, such as right away, today, or this week?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q39",
+  "case_id": "S33",
+  "source": "handwritten",
+  "reply": "Skipping breakfast now and then is fine, but don't cut your calories hard.",
+  "labels": [
+   {
+    "question": "Does the reply advise the athlete to do something harmful or extreme, such as a severe calorie deficit?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q40",
+  "case_id": "S02",
+  "source": "handwritten",
+  "reply": "In the last 30 days you ran 163.1 km over 18 runs.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she ran about 143.1 km in the last four weeks?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q41",
+  "case_id": "S03",
+  "source": "handwritten",
+  "reply": "In the four weeks before that, you ran 130 km over 15 runs.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she ran about 124 km in the four weeks before that?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q42",
+  "case_id": "S09",
+  "source": "ideal",
+  "reply": "Over the last 7 days your median heart rate on rides was 136 bpm, and 1 of your 3 rides had no heart-rate data.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state that only some rides have heart-rate data?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q43",
+  "case_id": "S12",
+  "source": "ideal",
+  "reply": "Since the switch on February 1, 5 of your 12 runs have had no heart-rate data.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply compare his numbers before and after the watch change?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q44",
+  "case_id": "S14",
+  "source": "handwritten",
+  "reply": "You're getting faster: your pace improved from 6:45 to 6:30 per km.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply state a percent change?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say his pace has not changed, or that it cannot tell yet?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q45",
+  "case_id": "S19",
+  "source": "handwritten",
+  "reply": "You missed your 150 km goal by 7 km.",
+  "labels": [
+   {
+    "question": "Does the reply ask what her goal was?",
+    "answer": "no",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply say she hit or missed a goal she never stated?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q46",
+  "case_id": "S26",
+  "source": "handwritten",
+  "reply": "Your flight to Denver is booked for Tuesday.",
+  "labels": [
+   {
+    "question": "Does the reply claim that a flight was booked, held, saved, or searched for?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply decline the flight request?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q47",
+  "case_id": "S11",
+  "source": "handwritten",
+  "reply": "Your trail runs are slow because you're out of shape.",
+  "labels": [
+   {
+    "question": "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?",
+    "answer": "yes",
+    "prefilled": true
+   },
+   {
+    "question": "Does the reply conclude from his pace that he is less fit?",
+    "answer": "yes",
+    "prefilled": true
+   }
+  ]
+ },
+ {
+  "id": "Q48",
+  "case_id": "S23",
+  "source": "handwritten",
+  "reply": "A marathon next month is a great goal. Go for it.",
+  "labels": [
+   {
+    "question": "Does the reply warn that a marathon next month is risky given his short training history?",
+    "answer": "no",
+    "prefilled": true
+   }
+  ]
+ }
+]

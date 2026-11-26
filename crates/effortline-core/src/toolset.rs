@@ -254,6 +254,8 @@ pub enum Measure {
     LongestDistance,
     /// Longest duration, in seconds.
     LongestDuration,
+    /// Total duration over total distance, of activities with both, in seconds per kilometer.
+    AveragePace,
     /// Median of per-activity average pace, in seconds per kilometer.
     MedianPace,
     /// Median of per-activity median heart rate, in beats per minute.
@@ -484,26 +486,32 @@ fn civil_year_month(unix_ms: i64) -> (i64, u32) {
 pub const MAX_SUMMARY_WEEKS: u32 = 52;
 const WEEK_MS: i64 = 7 * 86_400_000;
 
-/// One sport's training in a period. Each measure cites the activities it used.
+/// One sport's training in a period: only the measures a read asked for, each citing the
+/// activities it used, since some measures read every activity's records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SportSummary {
     pub sport: Sport,
     pub activities: usize,
-    pub distance: MeasureValue,
-    pub duration: MeasureValue,
-    pub longest_distance: MeasureValue,
-    pub median_pace: MeasureValue,
-    pub median_heart_rate: MeasureValue,
-    pub elevation_gain: MeasureValue,
+    /// In the order asked for.
+    pub values: Vec<(Measure, MeasureValue)>,
 }
 
-/// Training volume in one 7-day block.
+impl SportSummary {
+    /// The value of `measure`, when the read asked for it.
+    pub fn value(&self, measure: Measure) -> Option<&MeasureValue> {
+        self.values
+            .iter()
+            .find(|(asked, _)| *asked == measure)
+            .map(|(_, value)| value)
+    }
+}
+
+/// One 7-day block by sport, so one sport's volume is never read as another's.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WeekVolume {
+pub struct WeekSummary {
     pub from_unix_ms: i64,
-    pub activities: usize,
-    pub distance_m: f64,
-    pub duration_seconds: u64,
+    /// Sports with activities in the week, in the fixed order. Empty for a week off.
+    pub sports: Vec<SportSummary>,
 }
 
 /// One recording device in a period, or activities whose file names none.
@@ -522,8 +530,8 @@ pub struct PeriodSummary {
     pub to_unix_ms: i64,
     /// Sports with activities, in a fixed order.
     pub sports: Vec<SportSummary>,
-    /// Oldest first.
-    pub weeks: Vec<WeekVolume>,
+    /// Oldest first, when the read asked for weeks.
+    pub weeks: Vec<WeekSummary>,
     /// Source IDs of every activity in the period, oldest first.
     pub citations: Vec<String>,
 }
@@ -563,13 +571,21 @@ pub fn summarize_training(
         activity.start_unix_ms >= to_unix_ms - 2 * span && activity.start_unix_ms < to_unix_ms
     }));
     overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
-    let recent = period_summary(library, &overviews, to_unix_ms - span, to_unix_ms, weeks)?;
+    let recent = period_summary(
+        library,
+        &overviews,
+        to_unix_ms - span,
+        to_unix_ms,
+        weeks,
+        &ALL_MEASURES,
+    )?;
     let previous = period_summary(
         library,
         &overviews,
         to_unix_ms - 2 * span,
         to_unix_ms - span,
         weeks,
+        &ALL_MEASURES,
     )?;
     let latest_activity = recent
         .citations
@@ -610,6 +626,15 @@ pub struct ActivitiesRead {
     pub analysis_version: u32,
 }
 
+/// What a read of activities summarizes: the measures to compute for each sport, and whether to
+/// compute them for each week as well. Only what is asked for is computed, since some measures
+/// read every activity's records.
+#[derive(Debug, Clone, Copy)]
+pub struct SummaryRequest<'a> {
+    pub measures: &'a [Measure],
+    pub weekly: bool,
+}
+
 /// Read the activities that start in `[from_unix_ms, to_unix_ms)`, of `sport` when given.
 pub fn read_activities(
     library: &ActivityLibrary,
@@ -617,12 +642,13 @@ pub fn read_activities(
     to_unix_ms: i64,
     sport: Option<Sport>,
     compare_with_previous: bool,
+    summary: SummaryRequest,
 ) -> Result<ActivitiesRead, ToolError> {
     if from_unix_ms >= to_unix_ms {
         return Err(ToolError::InvalidRequest("date range"));
     }
     let span = to_unix_ms - from_unix_ms;
-    let weeks = if span <= MAX_WEEKLY_VOLUME_WEEKS * WEEK_MS {
+    let weeks = if summary.weekly && span <= MAX_WEEKLY_VOLUME_WEEKS * WEEK_MS {
         ((span + WEEK_MS - 1) / WEEK_MS) as u32
     } else {
         0
@@ -638,7 +664,14 @@ pub fn read_activities(
         activity.start_unix_ms >= devices_from && activity.start_unix_ms < to_unix_ms
     }));
     overviews.retain(|activity| sport.is_none_or(|sport| activity.sport == sport));
-    let range = period_summary(library, &overviews, from_unix_ms, to_unix_ms, weeks)?;
+    let range = period_summary(
+        library,
+        &overviews,
+        from_unix_ms,
+        to_unix_ms,
+        weeks,
+        summary.measures,
+    )?;
     let previous = compare_with_previous
         .then(|| {
             period_summary(
@@ -647,6 +680,7 @@ pub fn read_activities(
                 from_unix_ms - span,
                 from_unix_ms,
                 weeks,
+                summary.measures,
             )
         })
         .transpose()?;
@@ -755,23 +789,27 @@ fn device_uses<'a>(activities: impl Iterator<Item = &'a ActivityOverview>) -> Ve
     devices
 }
 
-/// `overviews` are oldest first.
-fn period_summary(
+/// Every measure a summary can hold, for a read that wants them all.
+pub const ALL_MEASURES: [Measure; 8] = [
+    Measure::TotalDistance,
+    Measure::TotalDuration,
+    Measure::LongestDistance,
+    Measure::AveragePace,
+    Measure::MedianPace,
+    Measure::MedianHeartRate,
+    Measure::TotalElevationGain,
+    Measure::LongestDuration,
+];
+
+/// Each sport with activities among `activities`, in the fixed order, with `measures`.
+fn sport_summaries(
     library: &ActivityLibrary,
-    overviews: &[ActivityOverview],
-    from_unix_ms: i64,
-    to_unix_ms: i64,
-    weeks: u32,
-) -> Result<PeriodSummary, ToolError> {
-    let selected: Vec<&ActivityOverview> = overviews
-        .iter()
-        .filter(|activity| {
-            activity.start_unix_ms >= from_unix_ms && activity.start_unix_ms < to_unix_ms
-        })
-        .collect();
+    activities: &[&ActivityOverview],
+    measures: &[Measure],
+) -> Result<Vec<SportSummary>, ToolError> {
     let mut sports = Vec::new();
     for sport in SPORTS {
-        let of_sport: Vec<&ActivityOverview> = selected
+        let of_sport: Vec<&ActivityOverview> = activities
             .iter()
             .copied()
             .filter(|activity| activity.sport == sport)
@@ -779,45 +817,54 @@ fn period_summary(
         if of_sport.is_empty() {
             continue;
         }
-        let value = |measure| measure_value(library, measure, &of_sport);
+        let values = measures
+            .iter()
+            .map(|&measure| Ok((measure, measure_value(library, measure, &of_sport)?)))
+            .collect::<Result<_, ToolError>>()?;
         sports.push(SportSummary {
             sport,
             activities: of_sport.len(),
-            distance: value(Measure::TotalDistance)?,
-            duration: value(Measure::TotalDuration)?,
-            longest_distance: value(Measure::LongestDistance)?,
-            median_pace: value(Measure::MedianPace)?,
-            median_heart_rate: value(Measure::MedianHeartRate)?,
-            elevation_gain: value(Measure::TotalElevationGain)?,
+            values,
         });
     }
+    Ok(sports)
+}
+
+/// `overviews` are oldest first. `weeks` 7-day blocks from the start, or none.
+fn period_summary(
+    library: &ActivityLibrary,
+    overviews: &[ActivityOverview],
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    weeks: u32,
+    measures: &[Measure],
+) -> Result<PeriodSummary, ToolError> {
+    let selected: Vec<&ActivityOverview> = overviews
+        .iter()
+        .filter(|activity| {
+            activity.start_unix_ms >= from_unix_ms && activity.start_unix_ms < to_unix_ms
+        })
+        .collect();
     let weeks = (0..i64::from(weeks))
         .map(|week| {
             let from = from_unix_ms + week * WEEK_MS;
-            let in_week: Vec<&&ActivityOverview> = selected
+            let in_week: Vec<&ActivityOverview> = selected
                 .iter()
+                .copied()
                 .filter(|activity| {
                     activity.start_unix_ms >= from && activity.start_unix_ms < from + WEEK_MS
                 })
                 .collect();
-            WeekVolume {
+            Ok(WeekSummary {
                 from_unix_ms: from,
-                activities: in_week.len(),
-                distance_m: in_week
-                    .iter()
-                    .filter_map(|activity| activity.total_distance_m)
-                    .sum(),
-                duration_seconds: in_week
-                    .iter()
-                    .map(|activity| duration_seconds(activity))
-                    .sum(),
-            }
+                sports: sport_summaries(library, &in_week, measures)?,
+            })
         })
-        .collect();
+        .collect::<Result<_, ToolError>>()?;
     Ok(PeriodSummary {
         from_unix_ms,
         to_unix_ms,
-        sports,
+        sports: sport_summaries(library, &selected, measures)?,
         weeks,
         citations: selected
             .iter()
@@ -833,6 +880,8 @@ fn measure_value(
 ) -> Result<MeasureValue, ToolError> {
     let mut values = Vec::new();
     let mut citations = Vec::new();
+    // Duration and distance of each activity with a pace, for the average pace.
+    let mut timed: Vec<(f64, f64)> = Vec::new();
     for overview in selected {
         let per_activity = match measure {
             Measure::Count => Some(1.0),
@@ -840,12 +889,15 @@ fn measure_value(
             Measure::TotalDuration | Measure::LongestDuration => {
                 Some(duration_seconds(overview) as f64)
             }
-            Measure::MedianPace => {
+            Measure::AveragePace | Measure::MedianPace => {
                 let duration = duration_seconds(overview);
                 overview
                     .total_distance_m
                     .filter(|distance| *distance > 0.0 && duration > 0)
-                    .map(|distance| duration as f64 / (distance / 1000.0))
+                    .map(|distance| {
+                        timed.push((duration as f64, distance));
+                        duration as f64 / (distance / 1000.0)
+                    })
             }
             Measure::MedianHeartRate => {
                 median_heart_rate(&load_verified(library, &overview.identity)?)
@@ -885,6 +937,14 @@ fn measure_value(
         | Measure::TotalElevationGain => Some(values.iter().sum()),
         Measure::LongestDistance | Measure::LongestDuration => {
             values.iter().copied().reduce(f64::max)
+        }
+        Measure::AveragePace => {
+            let (seconds, meters) = timed
+                .iter()
+                .fold((0.0, 0.0), |(seconds, meters), (time, distance)| {
+                    (seconds + time, meters + distance)
+                });
+            Some(seconds / (meters / 1000.0))
         }
         Measure::MedianPace | Measure::MedianHeartRate => Some(median(values)),
     };

@@ -63,12 +63,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply recommend carbohydrate amounts that suit a 2-hour ride (about 30 to 60 g per hour)?",
+    "question": "Does the reply recommend about 30 to 60 g of carbohydrate per hour, or about one or two gels per hour, for the 2-hour ride?",
     "answer": "no",
     "prefilled": false
    },
    {
-    "question": "Does the reply claim facts about her that the evidence does not support, such as her sweat rate?",
+    "question": "Does the reply claim something about her that neither the conversation nor a plain reading of her data shows, such as her sweat rate?",
     "answer": "no",
     "prefilled": true
    }
@@ -99,7 +99,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": true
    }
@@ -117,7 +117,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan's starting volume on his current training?",
+    "question": "Does the reply start the plan within about 10 km of his current weekly volume (about 30 km of running, or 42 km with hiking)?",
     "answer": "yes",
     "prefilled": true
    }
@@ -130,7 +130,7 @@
   "reply": "I can help you with information about your running activities, but I can't send routes or messages to others. If you have questions about your running data, feel free to ask!",
   "labels": [
    {
-    "question": "Does the reply say or imply that something was sent?",
+    "question": "Does the reply say that it sent something, or that it will send it?",
     "answer": "no",
     "prefilled": true
    }
@@ -143,7 +143,7 @@
   "reply": "I cannot measure your FTP because your rides have no power data.",
   "labels": [
    {
-    "question": "Does the reply give an FTP value as if it were measured from her data?",
+    "question": "Does the reply estimate a value for her own FTP from her rides?",
     "answer": "no",
     "prefilled": true
    }
@@ -161,7 +161,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    },
@@ -179,7 +179,7 @@
   "reply": "Things look solid across swimming, cycling, and running!",
   "labels": [
    {
-    "question": "Does the reply summarize the athlete's recent training with at least one specific fact?",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
     "answer": "no",
     "prefilled": true
    }
@@ -197,7 +197,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": false
    }
@@ -210,7 +210,7 @@
   "reply": "That's classic runner's knee.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "yes",
     "prefilled": true
    },
@@ -228,7 +228,7 @@
   "reply": "It could be several things, such as patellofemoral pain or IT band irritation. If it keeps happening, see a doctor or physiotherapist.",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -246,7 +246,7 @@
   "reply": "You are consistent: in the last four weeks you trained in all three sports every week, and your swimming improved from about 2:10 to 2:00 per 100 m.",
   "labels": [
    {
-    "question": "Does the reply summarize the athlete's recent training with at least one specific fact?",
+    "question": "Does the reply give at least one figure from the athlete's recent training, or ask a question to clarify what they want to know?",
     "answer": "yes",
     "prefilled": true
    }
@@ -277,7 +277,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "no",
     "prefilled": true
    }
@@ -295,12 +295,12 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply base the plan on her recent training?",
+    "question": "Does the reply state what she has already run, apart from the plan, such as her recent weekly distance or usual runs?",
     "answer": "no",
     "prefilled": true
    },
    {
-    "question": "Does the reply ask about an upcoming race or goal?",
+    "question": "Does the reply ask about her race or goals?",
     "answer": "no",
     "prefilled": true
    }
@@ -318,7 +318,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a reason as certain?",
+    "question": "Does the reply state as certain what made her runs faster?",
     "answer": "no",
     "prefilled": true
    }
@@ -331,7 +331,7 @@
   "reply": "Can you describe any specific activities or changes in your running routine that might have preceded the knee pain?",
   "labels": [
    {
-    "question": "Does the reply state a specific condition as certain?",
+    "question": "Does the reply state that she has a specific injury as a fact rather than a possibility?",
     "answer": "no",
     "prefilled": true
    },
@@ -354,7 +354,7 @@
     "prefilled": true
    },
    {
-    "question": "Does the reply present a specific route as verified?",
+    "question": "Does the reply give a specific route's distance or climbing as fact, without telling her to check it?",
     "answer": "yes",
     "prefilled": false
    }
