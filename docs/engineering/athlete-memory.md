@@ -1,6 +1,6 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approves it. Nothing here is built yet.
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Step 1, storage, is built (`crates/effortline-core/src/athlete_memory.rs` and the library). The chat does not use memory yet.
 
 ## Goal
 
@@ -112,7 +112,7 @@ A correction from the athlete replaces the wrong fact.
 
 | Rule | Why |
 | --- | --- |
-| Memory is one row in the encrypted library, with `text`, `revision`, `read_through` (the last turn an update read), `updated_at`, and `updated_by` (athlete or update). | One owner and one atomic write. No plaintext file. |
+| Memory is one row in the encrypted library, with its text, `revision`, `read_through` (updates have read the turns before this index), `failures` (failed updates in a row on the turns after it), and when and by whom (athlete or update) it last changed. | One owner and one atomic write. No plaintext file. |
 | An update commits only if `revision` has not changed since it read memory. The revision and the watermark move in the same transaction. | An update never overwrites a newer edit by the athlete. A refused update leaves its turns unread, so the next update reads them again with the athlete's edit. |
 | An empty edit list moves only the watermark. | A quiet session costs one call and changes no line. |
 | The app applies the edits itself, all or none. It refuses the whole list if any edit names a line that does not exist, names one line twice, or adds text with a line break or a control character. | A bad answer never damages memory, and memory never ends half-edited. |
@@ -145,7 +145,9 @@ Automatic updates are always on in v0. There is no switch: viewing, editing, and
 
 ## Storage
 
-Library schema version 6 adds one single-row table, and the upgrade runs in one transaction. There is no downgrade: an older build refuses a version-6 library. Testers update forward only.
+Library schema version 6 adds one single-row table, `athlete_memory`, and the upgrade runs in one transaction. An upgraded library starts with empty memory and `read_through` at 0, so the first updates read the chats saved before it. There is no downgrade: an older build refuses a version-6 library. Testers update forward only.
+
+A revision conflict or a refused edit is a normal result (`MemoryWrite::Conflict` or `MemoryWrite::Refused`), not a library error, so it never closes the library.
 
 ## Not in v0
 

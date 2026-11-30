@@ -1,6 +1,7 @@
 //! Storage tests use only synthetic FIT bytes and disposable secrets.
 mod support;
 
+use effortline_core::athlete_memory::{MemoryEdit, MemoryError, MAX_MEMORY_CHARS};
 use effortline_core::conversation::{
     Conversation, ConversationSummary, ConversationTurn, TurnReply,
 };
@@ -8,7 +9,7 @@ use effortline_core::fit_import::import_fit_activity;
 use effortline_core::fit_import::{ActivitySummary, Sport};
 use effortline_core::library::{
     ActivityLibrary, DeviceId, ImportStatus, LibraryError, LibrarySecret, LibrarySecretProvider,
-    SecretUnavailable,
+    MemoryAuthor, MemoryFailure, MemoryWrite, SecretUnavailable,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -224,7 +225,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 6;").unwrap();
+    database.execute_batch("PRAGMA user_version = 7;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -235,7 +236,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
 }
 
@@ -441,6 +442,7 @@ fn downgrade_to_version_1(directory: &std::path::Path) {
              ALTER TABLE activities DROP COLUMN timer_seconds;
              DROP TABLE conversation_turns;
              DROP TABLE conversation_summary;
+             DROP TABLE athlete_memory;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -459,7 +461,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(schema_version(directory.path()), 6);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -530,7 +532,7 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(schema_version(directory.path()), 6);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
@@ -598,12 +600,13 @@ fn a_version_2_library_upgrades_with_an_empty_chat() {
         .execute_batch(
             "DROP TABLE conversation_turns;
              DROP TABLE conversation_summary;
+             DROP TABLE athlete_memory;
              ALTER TABLE activities DROP COLUMN timer_seconds;
              PRAGMA user_version = 2;",
         )
         .unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(schema_version(directory.path()), 6);
     assert_eq!(library.conversation().unwrap(), Conversation::default());
 }
 
@@ -629,12 +632,13 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
     open_test_database(directory.path())
         .execute_batch(
             "ALTER TABLE activities DROP COLUMN timer_seconds;
+             DROP TABLE athlete_memory;
              PRAGMA user_version = 3;",
         )
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(schema_version(directory.path()), 6);
     assert_eq!(
         library.find_activity(&imported.source.identity).unwrap(),
         Some(imported)
@@ -665,11 +669,13 @@ fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
     drop(library);
     // Version 4 had no strength training, so it saved the session as another sport.
     open_test_database(directory.path())
-        .execute_batch("UPDATE activities SET sport = 2; PRAGMA user_version = 4;")
+        .execute_batch(
+            "UPDATE activities SET sport = 2; DROP TABLE athlete_memory; PRAGMA user_version = 4;",
+        )
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(schema_version(directory.path()), 6);
     assert_eq!(
         library.activity_overviews().unwrap()[0].sport,
         Sport::StrengthTraining
@@ -689,4 +695,202 @@ fn a_device_is_named_by_its_maker_from_the_fit_profile() {
     assert_eq!(name(294).as_deref(), Some("Coros"));
     assert_eq!(name(32).as_deref(), Some("Wahoo Fitness"));
     assert_eq!(name(65_000), None, "a number the profile does not name");
+}
+
+fn add_turns(library: &mut ActivityLibrary, count: usize) {
+    let first = library.conversation().unwrap().turns.len();
+    let turns: Vec<_> = (0..count)
+        .map(|_| turn("I sprained my ankle.", TurnReply::Quiet))
+        .collect();
+    library.append_conversation_turns(first, &turns).unwrap();
+}
+
+fn add_line(after: usize, text: &str) -> MemoryEdit {
+    MemoryEdit::Add {
+        after,
+        text: text.to_owned(),
+    }
+}
+
+#[test]
+fn athlete_memory_starts_empty_and_survives_a_reopen() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!(
+        (memory.text.as_str(), memory.revision, memory.read_through),
+        ("", 0, 0)
+    );
+    assert_eq!(
+        library
+            .save_athlete_memory("## Goals\r\n- Marathon in October  \n", 0)
+            .unwrap(),
+        MemoryWrite::Saved { revision: 1 }
+    );
+    drop(library);
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!(memory.text, "## Goals\n- Marathon in October");
+    assert_eq!(memory.revision, 1);
+    assert_eq!(memory.updated_by, Some(MemoryAuthor::Athlete));
+    assert!(memory.updated_at_unix_ms.is_some());
+}
+
+#[test]
+fn a_write_from_a_stale_revision_changes_nothing() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 2);
+    // The athlete edits while an update that read revision 0 is still running.
+    library
+        .save_athlete_memory("## Goals\n- 10K in May", 0)
+        .unwrap();
+    let before = library.athlete_memory().unwrap();
+    assert_eq!(
+        library
+            .commit_memory_update(0, &[add_line(1, "- Half marathon")], 2)
+            .unwrap(),
+        MemoryWrite::Conflict
+    );
+    assert_eq!(
+        library.save_athlete_memory("## Goals", 0).unwrap(),
+        MemoryWrite::Conflict
+    );
+    assert_eq!(
+        library.clear_athlete_memory(0).unwrap(),
+        MemoryWrite::Conflict
+    );
+    assert_eq!(
+        library.athlete_memory().unwrap(),
+        before,
+        "the refused update leaves its turns unread for the next one"
+    );
+}
+
+#[test]
+fn an_update_applies_its_edits_and_moves_past_the_turns_it_read() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 2);
+    assert_eq!(
+        library
+            .commit_memory_update(
+                0,
+                &[add_line(4, "- Left ankle sprain (since 2026-11-16)")],
+                2
+            )
+            .unwrap(),
+        MemoryWrite::Saved { revision: 1 }
+    );
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!(
+        memory.text,
+        "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Left ankle sprain (since 2026-11-16)"
+    );
+    assert_eq!(
+        (memory.read_through, memory.updated_by),
+        (2, Some(MemoryAuthor::Update))
+    );
+
+    add_turns(&mut library, 1);
+    assert_eq!(
+        library.commit_memory_update(1, &[], 3).unwrap(),
+        MemoryWrite::Saved { revision: 1 },
+        "no edits keep the revision"
+    );
+    let unchanged = library.athlete_memory().unwrap();
+    assert_eq!((unchanged.text, unchanged.read_through), (memory.text, 3));
+
+    assert!(matches!(
+        library.commit_memory_update(1, &[], 4),
+        Err(LibraryError::Incomplete)
+    ));
+    assert!(matches!(
+        library.commit_memory_update(1, &[], 2),
+        Err(LibraryError::Incomplete)
+    ));
+}
+
+#[test]
+fn refused_edits_and_text_change_nothing() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 1);
+    let before = library.athlete_memory().unwrap();
+    assert_eq!(
+        library
+            .commit_memory_update(0, &[MemoryEdit::Remove { line: 9 }], 1)
+            .unwrap(),
+        MemoryWrite::Refused(MemoryError::NoSuchLine)
+    );
+    assert_eq!(
+        library
+            .save_athlete_memory(&"x".repeat(MAX_MEMORY_CHARS + 1), 0)
+            .unwrap(),
+        MemoryWrite::Refused(MemoryError::TooLong)
+    );
+    assert_eq!(library.athlete_memory().unwrap(), before);
+}
+
+#[test]
+fn clearing_memory_also_skips_the_chat_so_far() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 3);
+    library
+        .save_athlete_memory("## Goals\n- Marathon", 0)
+        .unwrap();
+    assert_eq!(
+        library.clear_athlete_memory(1).unwrap(),
+        MemoryWrite::Saved { revision: 2 }
+    );
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!((memory.text.as_str(), memory.read_through), ("", 3));
+}
+
+#[test]
+fn the_third_failed_update_skips_its_turns_and_a_success_resets_the_count() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 2);
+    assert_eq!(
+        library.record_memory_update_failure(2).unwrap(),
+        MemoryFailure::Counted { failures: 1 }
+    );
+    library.commit_memory_update(0, &[], 1).unwrap();
+    assert_eq!(library.athlete_memory().unwrap().failures, 0);
+
+    for failures in 1..=2 {
+        assert_eq!(
+            library.record_memory_update_failure(2).unwrap(),
+            MemoryFailure::Counted { failures }
+        );
+    }
+    assert_eq!(
+        library.record_memory_update_failure(2).unwrap(),
+        MemoryFailure::Skipped
+    );
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!((memory.read_through, memory.failures), (2, 0));
+}
+
+#[test]
+fn a_version_5_library_upgrades_with_an_empty_memory_that_reads_the_earlier_chat() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    add_turns(&mut library, 2);
+    drop(library);
+    open_test_database(directory.path())
+        .execute_batch("DROP TABLE athlete_memory; PRAGMA user_version = 5;")
+        .unwrap();
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 6);
+    let memory = library.athlete_memory().unwrap();
+    assert_eq!(
+        (memory.text.as_str(), memory.revision, memory.read_through),
+        ("", 0, 0)
+    );
+    assert_eq!(library.conversation().unwrap().turns.len(), 2);
 }

@@ -1,5 +1,6 @@
 //! Encrypted, local activity storage. The caller owns the library directory and secret source.
 
+use crate::athlete_memory::{apply_edits, check_text, normalize, MemoryEdit, MemoryError};
 use crate::conversation::{Conversation, ConversationSummary, ConversationTurn, TurnReply};
 use crate::fit_import::{
     canonical_sport, import_fit_activity, ActivityData, ActivitySample, ActivitySource,
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const OBJECT_MAGIC: &[u8; 6] = b"ELFIT1";
 const NONCE_BYTES: usize = 24;
 const OBJECT_OVERHEAD: usize = OBJECT_MAGIC.len() + NONCE_BYTES + 16;
@@ -239,6 +240,9 @@ impl ActivityLibrary {
             }
             if existing && version <= 4 {
                 library.upgrade_to_version_5()?;
+            }
+            if existing && version <= 5 {
+                library.upgrade_to_version_6()?;
             }
             Ok(library)
         })
@@ -658,6 +662,16 @@ impl ActivityLibrary {
                 params![hash, sport_code(sport)],
             )?;
         }
+        transaction.execute_batch("PRAGMA user_version = 5;")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Version 6 adds the athlete's memory (D17), which starts empty. Updates start reading at the
+    /// first saved turn, so memory can learn from the chats before it.
+    fn upgrade_to_version_6(&mut self) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        transaction.execute_batch(MEMORY_SCHEMA)?;
         transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         transaction.commit()?;
         Ok(())
@@ -790,6 +804,112 @@ impl ActivityLibrary {
         Ok(())
     }
 
+    /// The athlete's memory as it is saved.
+    pub fn athlete_memory(&self) -> Result<AthleteMemory, LibraryError> {
+        read_memory(&self.database)
+    }
+
+    /// Save memory the athlete wrote. It saves only if no one changed memory since the athlete
+    /// read `expected_revision`, so an edit never overwrites an update it did not see.
+    pub fn save_athlete_memory(
+        &mut self,
+        text: &str,
+        expected_revision: i64,
+    ) -> Result<MemoryWrite, LibraryError> {
+        let text = normalize(text);
+        if let Err(error) = check_text(&text) {
+            return Ok(MemoryWrite::Refused(error));
+        }
+        let transaction = self.database.transaction()?;
+        let memory = read_memory(&transaction)?;
+        if memory.revision != expected_revision {
+            return Ok(MemoryWrite::Conflict);
+        }
+        let revision = write_memory(&transaction, &memory, &text, memory.read_through, "athlete")?;
+        transaction.commit()?;
+        Ok(MemoryWrite::Saved { revision })
+    }
+
+    /// Empty memory at the athlete's request. Updates then start after the newest turn, so the
+    /// chat so far cannot fill it again.
+    pub fn clear_athlete_memory(
+        &mut self,
+        expected_revision: i64,
+    ) -> Result<MemoryWrite, LibraryError> {
+        let transaction = self.database.transaction()?;
+        let memory = read_memory(&transaction)?;
+        if memory.revision != expected_revision {
+            return Ok(MemoryWrite::Conflict);
+        }
+        let turns = turn_count(&transaction)?;
+        let revision = write_memory(&transaction, &memory, "", turns, "athlete")?;
+        transaction.commit()?;
+        Ok(MemoryWrite::Saved { revision })
+    }
+
+    /// Commit an update that read memory at `expected_revision` and the turns before
+    /// `read_through`. Its edits apply all or none. An empty list changes no line and only moves
+    /// `read_through`. A conflict or a refused edit leaves memory and `read_through` as they were.
+    pub fn commit_memory_update(
+        &mut self,
+        expected_revision: i64,
+        edits: &[MemoryEdit],
+        read_through: usize,
+    ) -> Result<MemoryWrite, LibraryError> {
+        let transaction = self.database.transaction()?;
+        let memory = read_memory(&transaction)?;
+        if memory.revision != expected_revision {
+            return Ok(MemoryWrite::Conflict);
+        }
+        if read_through < memory.read_through || read_through > turn_count(&transaction)? {
+            return Err(LibraryError::Incomplete);
+        }
+        let text = match apply_edits(&memory.text, edits) {
+            Ok(text) => text,
+            Err(error) => return Ok(MemoryWrite::Refused(error)),
+        };
+        let revision = if text == memory.text {
+            transaction.execute(
+                "UPDATE athlete_memory SET read_through = ?1, failures = 0 WHERE id = 1",
+                params![read_through as i64],
+            )?;
+            memory.revision
+        } else {
+            write_memory(&transaction, &memory, &text, read_through, "update")?
+        };
+        transaction.commit()?;
+        Ok(MemoryWrite::Saved { revision })
+    }
+
+    /// Count a failed update of the turns after `read_through`. The third failure in a row moves
+    /// `read_through` to `batch_end`, so no batch of turns can block memory forever.
+    pub fn record_memory_update_failure(
+        &mut self,
+        batch_end: usize,
+    ) -> Result<MemoryFailure, LibraryError> {
+        let transaction = self.database.transaction()?;
+        let memory = read_memory(&transaction)?;
+        if batch_end < memory.read_through || batch_end > turn_count(&transaction)? {
+            return Err(LibraryError::Incomplete);
+        }
+        let failures = memory.failures + 1;
+        let outcome = if failures >= MAX_MEMORY_UPDATE_FAILURES {
+            transaction.execute(
+                "UPDATE athlete_memory SET read_through = ?1, failures = 0 WHERE id = 1",
+                params![batch_end as i64],
+            )?;
+            MemoryFailure::Skipped
+        } else {
+            transaction.execute(
+                "UPDATE athlete_memory SET failures = ?1 WHERE id = 1",
+                params![i64::from(failures)],
+            )?;
+            MemoryFailure::Counted { failures }
+        };
+        transaction.commit()?;
+        Ok(outcome)
+    }
+
     fn recover_orphans(&self) -> Result<(), LibraryError> {
         let mut statement = self
             .database
@@ -850,6 +970,20 @@ const CONVERSATION_SCHEMA: &str = "CREATE TABLE conversation_turns (
         turns_covered INTEGER NOT NULL CHECK(turns_covered >= 0)
     );";
 
+/// One row: the memory, its revision, the turns that updates have read, and failed updates on the
+/// turns after those.
+const MEMORY_SCHEMA: &str = "CREATE TABLE athlete_memory (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        memory_text TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision >= 0),
+        read_through INTEGER NOT NULL CHECK(read_through >= 0),
+        failures INTEGER NOT NULL CHECK(failures >= 0),
+        updated_at_unix_ms INTEGER,
+        updated_by TEXT CHECK(updated_by IN ('athlete', 'update'))
+    );
+    INSERT INTO athlete_memory (id, memory_text, revision, read_through, failures)
+        VALUES (1, '', 0, 0, 0);";
+
 fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
     let transaction = database.transaction()?;
     transaction.execute_batch(
@@ -880,6 +1014,7 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
         ",
     )?;
     transaction.execute_batch(CONVERSATION_SCHEMA)?;
+    transaction.execute_batch(MEMORY_SCHEMA)?;
     transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     transaction.commit()?;
     Ok(())
@@ -938,6 +1073,111 @@ fn save_activity(
         }
     }
     Ok(())
+}
+
+/// Failed updates in a row on the same turns before those turns are skipped.
+pub const MAX_MEMORY_UPDATE_FAILURES: u32 = 3;
+
+/// The athlete's memory as it is saved (D17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AthleteMemory {
+    pub text: String,
+    /// Moves on every change of the text, by the athlete or by an update.
+    pub revision: i64,
+    /// Updates have read the turns before this index.
+    pub read_through: usize,
+    /// Failed updates in a row on the turns after `read_through`.
+    pub failures: u32,
+    pub updated_at_unix_ms: Option<i64>,
+    pub updated_by: Option<MemoryAuthor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryAuthor {
+    Athlete,
+    Update,
+}
+
+/// The result of a write to memory. Only `Saved` changed anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryWrite {
+    Saved {
+        revision: i64,
+    },
+    /// Memory changed after the writer read it; the writer reads it again.
+    Conflict,
+    /// The text or the edits were refused.
+    Refused(MemoryError),
+}
+
+/// The result of counting a failed update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryFailure {
+    Counted {
+        failures: u32,
+    },
+    /// The failed turns were skipped and will not be read again.
+    Skipped,
+}
+
+fn read_memory(database: &Connection) -> Result<AthleteMemory, LibraryError> {
+    let (text, revision, read_through, failures, updated_at_unix_ms, updated_by) = database
+        .query_row(
+            "SELECT memory_text, revision, read_through, failures, updated_at_unix_ms, \
+             updated_by FROM athlete_memory WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )?;
+    let updated_by = match updated_by.as_deref() {
+        None => None,
+        Some("athlete") => Some(MemoryAuthor::Athlete),
+        Some("update") => Some(MemoryAuthor::Update),
+        Some(_) => return Err(LibraryError::Incomplete),
+    };
+    Ok(AthleteMemory {
+        text,
+        revision,
+        read_through: usize::try_from(read_through).map_err(|_| LibraryError::Incomplete)?,
+        failures: u32::try_from(failures).map_err(|_| LibraryError::Incomplete)?,
+        updated_at_unix_ms,
+        updated_by,
+    })
+}
+
+/// Write new text with the next revision, and return that revision.
+fn write_memory(
+    database: &Connection,
+    memory: &AthleteMemory,
+    text: &str,
+    read_through: usize,
+    author: &str,
+) -> Result<i64, LibraryError> {
+    let revision = memory.revision + 1;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64);
+    database.execute(
+        "UPDATE athlete_memory SET memory_text = ?1, revision = ?2, read_through = ?3, \
+         failures = 0, updated_at_unix_ms = ?4, updated_by = ?5 WHERE id = 1",
+        params![text, revision, read_through as i64, now, author],
+    )?;
+    Ok(revision)
+}
+
+fn turn_count(database: &Connection) -> Result<usize, LibraryError> {
+    let count: i64 = database.query_row("SELECT count(*) FROM conversation_turns", [], |row| {
+        row.get(0)
+    })?;
+    usize::try_from(count).map_err(|_| LibraryError::Incomplete)
 }
 
 /// A saved activity's stored facts and sample coverage, without its samples.

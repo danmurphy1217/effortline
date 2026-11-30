@@ -1,5 +1,6 @@
 //! Portable data and analysis core for Effortline.
 //!
+pub mod athlete_memory;
 pub mod bulk_export;
 pub mod conversation;
 pub mod fit_archive;
