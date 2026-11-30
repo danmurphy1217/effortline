@@ -243,6 +243,7 @@ fn harness_turn(
         &mut chat,
         message.into(),
         &eval_today(),
+        &[],
         &mut |messages, tool_use| {
             let turn = model(messages, tool_use, &mut stages);
             if turn.error.is_some() {

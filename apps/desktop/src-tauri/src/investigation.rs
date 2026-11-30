@@ -187,7 +187,12 @@ impl TrainingChatSession {
     /// The model's view of the next turn: the system prompt, the saved history, and the new
     /// message. Today's date goes with the new message, after the history and close to the
     /// question, because it changes and a small model reads it more reliably there.
-    pub(super) fn native_messages(&self, user_text: &str, today: &str) -> Vec<NativeChatMessage> {
+    pub(super) fn native_messages(
+        &self,
+        user_text: &str,
+        today: &str,
+        out_of_date: &[OutOfDateSource],
+    ) -> Vec<NativeChatMessage> {
         let messages = self.messages_for_pending_turn(user_text);
         let newest = messages.len().saturating_sub(1);
         std::iter::once(NativeChatMessage::System {
@@ -199,7 +204,7 @@ impl TrainingChatSession {
                 .enumerate()
                 .map(|(index, message)| match message.role {
                     ModelChatRole::User if index == newest => NativeChatMessage::User {
-                        content: dated_message(today, &message.text),
+                        content: dated_message(today, out_of_date, &message.text),
                     },
                     ModelChatRole::User => NativeChatMessage::User {
                         content: message.text,
@@ -620,12 +625,28 @@ pub(super) fn is_quiet(content: &str, read: bool) -> bool {
 
 /// The newest message as the model sees it: an app note with today's date and weekday, which Rust
 /// works out so the model does not, placed after the history where a small model reads it
-/// reliably. The note is marked as the app's, so the model does not answer it.
-pub(super) fn dated_message(today: &str, message: &str) -> String {
-    match crate::chat_tools::weekday(today) {
-        Some(weekday) => format!("[App note: today is {weekday}, {today}.]\n\n{message}"),
-        None => format!("[App note: today is {today}.]\n\n{message}"),
+/// reliably. It also names each connected source whose last sync failed, so the model does not
+/// read missing activities as rest. The note is marked as the app's, so the model does not answer it.
+pub(super) fn dated_message(today: &str, out_of_date: &[OutOfDateSource], message: &str) -> String {
+    let mut note = match crate::chat_tools::weekday(today) {
+        Some(weekday) => format!("today is {weekday}, {today}."),
+        None => format!("today is {today}."),
+    };
+    for source in out_of_date {
+        note.push_str(&format!(
+            " {} last synced on {}, so newer activities may be missing.",
+            source.name, source.last_synced
+        ));
     }
+    format!("[App note: {note}]\n\n{message}")
+}
+
+/// A connected source whose last sync failed, so its newer activities may be missing.
+pub(super) struct OutOfDateSource {
+    /// The source as the athlete knows it, such as "Garmin Connect".
+    pub(super) name: &'static str,
+    /// The day it last synced fully, as YYYY-MM-DD.
+    pub(super) last_synced: String,
 }
 
 /// Runs the chat's tools for one turn. The app and the evaluation each supply the library.
@@ -655,6 +676,7 @@ pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
     today: &str,
+    out_of_date: &[OutOfDateSource],
     model: &mut ChatModelTurn<'_>,
     decide: &mut ChatDecide<'_>,
     tools: &mut dyn ChatToolbox,
@@ -671,7 +693,7 @@ pub(super) fn run_training_chat_turn(
         session.commit_turn(today, message, TurnReply::Quiet);
         return TrainingChatResponse::Quiet { version: VERSION };
     }
-    let mut messages = session.native_messages(&message, today);
+    let mut messages = session.native_messages(&message, today, out_of_date);
     // A reply cites what its measures used, or the listed activities when it only listed.
     let mut measured_citations = Vec::new();
     let mut listed_citations = Vec::new();
@@ -1017,6 +1039,13 @@ pub(super) async fn training_chat(
                 .map(|elapsed| elapsed.as_millis() as i64)
                 .unwrap_or_default(),
         );
+        let out_of_date: Vec<OutOfDateSource> = crate::service_sync::out_of_date(&app)
+            .into_iter()
+            .map(|(service, last_success_at)| OutOfDateSource {
+                name: service.name(),
+                last_synced: crate::chat_tools::Calendar::Local.date(last_success_at),
+            })
+            .collect();
         let mut tools = AppToolbox {
             app: &app,
             directory: &directory,
@@ -1034,6 +1063,7 @@ pub(super) async fn training_chat(
             &mut session,
             message,
             &today,
+            &out_of_date,
             model_turn,
             decide,
             &mut tools,
@@ -1454,6 +1484,23 @@ pub(super) fn library_exists(directory: &Path) -> Result<bool, SaveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_note_names_each_out_of_date_source() {
+        let garmin = OutOfDateSource {
+            name: "Garmin Connect",
+            last_synced: "2026-11-27".into(),
+        };
+        assert_eq!(
+            dated_message("2026-11-30", &[garmin], "How was my week?"),
+            "[App note: today is Monday, 2026-11-30. Garmin Connect last synced on 2026-11-27, \
+             so newer activities may be missing.]\n\nHow was my week?"
+        );
+        assert_eq!(
+            dated_message("2026-11-30", &[], "How was my week?"),
+            "[App note: today is Monday, 2026-11-30.]\n\nHow was my week?"
+        );
+    }
     use crate::local_model::{NativeFunctionCall, NativeToolCallKind};
 
     #[test]
@@ -1732,6 +1779,7 @@ mod tests {
             session,
             message.into(),
             "2026-03-01",
+            &[],
             &mut |messages, tool_use| {
                 seen.push(messages.to_vec());
                 tool_uses.push(tool_use);
