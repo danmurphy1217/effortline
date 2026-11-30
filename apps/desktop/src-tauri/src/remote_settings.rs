@@ -322,7 +322,7 @@ pub(super) async fn save_remote_api_key(
     .await;
     let key = match checked {
         Ok(Ok(key)) => key,
-        Ok(Err(RemoteModelError::Status(401 | 403, _))) => {
+        Ok(Err(RemoteModelError::Status(401 | 403))) => {
             return error(RemoteSettingsError::KeyRejected)
         }
         Ok(Err(_)) | Err(_) => return error(RemoteSettingsError::Unreachable),

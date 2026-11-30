@@ -125,8 +125,9 @@ impl RemoteModelId {
 pub(crate) enum RemoteModelError {
     /// The request could not be written, such as tools that are not JSON.
     InvalidRequest,
-    /// The provider answered with an error status and its message.
-    Status(u16, String),
+    /// The provider answered with an error status. Its message is not kept, so no log or
+    /// screen can show provider text.
+    Status(u16),
     /// No answer arrived, such as a network failure or a timeout.
     Transport,
     /// The answer was not in the provider's documented shape.
@@ -137,7 +138,7 @@ impl std::fmt::Display for RemoteModelError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidRequest => write!(formatter, "the request could not be written"),
-            Self::Status(code, message) => write!(formatter, "status {code}: {message}"),
+            Self::Status(code) => write!(formatter, "status {code}"),
             Self::Transport => write!(formatter, "no answer arrived"),
             Self::InvalidResponse => write!(formatter, "the answer was not in the expected shape"),
         }
@@ -173,16 +174,6 @@ struct ChatFunction {
     name: String,
     description: String,
     parameters: Box<RawValue>,
-}
-
-#[derive(Deserialize)]
-struct ErrorResponse {
-    error: ErrorBody,
-}
-
-#[derive(Deserialize)]
-struct ErrorBody {
-    message: String,
 }
 
 impl RemoteChatModel {
@@ -226,7 +217,7 @@ impl RemoteChatModel {
         };
         match self.authorized(self.agent.get(url)).call() {
             Ok(_) => Ok(()),
-            Err(ureq::Error::Status(code, _)) => Err(RemoteModelError::Status(code, String::new())),
+            Err(ureq::Error::Status(code, _)) => Err(RemoteModelError::Status(code)),
             Err(ureq::Error::Transport(_)) => Err(RemoteModelError::Transport),
         }
     }
@@ -336,15 +327,7 @@ impl RemoteChatModel {
             Ok(response) => response
                 .into_string()
                 .map_err(|_| RemoteModelError::Transport),
-            Err(ureq::Error::Status(code, response)) => {
-                let message = response
-                    .into_string()
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<ErrorResponse>(&text).ok())
-                    .map(|error| error.error.message)
-                    .unwrap_or_default();
-                Err(RemoteModelError::Status(code, message))
-            }
+            Err(ureq::Error::Status(code, _)) => Err(RemoteModelError::Status(code)),
             Err(ureq::Error::Transport(_)) => Err(RemoteModelError::Transport),
         }
     }
@@ -1251,7 +1234,7 @@ mod tests {
                 .is_ok());
             assert!(matches!(
                 RemoteChatModel::named("not-a-real-key".into(), provider, "unused").check_key(),
-                Err(RemoteModelError::Status(401, _))
+                Err(RemoteModelError::Status(401))
             ));
         }
     }

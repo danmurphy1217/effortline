@@ -177,6 +177,25 @@ pub(crate) fn open_sign_in(app: &tauri::AppHandle, login: &Login, channel: Chann
 
 /// Forget the Garmin session: clear the window's cookie store and close it. The work runs on its
 /// own thread, so window changes are queued rather than made inside a command on the main thread.
+/// Where a Garmin sync keeps the original files it downloads until they are saved. They are not
+/// encrypted there, so the folder goes when the sync ends, at launch after a crash, and with
+/// Delete everything.
+pub(crate) fn sync_directory(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_cache_dir()
+        .ok()
+        .map(|cache| cache.join("garmin-sync"))
+}
+
+/// Remove any files a Garmin sync left behind; none is not an error.
+pub(crate) fn remove_sync_files(app: &tauri::AppHandle) -> Result<(), ()> {
+    match sync_directory(app).map(std::fs::remove_dir_all) {
+        None | Some(Ok(())) => Ok(()),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Some(Err(_)) => Err(()),
+    }
+}
+
 pub(crate) fn forget_session(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || clear_session(&app));

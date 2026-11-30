@@ -35,6 +35,8 @@ pub fn run() {
                 },
             );
             app.manage(diagnostics);
+            // A crash can leave a Garmin sync's unencrypted downloads behind.
+            let _ = garmin::remove_sync_files(app.handle());
             local_model::warm_chat_model(app.handle().clone());
             service_sync::start_hourly_sync(app.handle().clone());
             Ok(())
