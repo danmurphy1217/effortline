@@ -40,6 +40,14 @@ scripts/release-macos.sh
 
 The script refuses to run with a development certificate or missing notarization credentials. The pre-release gate above still applies.
 
+### App icon
+
+The icon's source is `apps/desktop/src-tauri/icons/app-icon.svg`: a white script E, centered on its bounds, on a dark tile in the macOS icon grid. After a change to it, regenerate the icon set, then delete the `android` and `ios` folders that the command also writes, since the app ships for macOS only:
+
+```sh
+pnpm --dir apps/desktop tauri icon src-tauri/icons/app-icon.svg
+```
+
 ### Development builds
 
 Cargo runs binaries through `scripts/dev-run.sh` on Apple Silicon (`.cargo/config.toml`). It signs the development desktop app with the first Apple Development identity in your keychain, so a Keychain **Always Allow** lasts across rebuilds; an ad-hoc signature changes with every build, and macOS then asks again. Tests and other binaries run unchanged. Set `EFFORTLINE_DEV_SIGNING_IDENTITY` to choose an identity, or to `-` to skip signing.
