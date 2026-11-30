@@ -99,7 +99,8 @@ Effortline keeps three kinds of context apart:
 Requirements for v0:
 
 - Memory is one short Markdown document in the encrypted library. The agent reads it with each turn. The athlete can view, edit, and clear it.
-- A model keeps memory up to date on its own, at most once per conversation session, never after every message. The athlete controls this.
+- A model keeps memory up to date on its own, at most once per conversation session, never after every message. This is always on in v0. The athlete's controls are viewing, editing, and clearing memory.
+- An update makes targeted edits to lines of the document. It does not rewrite the whole document, because repeated rewrites slowly lose and distort facts.
 - Memory is a consolidated picture, not a log. An update can add, refine, replace, resolve, or remove information, or change nothing. Related facts merge. A replaced or resolved fact does not stay active, so memory never says that the athlete is injured and recovered at the same time.
 - Facts that change carry dates. Time makes a fact stale, not false: an injury is not healed and a race is not run only because time passed.
 - Only the athlete's own statements become memory. Questions, hypotheticals, the agent's advice, and text inside activity files do not. Measured training data stays with the tools.
@@ -109,7 +110,7 @@ Requirements for v0:
 - Not in v0: embeddings, vector search, knowledge graphs, or screens for structured goals. Structured, versioned athlete context stays in M2.
 - Longitudinal evaluations are a release requirement. They include a long simulation over months of conversations, with bars set before any measurement.
 
-The design and its evaluation plan are in [athlete memory](../engineering/athlete-memory.md). They are proposed and wait for maintainer approval.
+The design and its evaluation plan are in [athlete memory](../engineering/athlete-memory.md).
 
 ## D18. Real-world metric verification
 

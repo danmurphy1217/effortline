@@ -30,7 +30,7 @@ This is the canonical entry point for coding agents. Read it before changing cod
 ## Scope and approval
 
 - Build only what the [roadmap](docs/product/roadmap.md) lists for the current release (v0, [D16](docs/decisions/README.md#d16-v0-release-scope)), or a task the maintainer approved, and state its non-goals. A bug fix, security fix, or doc correction that stays inside the existing guarantees needs no separate approval.
-- A feature with a proposed design, such as [athlete memory](docs/engineering/athlete-memory.md), waits for the maintainer to approve that design. Then build it one reviewable PR at a time, in the roadmap's order.
+- A feature with a design document, such as [athlete memory](docs/engineering/athlete-memory.md), is built only after the maintainer approves that design, one reviewable PR at a time, in the design's build order.
 - Stop for maintainer approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; add scope to the current release; or start work for a later release.
 - Update the affected docs, roadmap status, and evaluation status in the same PR as a behavior change.
 

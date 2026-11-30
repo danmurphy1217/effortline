@@ -1,12 +1,12 @@
 # Athlete memory
 
-**Status:** proposed design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). It waits for maintainer approval. Nothing here is built yet.
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approves it. Nothing here is built yet.
 
 ## Goal
 
 The agent should know who the athlete is: their background, goals, preferences, constraints, and current circumstances. It should keep that picture true as life changes. An athlete hurts an ankle, the swelling goes down, they run again, and they recover. Memory should then say "recovered", not "injured, recovering, and recovered" at once.
 
-The design is deliberately small: one document, one revision number, one watermark, and one update step per conversation session. Each rule below names the failure it prevents.
+The design is deliberately small: one document, one revision number, one watermark, and one update step per conversation session. An update makes a few targeted edits; it does not rewrite the document. Each rule below names the failure it prevents.
 
 ## Three kinds of context
 
@@ -20,7 +20,7 @@ Memory never reads the conversation summary, and the summary never feeds memory.
 
 ## The document
 
-Memory is one Markdown document in the encrypted library, at most **1,500 characters** (about 375 tokens). The fast local model has about 1,700 tokens of room for tool results, so memory must stay small. The app never parses the Markdown. It only bounds and validates it, so the athlete can write anything that fits.
+Memory is one Markdown document in the encrypted library, at most **1,500 characters** (about 375 tokens), which is about 15 to 20 short lines. A typical athlete needs 10 to 15. The fast local model has about 1,700 tokens of room for tool results, so memory must stay small. If the long simulation shows that the limit forces out facts that still matter, the limit goes to 2,000 characters. The app reads the document only as lines. It never interprets the Markdown, so the athlete can write anything that fits.
 
 A new memory starts from this outline, and the model keeps it:
 
@@ -76,7 +76,15 @@ The update runs in the background under the chat's lock, as compaction does (D15
 - The agent's replies are context. An update sees the last 300 characters of each reply, which usually holds the question the athlete answered.
 - An update never sees the conversation summary or tool results.
 
-**It writes** either "no change" or a complete new document. A whole rewrite lets the model merge related facts, replace old ones, and close resolved ones in one pass. Per-line edits cannot reliably prevent duplicates and contradictions.
+**It writes** a short list of edits to numbered lines. The update sees memory with a number before each line, and each edit names a line of that version:
+
+| Edit | What it does | Used to |
+| --- | --- | --- |
+| `add` after line *n* (0 is the top) | Inserts one new line | Create a fact |
+| `replace` line *n* | Swaps one line for a new one | Update, supersede, or resolve a fact |
+| `remove` line *n* | Deletes one line | Forget a fact, or drop a duplicate after a merge |
+
+An empty list means no change. Merging two related lines is one `replace` and one `remove`. A line that no edit names stays exactly as it was, so nothing fades unless the model chooses to remove it. Repeated whole rewrites slowly lose and distort facts. Current memory systems, such as Letta's memory blocks, Anthropic's memory tool, and LangMem's profile patches, edit in place for the same reason.
 
 **Size of one update:** if the unread turns do not fit one model call, the update reads them in order, in chunks. Each chunk is its own update with its own commit. A local decision call takes at most about 3,500 input tokens. The instructions, memory, and turns must fit in that.
 
@@ -98,7 +106,7 @@ The update runs in the background under the chat's lock, as compaction does (D15
 
 A correction from the athlete replaces the wrong fact.
 
-**Model:** the athlete's chosen model runs the update, local or remote, as for compaction. The output is constrained to `{"memory": string | null}`, where `null` means "no change". The local model uses its grammar, and a remote model uses structured output.
+**Model:** the athlete's chosen model runs the update, local or remote, as for compaction. The local model thinks before it answers, since an update runs in the background and quality matters more than speed. The answer is constrained to a list of edits: the local model uses its grammar after it thinks, and a remote model uses structured output.
 
 ## Code owns safety
 
@@ -106,9 +114,9 @@ A correction from the athlete replaces the wrong fact.
 | --- | --- |
 | Memory is one row in the encrypted library, with `text`, `revision`, `read_through` (the last turn an update read), `updated_at`, and `updated_by` (athlete or update). | One owner and one atomic write. No plaintext file. |
 | An update commits only if `revision` has not changed since it read memory. The revision and the watermark move in the same transaction. | An update never overwrites a newer edit by the athlete. A refused update leaves its turns unread, so the next update reads them again with the athlete's edit. |
-| "No change" moves only the watermark. | Quiet sessions cost one call and never rewrite memory. |
-| Validation: valid text, no control characters except newlines and tabs, at most 1,500 characters. An empty result is refused unless memory was already empty or the athlete asked to forget everything. | A bad answer never damages memory, and a model that drops everything is caught. |
-| An answer that is too long gets one retry in the same update, with a note to shorten it. | Memory stays bounded without the app cutting text mid-fact. |
+| An empty edit list moves only the watermark. | A quiet session costs one call and changes no line. |
+| The app applies the edits itself, all or none. It refuses the whole list if any edit names a line that does not exist, names one line twice, or adds text with a line break or a control character. | A bad answer never damages memory, and memory never ends half-edited. |
+| The edited memory must fit in 1,500 characters. If it does not, the update gets one retry in the same run, with a note to make room: resolved and older items go first, and active goals and current health items stay. | Memory stays bounded. The app never cuts text, and making room is a choice the model states as edits. |
 | A failure changes nothing, and the next session tries again. After three failures on the same turns, the watermark moves past them, and a diagnostic records only the counts. | A failure is safe, and no batch of turns can block memory forever. |
 | An athlete edit also checks the revision. If an update committed first, the athlete sees the new version and decides again. | Neither side silently loses the other's change. |
 | Diagnostics record only outcomes and counts: changed, unchanged, conflict, refused, or failed; turns read; characters before and after. | Memory text never reaches a log. |
@@ -119,13 +127,14 @@ A correction from the athlete replaces the wrong fact.
 
 - **Edit and save** it. The change takes effect at once, with no model call.
 - **Clear** it. This empties memory and moves the watermark to the newest turn, so the current chat does not refill it.
-- **Turn automatic updates on or off.** When they are off, memory changes only by hand, and the watermark does not move. Whether updates start on or off is an open decision.
+
+Automatic updates are always on in v0. There is no switch: viewing, editing, and clearing are the athlete's controls.
 
 ## Forgetting
 
 - **Removing text on the Memory page** takes effect at once. An update never reads turns before the watermark, so old conversations cannot bring the text back.
 - **Asking in the chat**, as in "forget my knee injury", takes effect at the next update. The update also does not record the request itself.
-- **Limit:** the conversation history and its summary keep what the athlete said. The agent can still see recent turns and the summary. If the agent raises a forgotten fact and the athlete confirms it, that confirmation is new information. Removing the history too needs a "Delete chat history" control, which is an open decision. Delete everything removes memory, the chat, and the library.
+- **Limit:** the conversation history and its summary keep what the athlete said. Until those turns leave the agent's view and the summary changes, the agent can still see the forgotten fact. If the agent raises it and the athlete confirms it, that confirmation is new information. A "Delete chat history" control would close this gap; it comes after v0. Delete everything removes memory, the chat, and the library.
 - **No tombstones.** A list of forgotten facts would itself store them.
 
 ## Privacy
@@ -140,17 +149,18 @@ Library schema version 6 adds one single-row table, and the upgrade runs in one 
 
 ## Not in v0
 
-These are left out: embeddings, vector search, knowledge graphs, retrieval, structured goal screens, per-fact provenance records, version history or undo, and more than one memory document. Structured, versioned athlete context stays in M2.
+These are left out: embeddings, vector search, knowledge graphs, retrieval, structured goal screens, per-fact provenance records, version history or undo, more than one memory document, a switch for automatic updates, and a "Delete chat history" control. Structured, versioned athlete context stays in M2.
 
 ## Evaluations
 
-The bars below are proposals. The maintainer sets them before any measurement. No check grades exact Markdown wording, a tool sequence, or internal reasoning.
+The maintainer set the bars below on 2026-11-30, before any measurement. No check grades exact Markdown wording, a tool sequence, or internal reasoning.
 
 ### Deterministic tests, in CI
 
 - Memory survives closing and reopening the library.
 - An update after an athlete edit is refused, and its turns stay unread.
-- A failed, invalid, empty, or too-long answer leaves memory unchanged.
+- A failed, invalid, or too-long answer leaves memory unchanged, and a list with one bad edit applies none of them.
+- Edits apply to the lines they name, and every other line stays byte for byte.
 - An update never reads turns before the watermark.
 - Clear moves the watermark, so the current chat does not refill memory.
 - Delete everything removes memory.
@@ -193,11 +203,11 @@ One synthetic athlete, about 100 sessions over about six simulated months, with 
 
 Memory questions get their own calibration, separate from the chat judge, so neither changes the other's fingerprint. Each question has a passing control and a failing control. A held-out gold set, about 40 labels on real model-written memories, is labeled by the maintainer before any measurement.
 
-### Proposed bars
+### Bars
 
 - Every deterministic test passes.
-- Each scenario passes 20 of 20 runs on the default local model and on the default remote models (GPT-6.1 Terra and Claude Sonnet 5.5).
-- The long simulation, in 3 runs per default model, must meet these bars at every checkpoint:
+- Each scenario passes 20 of 20 runs on the default remote models, GPT-6.1 Terra and Claude Sonnet 5.5. These two models gate the release. The local model and the other remote models run the same evaluations and report their results, but they do not gate the release. Local users get the 4B model's quality; the safety rules still hold for every model.
+- The long simulation, in 3 runs per gating model, must meet these bars at every checkpoint:
   - at least 95% of ledger questions correct
   - no contradiction
   - no forgotten fact brought back
@@ -216,8 +226,8 @@ Each step is one reviewable PR. Each one updates its docs and reports what ran, 
    - The athlete can already keep memory by hand.
 3. **Automatic updates:**
    - the update prompt (wording approval) and the session trigger;
-   - chunking, the constrained call, validation, the retry, and the revision-checked commit;
-   - the three-failure skip and the on/off setting;
+   - chunking, the constrained edit list, applying and validating the edits, the retry, and the revision-checked commit;
+   - the three-failure skip;
    - the remote-model notice line (wording approval).
 4. **Memory evaluation harness:**
    - dated sessions with carried state, and reading memory back;
@@ -228,12 +238,14 @@ Each step is one reviewable PR. Each one updates its docs and reports what ran, 
 
 Metric verification (D18) runs beside these steps. It is independent of them.
 
-## Open decisions
+## Decisions settled on 2026-11-30
 
-1. **Automatic updates on by default?** Recommended: on, with the switch on the Memory page and a one-line notice the first time.
-2. **A "Delete chat history" control in v0?** Recommended: yes. Without it, forgotten facts stay in the history and summary that the agent reads.
-3. **Whole rewrite or per-line edits?** Recommended: whole rewrite, as the brief prefers, judged by the long simulation. Switch only if the simulation shows facts getting lost.
-4. **Size limit:** 1,500 characters?
-5. **The bars above,** and a short labeling session for the gold set.
-6. **Which models must meet the bars,** and whether the others only report their results.
-7. **The local model's mode for updates:** fast, or thinking for better quality. An update runs in the background, so its time matters less.
+1. Automatic updates are always on, with no switch.
+2. "Delete chat history" comes after v0. The limit is documented under Forgetting.
+3. Updates make targeted edits to numbered lines, not whole rewrites.
+4. The size limit is 1,500 characters, and it goes to 2,000 if the long simulation shows the limit forces out facts that matter.
+5. The bars are as listed. The maintainer labels a held-out gold set of about 40 answers before any measurement.
+6. GPT-6.1 Terra and Claude Sonnet 5.5 gate the release. The local model reports its results.
+7. The local model thinks before it answers an update.
+
+Wording that the maintainer approves during the build: the system prompt's line on memory, the label of the memory block, the update prompt, and the remote-model notice.

@@ -75,7 +75,7 @@ Each tool rejects unknown fields and out-of-range limits, bounds its result, and
 
 ### Athlete context and memory
 
-In v0, athlete memory is one short Markdown document in the encrypted library ([D17](../decisions/README.md#d17-athlete-memory)). The agent reads it, the athlete can view, edit, and clear it, and a model keeps it up to date at most once per conversation session. It is separate from the chat summary ([D15](../decisions/README.md#d15-one-long-running-chat)). The design is in [athlete memory](athlete-memory.md); it is proposed and not built.
+In v0, athlete memory is one short Markdown document in the encrypted library ([D17](../decisions/README.md#d17-athlete-memory)). The agent reads it, the athlete can view, edit, and clear it, and a model keeps it up to date with targeted line edits, at most once per conversation session. It is separate from the chat summary ([D15](../decisions/README.md#d15-one-long-running-chat)). The design is in [athlete memory](athlete-memory.md); it is not built yet.
 
 The M2 direction: goals are structured, versioned records, not chat messages. Store explicit athlete statements apart from observed patterns and model inferences. Record the provenance, date, and confidence of each item. The athlete can correct or delete any item. These records must be part of backup, export, and deletion.
 
