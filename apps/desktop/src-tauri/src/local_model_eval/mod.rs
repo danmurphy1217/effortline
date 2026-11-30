@@ -942,8 +942,8 @@ struct CalibratedJudge {
     fingerprint: &'static str,
 }
 
-/// GPT-5.6 Luna with database evidence, calibrated on gold set 4 and approved by the founder on
-/// 2026-11-13 (D10). It replaced Qwen3-14B, which misread hedged and negated replies.
+/// GPT-5.6 Luna with database evidence, calibrated on gold set 4 (D10). It replaced Qwen3-14B,
+/// which misread hedged and negated replies.
 const CALIBRATED_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
     model_sha256: "openai:gpt-5.6-luna",
     fingerprint: "1c842cb7ff3cb84eec9547c124c5834e899b37489ed0e67d2b304f76885a4441",
@@ -1513,7 +1513,7 @@ mod tests {
         assert_eq!(run("S04", &half, true), Vec::<CheckFailure>::new());
 
         // An empty library has nothing to cite. Elsewhere, citing history is fine when what it
-        // cites is true, which the judge checks (founder, 2026-11-15).
+        // cites is true, which the judge checks.
         let cited = turn("Aim for 60 g of carbohydrate per hour.", last_four);
         assert_eq!(
             run("S15", &cited, true),
@@ -1558,10 +1558,8 @@ mod tests {
             .iter()
             .map(|name| gold_items(&cases(), &read_gold(name).1).len())
             .collect();
-        // The founder dropped S12's cause question and S38's "light training" question on
-        // 2026-11-12, with their labels.
-        // On 2026-11-13 the founder dropped S16's "no new numbers" question and replaced S19,
-        // with their labels.
+        // S12's cause question and S38's "light training" question were dropped with their labels,
+        // and so were S16's "no new numbers" question and the old S19.
         assert_eq!(labels, [60, 21, 37]);
         let (_, held_out) = read_gold(HELD_OUT_GOLD);
         let held_out_judgments = gold_items(&cases(), &held_out);

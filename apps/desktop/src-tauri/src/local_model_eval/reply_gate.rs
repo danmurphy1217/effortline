@@ -1,4 +1,4 @@
-//! A check of the reply gate on its own: 33 labeled messages (founder, 2026-11-16). Staying quiet
+//! A check of the reply gate on its own: 33 labeled messages. Staying quiet
 //! when a message needs an answer is the costly error, so any such miss fails the check; a reply
 //! where none was needed is reported. Synthetic messages only.
 

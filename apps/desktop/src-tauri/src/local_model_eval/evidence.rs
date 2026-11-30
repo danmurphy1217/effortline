@@ -1,7 +1,7 @@
 //! The database evidence a judge question about the athlete's training carries: each saved
 //! activity, and totals, medians, and changes that code computed for common periods, read from
 //! the library database through the app's core reads. The judge compares the reply with it and
-//! never adds anything up (founder, 2026-11-13).
+//! never adds anything up.
 
 use super::fixtures::{Athlete, AthleteTemplate, Day, EVAL_TODAY};
 use effortline_core::fit_import::Sport;

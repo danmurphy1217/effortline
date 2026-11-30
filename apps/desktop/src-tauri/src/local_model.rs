@@ -18,7 +18,7 @@ const RUNNING_COMPARISON_SPARSE_PROMPT: &str =
     include_str!("../prompts/running-comparison-sparse.md");
 const RUNNING_COMPARISON_PROMPT: &str = include_str!("../prompts/running-comparison.md");
 
-/// Qwen3.5-4B, which answers fast or thinks first (founder, 2026-11-16; D11).
+/// Qwen3.5-4B, which answers fast or thinks first (D11).
 pub const MODEL_FILE_NAME: &str = "Qwen3.5-4B-Q4_K_M.gguf";
 const MODEL_BYTES: u64 = 2_740_937_888;
 const MODEL_SHA256: &str = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4";
@@ -34,8 +34,7 @@ pub(crate) const SAMPLING_TEMPERATURE: f32 = 0.0;
 pub(crate) const MAX_OUTPUT_TOKENS: usize = 1200;
 
 /// Whether the local model thinks before it replies. Thinking needs room for its reasoning as
-/// well as the reply. A week's plan with tips needs more than 512 reply tokens (founder,
-/// 2026-11-13).
+/// well as the reply. A week's plan with tips needs more than 512 reply tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Thinking {
     Off,
@@ -60,7 +59,7 @@ impl Thinking {
     }
 }
 
-/// The two ways the athlete can use the model on this Mac (founder, 2026-11-16).
+/// The two ways the athlete can use the model on this Mac.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LocalMode {

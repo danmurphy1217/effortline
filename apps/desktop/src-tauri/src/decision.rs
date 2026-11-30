@@ -1,7 +1,7 @@
 //! Typed decisions asked of the chat's model apart from writing a reply. Each decision has a fixed
 //! set of answers, and its JSON schema constrains the output: by llama.cpp's grammar on this Mac
 //! and by structured outputs on a remote model. Small models choose among named answers far more
-//! reliably than they hold back a reply (founder, 2026-11-16). The first decision classifies the
+//! reliably than they hold back a reply. The first decision classifies the
 //! newest message, so that one that only acknowledges the last reply gets no answer.
 
 use serde::Deserialize;

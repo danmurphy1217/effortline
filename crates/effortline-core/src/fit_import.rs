@@ -152,7 +152,7 @@ impl ActivityData {
 
 /// An activity's duration as the device shows it: the session's timer time, which leaves out
 /// pauses and stops, or the elapsed time when the file has no timer time. Pace and every
-/// duration measure use it, so they match the athlete's watch (founder, 2026-11-16).
+/// duration measure use it, so they match the athlete's watch.
 pub fn timed_duration_ms(start_unix_ms: i64, end_unix_ms: i64, timer_seconds: Option<f64>) -> i64 {
     let elapsed = end_unix_ms.saturating_sub(start_unix_ms).max(0);
     timer_seconds

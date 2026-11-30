@@ -1,5 +1,5 @@
-//! The athlete's one long-running chat with Effortline, as the encrypted library keeps it
-//! (founder, 2026-11-16). Every turn is kept so the athlete can scroll back. A running summary
+//! The athlete's one long-running chat with Effortline, as the encrypted library keeps it.
+//! Every turn is kept so the athlete can scroll back. A running summary
 //! stands in for the older turns when the model reads the chat.
 
 /// One exchange: the athlete's message and what Effortline replied.

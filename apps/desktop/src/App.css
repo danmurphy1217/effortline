@@ -29,7 +29,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    /* Dark theme: cool blue-grays with a blue accent (founder, 2026-11-14). */
+    /* Dark theme: cool blue-grays with a blue accent. */
     --bg: #0f141b;
     --surface: #161d27;
     --text: #e6ebf2;
@@ -179,7 +179,7 @@ button:focus-visible {
   color: var(--accent);
 }
 
-/* Onboarding: the messages that open every chat (founder, 2026-11-16) */
+/* Onboarding: the messages that open every chat */
 
 .onboarding-messages {
   display: flex;
