@@ -26,18 +26,18 @@ Chat leads the experience. Users type any question ([D7](../decisions/README.md#
 
 The goal is not to restrict the model. The goal is a model that works safely with the information it has and gets better over time. Safety comes from how the tools work: they are typed, bounded, and read-only unless the athlete approves a change. They return citations and state missing data. Evaluations across varied athletes and sports check the results.
 
-The agent is a useful, lively partner for questions about health, exercise, and training, not a general personal assistant ([D9](../decisions/README.md#d9-agent-scope)). Coaching comes with a clear statement that Effortline takes no liability for its guidance. Over time the agent learns the athlete's goals and preferences (M2). Later, an athlete may save personal skills that combine approved tools. The [architecture](../engineering/architecture.md#local-agent-boundaries) sets the technical boundaries.
+The agent is a useful, lively partner for questions about health, exercise, and training, not a general personal assistant ([D9](../decisions/README.md#d9-agent-scope)). Coaching comes with a clear statement that Effortline takes no liability for its guidance. In v0, the agent keeps a first athlete memory: one short document that the athlete can view, edit, and clear ([D17](../decisions/README.md#d17-athlete-memory)). Structured goals come in M2. Later, an athlete may save personal skills that combine approved tools. The [architecture](../engineering/architecture.md#local-agent-boundaries) sets the technical boundaries.
 
 ## Promise
 
-- **Local-first is a permanent floor** ([D1](../decisions/README.md#d1-local-first-floor)). Effortline works offline, with no account, and never sends athlete data for remote inference. Optional features may come later from user feedback. Each one needs its own decision, is off by default, and says what leaves the device.
+- **Local-first is a permanent floor** ([D1](../decisions/README.md#d1-local-first-floor)). Effortline works offline, with no account. Athlete data leaves the Mac only through a feature the athlete turns on, such as a remote model with their own key (D13) or a Garmin or COROS connection (D14). Each new network data flow needs its own decision, is off by default, and says what leaves the device.
 - **Free** ([D6](../decisions/README.md#d6-free-with-donations)). Local inference costs nothing to run, so there is no subscription. A "buy me a coffee" link accepts donations. Access to the athlete's own data, export, and backup stays free.
 - **Evidence.** Every measured claim links to source activities. Missing data stays missing.
 
 ## Non-goals now
 
 - A social feed, engagement metrics, or a public profile.
-- A required account, cloud sync, or a mobile app ([D5](../decisions/README.md#d5-mobile-sync-and-identity)). Remote inference of athlete data is excluded permanently by the promise above.
+- A required account, cloud sync, or a mobile app ([D5](../decisions/README.md#d5-mobile-sync-and-identity)).
 - A general personal assistant.
 - Guarantees about safety or results.
 - Changes to plans or records without the athlete's approval.
