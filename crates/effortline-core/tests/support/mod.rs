@@ -182,6 +182,7 @@ pub fn synthetic_recorded_run(
         heart_rate_bpm,
         climb_m: None,
         timer_seconds: None,
+        total_ascent_m: None,
     })
 }
 
@@ -200,6 +201,8 @@ pub struct SyntheticActivity {
     pub climb_m: Option<u16>,
     /// The session's timer time, which leaves out pauses, when the file should have one.
     pub timer_seconds: Option<u32>,
+    /// The session's total ascent in meters, when the file should have one.
+    pub total_ascent_m: Option<u16>,
 }
 
 /// Build an activity with consistent session and record times for any FIT sport.
@@ -222,6 +225,9 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
     if activity.timer_seconds.is_some() {
         session_fields.push((8, 4, 0x86));
     }
+    if activity.total_ascent_m.is_some() {
+        session_fields.push((22, 2, 0x84));
+    }
     data.extend(definition(1, 18, &session_fields));
     data.push(1);
     data.extend(start_time.to_le_bytes());
@@ -234,6 +240,13 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
         activity
             .timer_seconds
             .map(|seconds| (seconds * 1000).to_le_bytes())
+            .into_iter()
+            .flatten(),
+    );
+    data.extend(
+        activity
+            .total_ascent_m
+            .map(u16::to_le_bytes)
             .into_iter()
             .flatten(),
     );

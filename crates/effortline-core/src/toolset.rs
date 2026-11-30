@@ -914,19 +914,43 @@ fn load_verified(
 }
 
 /// Sum of rises between consecutive samples that have altitude. No smoothing.
+/// A climb counts only once it rises more than this above its low point, so altitude noise from
+/// a barometer or GPS does not add up.
+const CLIMB_THRESHOLD_M: f64 = 3.0;
+
+/// Elevation gain: the device's own total ascent when the file records it, as the watch and the
+/// provider show it (D18). Otherwise, the climbs in the altitude samples.
 fn elevation_gain(activity: &ImportedActivity) -> Option<f64> {
+    if let Some(ascent) = activity.data.total_ascent_m {
+        return Some(ascent);
+    }
     let altitudes: Vec<f64> = activity
         .data
         .samples
         .iter()
         .filter_map(|sample| sample.altitude_m)
         .collect();
-    (altitudes.len() >= 2).then(|| {
-        altitudes
-            .windows(2)
-            .map(|pair| (pair[1] - pair[0]).max(0.0))
-            .sum()
-    })
+    (altitudes.len() >= 2).then(|| climbs(&altitudes))
+}
+
+/// The sum of the climbs in `altitudes`. A climb ends when the altitude falls more than
+/// `CLIMB_THRESHOLD_M` below its high point; a smaller dip does not end it.
+fn climbs(altitudes: &[f64]) -> f64 {
+    let (mut low, mut high, mut gain) = (altitudes[0], altitudes[0], 0.0);
+    for &altitude in &altitudes[1..] {
+        if altitude > high {
+            high = altitude;
+        } else if high - altitude > CLIMB_THRESHOLD_M || altitude < low {
+            if high - low > CLIMB_THRESHOLD_M {
+                gain += high - low;
+            }
+            (low, high) = (altitude, altitude);
+        }
+    }
+    if high - low > CLIMB_THRESHOLD_M {
+        gain += high - low;
+    }
+    gain
 }
 
 fn median_heart_rate(activity: &ImportedActivity) -> Option<f64> {
@@ -987,4 +1011,24 @@ fn parse_source_id(text: &str) -> Option<SourceIdentity> {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
     }
     Some(SourceIdentity { sha256 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn climbs_ignore_altitude_noise_and_count_each_real_climb() {
+        let noise = [100.0, 100.6, 100.1, 100.9, 100.3, 101.2, 100.4];
+        assert_eq!(climbs(&noise), 0.0, "rises under 3 m are noise");
+        // A 20 m climb with a 2 m dip, a 10 m descent, then a 15 m climb.
+        let hills = [100.0, 110.0, 108.0, 120.0, 110.0, 125.0];
+        assert_eq!(climbs(&hills), 20.0 + 15.0);
+        let steady = [100.0, 102.0, 104.0, 106.0, 104.0, 102.0, 100.0];
+        assert_eq!(
+            climbs(&steady),
+            6.0,
+            "a steady climb counts whole, as the sum of its rises"
+        );
+    }
 }

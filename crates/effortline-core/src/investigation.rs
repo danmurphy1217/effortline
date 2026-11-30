@@ -292,6 +292,7 @@ mod tests {
                 end_unix_ms: start + duration_ms,
                 total_distance_m: Some(distance_m),
                 timer_seconds: None,
+                total_ascent_m: None,
                 samples,
             },
         }

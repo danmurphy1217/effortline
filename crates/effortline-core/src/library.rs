@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const OBJECT_MAGIC: &[u8; 6] = b"ELFIT1";
 const NONCE_BYTES: usize = 24;
 const OBJECT_OVERHEAD: usize = OBJECT_MAGIC.len() + NONCE_BYTES + 16;
@@ -244,6 +244,9 @@ impl ActivityLibrary {
             if existing && version <= 5 {
                 library.upgrade_to_version_6()?;
             }
+            if existing && version <= 6 {
+                library.upgrade_to_version_7()?;
+            }
             Ok(library)
         })
     }
@@ -440,7 +443,7 @@ impl ActivityLibrary {
             .query_row(
                 "SELECT object_name, manufacturer_id, product_id, created_at_unix_ms, sport, \
                  start_unix_ms, end_unix_ms, total_distance_m, fit_sport, fit_sub_sport, \
-                 timer_seconds FROM activities WHERE source_sha256 = ?1",
+                 timer_seconds, total_ascent_m FROM activities WHERE source_sha256 = ?1",
                 [identity.sha256.as_slice()],
                 |row| {
                     Ok((
@@ -455,6 +458,7 @@ impl ActivityLibrary {
                         row.get::<_, Option<i64>>(8)?,
                         row.get::<_, Option<i64>>(9)?,
                         row.get::<_, Option<f64>>(10)?,
+                        row.get::<_, Option<f64>>(11)?,
                     ))
                 },
             )
@@ -471,6 +475,7 @@ impl ActivityLibrary {
             fit_sport,
             fit_sub_sport,
             timer_seconds,
+            total_ascent_m,
         )) = row
         else {
             return Ok(None);
@@ -532,6 +537,7 @@ impl ActivityLibrary {
                 end_unix_ms: end,
                 total_distance_m: distance,
                 timer_seconds,
+                total_ascent_m,
                 samples,
             },
         }))
@@ -672,6 +678,33 @@ impl ActivityLibrary {
     fn upgrade_to_version_6(&mut self) -> Result<(), LibraryError> {
         let transaction = self.database.transaction()?;
         transaction.execute_batch(MEMORY_SCHEMA)?;
+        transaction.execute_batch("PRAGMA user_version = 6;")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Version 7 adds each session's total ascent as the device measured it, read again from each
+    /// immutable original (D18). A failed or interrupted upgrade rolls back, so the next open
+    /// starts again from version 6.
+    fn upgrade_to_version_7(&mut self) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        transaction.execute_batch("ALTER TABLE activities ADD COLUMN total_ascent_m REAL;")?;
+        let stored: Vec<(Vec<u8>, String)> = transaction
+            .prepare("SELECT source_sha256, object_name FROM activities")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (hash, object_name) in stored {
+            let identity = source_identity(hash)?;
+            let original = read_original(&self.objects, &self.object_key, &identity, &object_name)?;
+            let imported = import_fit_activity(&original)?;
+            if imported.source.identity != identity {
+                return Err(LibraryError::Incomplete);
+            }
+            transaction.execute(
+                "UPDATE activities SET total_ascent_m = ?2 WHERE source_sha256 = ?1",
+                params![identity.sha256.as_slice(), imported.data.total_ascent_m],
+            )?;
+        }
         transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         transaction.commit()?;
         Ok(())
@@ -999,7 +1032,8 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
             total_distance_m REAL,
             fit_sport INTEGER,
             fit_sub_sport INTEGER,
-            timer_seconds REAL
+            timer_seconds REAL,
+            total_ascent_m REAL
         );
         CREATE TABLE samples (
             source_sha256 BLOB NOT NULL REFERENCES activities(source_sha256),
@@ -1029,7 +1063,8 @@ fn save_activity(
     transaction.execute(
         "INSERT INTO activities (source_sha256, object_name, manufacturer_id, product_id, \
          created_at_unix_ms, sport, start_unix_ms, end_unix_ms, total_distance_m, fit_sport, \
-         fit_sub_sport, timer_seconds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         fit_sub_sport, timer_seconds, total_ascent_m) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             activity.source.identity.sha256.as_slice(),
             object_name,
@@ -1043,6 +1078,7 @@ fn save_activity(
             activity.data.fit_sport,
             activity.data.fit_sub_sport,
             activity.data.timer_seconds,
+            activity.data.total_ascent_m,
         ],
     )?;
     let mut insert = transaction.prepare(

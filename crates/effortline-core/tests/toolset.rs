@@ -109,6 +109,7 @@ fn library(directory: &std::path::Path) -> (ActivityLibrary, Vec<String>) {
                 heart_rate_bpm: plan.heart_rate,
                 climb_m: plan.climb_m,
                 timer_seconds: None,
+                total_ascent_m: None,
             });
             let saved = library.import_fit_bytes(&bytes).unwrap();
             effortline_core::toolset::source_id(&saved.identity)
@@ -671,6 +672,46 @@ fn measure_rules_match_their_analysis_version() {
 }
 
 #[test]
+fn elevation_gain_is_the_devices_total_ascent_when_the_file_has_one() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+    let hilly = |start_time, total_ascent_m| SyntheticActivity {
+        fit_sport: 1,
+        fit_sub_sport: None,
+        start_time,
+        duration_seconds: 3_600,
+        distance_centimeters: 1_000_000,
+        sample_count: 21,
+        product_id: 42,
+        heart_rate_bpm: None,
+        climb_m: Some(40),
+        timer_seconds: None,
+        total_ascent_m,
+    };
+    library
+        .import_fit_bytes(&synthetic_activity(&hilly(FIT_TIME, Some(57))))
+        .unwrap();
+    library
+        .import_fit_bytes(&synthetic_activity(&hilly(FIT_TIME + 86_400, None)))
+        .unwrap();
+    let found = find_activities(&library, &ActivityFilter::default(), 2).unwrap();
+    let gains: Vec<Option<f64>> = found
+        .activities
+        .iter()
+        .map(|row| {
+            read_activity(&library, &row.source_id, 2)
+                .unwrap()
+                .elevation_gain_m
+        })
+        .collect();
+    assert_eq!(
+        gains,
+        [Some(40.0), Some(57.0)],
+        "newest first: without a total ascent, the samples' climb; with one, the device's value"
+    );
+}
+
+#[test]
 fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
@@ -687,6 +728,7 @@ fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
             heart_rate_bpm: None,
             climb_m: None,
             timer_seconds: Some(3_000),
+            total_ascent_m: None,
         }))
         .unwrap();
     let value = |measure| {

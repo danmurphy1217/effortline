@@ -144,6 +144,8 @@ pub struct ActivityData {
     pub total_distance_m: Option<f64>,
     /// The session's timer time in seconds, which leaves out pauses, when the file records it.
     pub timer_seconds: Option<f64>,
+    /// The session's total ascent in meters, as the device measured it, when the file records it.
+    pub total_ascent_m: Option<f64>,
     pub samples: Vec<ActivitySample>,
 }
 
@@ -219,6 +221,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
     let mut session_count = 0;
     let mut total_distance_m = None;
     let mut timer_seconds = None;
+    let mut total_ascent_m = None;
     let mut samples = Vec::new();
 
     while !remaining.is_empty() {
@@ -303,6 +306,8 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                     .map(u64::from)
                     .or_else(|| raw.get(&6).and_then(uint16_value).map(u64::from));
                 let raw_heart_rate = raw.get(&3).and_then(uint8_value);
+                // A session's total ascent, in whole meters.
+                let raw_total_ascent = raw.get(&22).and_then(uint16_value);
                 let compressed_timestamp = message.time_offset().is_some();
                 let developer_count = message.developer_fields().len();
                 let developer_description = if message.global_message_number() == 206 {
@@ -382,6 +387,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                         timer_seconds = has_timer_time
                             .then(|| standard_field(standard, 8, "s").and_then(nonnegative))
                             .flatten();
+                        total_ascent_m = raw_total_ascent.map(f64::from);
                     }
                     MesgNum::Record => {
                         if invalid_timestamp {
@@ -462,6 +468,7 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
             end_unix_ms,
             total_distance_m,
             timer_seconds,
+            total_ascent_m,
             samples,
         },
     })

@@ -334,6 +334,7 @@ fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
             heart_rate_bpm: None,
             climb_m,
             timer_seconds: None,
+            total_ascent_m: None,
         }))
         .unwrap()
     };
@@ -363,6 +364,28 @@ fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
 }
 
 #[test]
+fn the_session_total_ascent_is_kept_as_the_device_measured_it() {
+    let activity = |total_ascent_m| {
+        import_fit_activity(&support::synthetic_activity(&support::SyntheticActivity {
+            fit_sport: 1,
+            fit_sub_sport: None,
+            start_time: 1_000_000_000,
+            duration_seconds: 3_600,
+            distance_centimeters: 1_000_000,
+            sample_count: 20,
+            product_id: 1,
+            heart_rate_bpm: None,
+            climb_m: Some(40),
+            timer_seconds: None,
+            total_ascent_m,
+        }))
+        .unwrap()
+    };
+    assert_eq!(activity(Some(123)).data.total_ascent_m, Some(123.0));
+    assert_eq!(activity(None).data.total_ascent_m, None);
+}
+
+#[test]
 fn duration_is_the_timer_time_that_leaves_out_pauses_or_the_elapsed_time_without_one() {
     let activity = |timer_seconds| {
         import_fit_activity(&support::synthetic_activity(&support::SyntheticActivity {
@@ -376,6 +399,7 @@ fn duration_is_the_timer_time_that_leaves_out_pauses_or_the_elapsed_time_without
             heart_rate_bpm: None,
             climb_m: None,
             timer_seconds,
+            total_ascent_m: None,
         }))
         .unwrap()
     };
