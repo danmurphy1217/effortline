@@ -46,6 +46,13 @@ pub(super) enum Event {
         result: SaveResponse,
     },
     BatchImportStarted,
+    /// An automatic memory update (D17): its outcome code and memory's size, never its text.
+    MemoryUpdateFinished {
+        outcome: &'static str,
+        chars_before: Option<usize>,
+        chars_after: Option<usize>,
+        duration_ms: u128,
+    },
     BatchSaveProgress {
         progress: SaveProgress,
     },

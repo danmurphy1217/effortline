@@ -16,9 +16,12 @@ const memory: Memory = {
 };
 
 void test("a write that did not save says why, and a saved one says nothing", () => {
-  assert.equal(memoryWriteMessage({ kind: "saved", memory }), null);
   assert.equal(
-    memoryWriteMessage({ kind: "conflict", memory }),
+    memoryWriteMessage({ kind: "saved", memory, automaticUpdates: true }),
+    null,
+  );
+  assert.equal(
+    memoryWriteMessage({ kind: "conflict", memory, automaticUpdates: false }),
     "Effortline updated your memory while you were editing. This is the newer version. Make your change again.",
   );
   assert.equal(

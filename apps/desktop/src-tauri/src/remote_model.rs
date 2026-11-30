@@ -261,6 +261,12 @@ impl RemoteChatModel {
     }
 
     /// One decision, apart from any reply, in the provider's structured output.
+    /// The same model, with each request stopped after `timeout` instead of the usual limit.
+    pub(crate) fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        self
+    }
+
     pub(crate) fn decide<T: serde::de::DeserializeOwned>(
         &self,
         decision: &crate::decision::Decision,

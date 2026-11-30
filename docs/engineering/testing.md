@@ -107,6 +107,7 @@ Run these steps in the signed app. Fully quit the app before a Keychain **Deny**
 5. Open the model picker under the message box and choose an OpenAI model. Paste an OpenAI API key and select **Save key**. A wrong key should say that the provider did not accept it. With a real key, ask a question and confirm the reply. Then choose **Qwen3.5 4B** under **On this Mac**, select **Remove key**, and confirm the chat uses the local model again.
 6. Install the model if needed, then ask "How was my training this week?" and "Tell me about my latest run." Confirm both replies use the saved activities, the second without a follow-up question, and that each reply appears as it is written.
 7. Open **More > Memory**. Add a line, such as a race and its date, and select **Save**. Ask the chat to plan your next week; the plan should use the race. Then select **Clear memory**, confirm, and reopen the page; it should be empty.
+8. With a remote model chosen, tell the chat about a new goal, leave the app idle for 15 minutes, and reopen **More > Memory**. The goal should be there, with its date.
 
 Native checks leave synthetic activities in the app library at `~/Library/Application Support/com.danmurphy.effortline/library/`, outside Git. Do not delete an object file, database row, or Keychain entry by hand. To remove them, use **Delete everything** in the **More** menu; it also removes the Garmin and COROS logins and the API keys.
 

@@ -93,15 +93,18 @@ pub(super) enum MemoryPageError {
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(super) enum MemoryResponse {
-    /// Memory as it is now, after a read or a write.
+    /// Memory as it is now, after a read or a write. `automatic_updates` is true when a remote
+    /// model keeps memory up to date; with the local model, memory changes only by hand.
     Memory {
         version: u8,
         memory: MemoryView,
+        automatic_updates: bool,
     },
     /// Memory changed after the page read it. This is the newer memory.
     Conflict {
         version: u8,
         memory: MemoryView,
+        automatic_updates: bool,
     },
     /// The text was not saved.
     Refused {
@@ -141,9 +144,10 @@ pub(super) async fn athlete_memory(
         return response;
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let updates = crate::remote_settings::remote_model_selected(&app);
         match with_library(&app, false, |library| library.athlete_memory()) {
-            Ok(Some(memory)) => shown(memory.into()),
-            Ok(None) => shown(MemoryView::empty()),
+            Ok(Some(memory)) => shown(memory.into(), updates),
+            Ok(None) => shown(MemoryView::empty(), updates),
             Err(()) => error(MemoryPageError::LibraryUnavailable),
         }
     })
@@ -160,10 +164,14 @@ pub(super) async fn save_athlete_memory(
         return response;
     }
     tauri::async_runtime::spawn_blocking(move || {
-        written(with_library(&app, true, |library| {
-            let write = library.save_athlete_memory(&request.text, request.revision)?;
-            Ok((write, library.athlete_memory()?))
-        }))
+        let updates = crate::remote_settings::remote_model_selected(&app);
+        written(
+            with_library(&app, true, |library| {
+                let write = library.save_athlete_memory(&request.text, request.revision)?;
+                Ok((write, library.athlete_memory()?))
+            }),
+            updates,
+        )
     })
     .await
     .unwrap_or(error(MemoryPageError::LibraryUnavailable))
@@ -178,37 +186,43 @@ pub(super) async fn clear_athlete_memory(
         return response;
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let updates = crate::remote_settings::remote_model_selected(&app);
         match with_library(&app, false, |library| {
             let write = library.clear_athlete_memory(request.revision)?;
             Ok((write, library.athlete_memory()?))
         }) {
             // With no library there is nothing to clear.
-            Ok(None) => shown(MemoryView::empty()),
-            result => written(result),
+            Ok(None) => shown(MemoryView::empty(), updates),
+            result => written(result, updates),
         }
     })
     .await
     .unwrap_or(error(MemoryPageError::LibraryUnavailable))
 }
 
-fn shown(memory: MemoryView) -> MemoryResponse {
+fn shown(memory: MemoryView, automatic_updates: bool) -> MemoryResponse {
     MemoryResponse::Memory {
         version: VERSION,
         memory,
+        automatic_updates,
     }
 }
 
 /// The page's answer to a write: memory as it is now, the newer memory on a conflict, or why the
 /// text was refused.
-fn written(result: Result<Option<(MemoryWrite, AthleteMemory)>, ()>) -> MemoryResponse {
+fn written(
+    result: Result<Option<(MemoryWrite, AthleteMemory)>, ()>,
+    automatic_updates: bool,
+) -> MemoryResponse {
     let Ok(Some((write, memory))) = result else {
         return error(MemoryPageError::LibraryUnavailable);
     };
     match write {
-        MemoryWrite::Saved { .. } => shown(memory.into()),
+        MemoryWrite::Saved { .. } => shown(memory.into(), automatic_updates),
         MemoryWrite::Conflict => MemoryResponse::Conflict {
             version: VERSION,
             memory: memory.into(),
+            automatic_updates,
         },
         MemoryWrite::Refused(MemoryError::TooLong) => MemoryResponse::Refused {
             version: VERSION,
@@ -256,15 +270,19 @@ mod tests {
 
     #[test]
     fn a_write_answers_with_memory_as_it_is_now() {
-        let saved = written(Ok(Some((
-            MemoryWrite::Saved { revision: 3 },
-            memory("## Goals", 3),
-        ))));
+        let saved = written(
+            Ok(Some((
+                MemoryWrite::Saved { revision: 3 },
+                memory("## Goals", 3),
+            ))),
+            true,
+        );
         assert_eq!(
             serde_json::to_value(&saved).unwrap(),
             serde_json::json!({
                 "status": "memory",
                 "version": 1,
+                "automatic_updates": true,
                 "memory": {
                     "text": "## Goals",
                     "revision": 3,
@@ -273,21 +291,24 @@ mod tests {
                 }
             })
         );
-        let conflict = written(Ok(Some((MemoryWrite::Conflict, memory("newer", 4)))));
+        let conflict = written(Ok(Some((MemoryWrite::Conflict, memory("newer", 4)))), false);
         assert_eq!(
             serde_json::to_value(&conflict).unwrap()["status"],
             "conflict"
         );
-        let refused = written(Ok(Some((
-            MemoryWrite::Refused(MemoryError::TooLong),
-            memory("", 0),
-        ))));
+        let refused = written(
+            Ok(Some((
+                MemoryWrite::Refused(MemoryError::TooLong),
+                memory("", 0),
+            ))),
+            false,
+        );
         assert_eq!(
             serde_json::to_value(&refused).unwrap(),
             serde_json::json!({"status": "refused", "version": 1, "code": "too_long"})
         );
         assert_eq!(
-            serde_json::to_value(written(Err(()))).unwrap()["code"],
+            serde_json::to_value(written(Err(()), false)).unwrap()["code"],
             "library_unavailable"
         );
     }

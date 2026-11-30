@@ -203,6 +203,7 @@ function DeleteDialog({ onCancel }: { onCancel: () => void }) {
 function MemoryDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
+  const [automaticUpdates, setAutomaticUpdates] = useState(true);
   const [draft, setDraft] = useState("");
   const [working, setWorking] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -213,8 +214,9 @@ function MemoryDialog({ onClose }: { onClose: () => void }) {
     if (dialog && !dialog.open) dialog.showModal();
     loadMemory()
       .then((loaded) => {
-        setMemory(loaded);
-        setDraft(loaded.text);
+        setMemory(loaded.memory);
+        setDraft(loaded.memory.text);
+        setAutomaticUpdates(loaded.automaticUpdates);
       })
       .catch((error: unknown) => setMessage(memoryErrorMessage(error)));
   }, []);
@@ -227,6 +229,7 @@ function MemoryDialog({ onClose }: { onClose: () => void }) {
       if (result.kind !== "refused") {
         setMemory(result.memory);
         setDraft(result.memory.text);
+        setAutomaticUpdates(result.automaticUpdates);
       }
       setMessage(memoryWriteMessage(result));
     } catch (error) {
@@ -258,8 +261,9 @@ function MemoryDialog({ onClose }: { onClose: () => void }) {
       >
         <h2 id="memory-dialog-title">Memory</h2>
         <p className="model-notice">
-          What Effortline remembers about you from your chats. It updates after
-          each conversation. You can change or remove anything.
+          {automaticUpdates
+            ? "What Effortline remembers about you from your chats. It updates after each conversation. You can change or remove anything."
+            : "What Effortline remembers about you. With the free model on this Mac, memory changes only when you edit it here. With your own API key, it also updates after each conversation."}
         </p>
         <textarea
           id="memory-text"

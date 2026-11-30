@@ -1,6 +1,6 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: step 1, storage (`crates/effortline-core/src/athlete_memory.rs` and the library), and step 2, memory in the chat and the Memory page. Not built yet: automatic updates (step 3) and the evaluations.
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), and automatic updates with a remote model (step 3). Not built yet: the evaluations (steps 4 and 5).
 
 ## Goal
 
@@ -60,7 +60,7 @@ A session ends when one of these happens:
 - The app quits. The update then runs after the next launch and unlock.
 - 12 turns arrive that memory has not read yet. This keeps each update small in a long chat.
 
-The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. A local update takes a few seconds. An update stops after 60 seconds and counts as a failure, so a slow provider never holds the chat for long.
+The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. A remote update takes 1 to 3 seconds, and its request stops after 60 seconds, so a slow provider never holds the chat for long.
 
 ## What an update reads and writes
 
@@ -106,7 +106,7 @@ An empty list means no change. Merging two related lines is one `replace` and on
 
 A correction from the athlete replaces the wrong fact.
 
-**Model:** the athlete's chosen model runs the update, local or remote, as for compaction. The local model thinks before it answers, since an update runs in the background and quality matters more than speed. The answer is constrained to a list of edits: the local model uses its grammar after it thinks, and a remote model uses structured output.
+**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. The opt-in check `update_memory_across_synthetic_sessions` repeats this run.
 
 ## Code owns safety
 
@@ -117,6 +117,7 @@ A correction from the athlete replaces the wrong fact.
 | An empty edit list moves only the watermark. | A quiet session costs one call and changes no line. |
 | The app applies the edits itself, all or none. It refuses the whole list if any edit names a line that does not exist, names one line twice, or adds text with a line break or a control character. | A bad answer never damages memory, and memory never ends half-edited. |
 | The edited memory must fit in 1,500 characters. If it does not, the update gets one retry in the same run, with a note to make room: resolved and older items go first, and active goals and current health items stay. | Memory stays bounded. The app never cuts text, and making room is a choice the model states as edits. |
+| An edit whose text holds several lines becomes one edit per line, without any copied line number. An added line that is already in memory is dropped. | A model's formatting slip does not refuse a good answer, and memory never holds the same line twice. |
 | A failure changes nothing, and the next session tries again. After three failures on the same turns, the watermark moves past them, and a diagnostic records only the counts. | A failure is safe, and no batch of turns can block memory forever. |
 | An athlete edit also checks the revision. If an update committed first, the athlete sees the new version and decides again. | Neither side silently loses the other's change. |
 | Diagnostics record only outcomes and counts: changed, unchanged, conflict, refused, or failed; turns read; characters before and after. | Memory text never reaches a log. |
@@ -248,6 +249,6 @@ Metric verification (D18) runs beside these steps. It is independent of them.
 4. The size limit is 1,500 characters, and it goes to 2,000 if the long simulation shows the limit forces out facts that matter.
 5. The bars are as listed. The maintainer labels a held-out gold set of about 40 answers before any measurement.
 6. GPT-6.1 Terra and Claude Sonnet 5.5 gate the release. The local model reports its results.
-7. The local model thinks before it answers an update.
+7. The local model was to think before it answered an update. A check showed that it could not make reliable edits, so in v0 only a remote model updates memory, and local users keep memory by hand.
 
 The maintainer approved the system prompt's lines on memory, the memory label, the Memory page text, and the remote-model notice on 2026-11-30. The update prompt waits for approval in step 3.

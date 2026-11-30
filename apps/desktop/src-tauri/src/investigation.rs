@@ -157,7 +157,7 @@ pub(super) enum TrainingChatError {
 }
 
 #[derive(Default)]
-pub(super) struct TrainingChatState(std::sync::Mutex<TrainingChatSession>);
+pub(crate) struct TrainingChatState(std::sync::Mutex<TrainingChatSession>);
 
 impl TrainingChatState {
     /// Hold the chat while `delete` runs, so no turn or compaction saves meanwhile, then forget it;
@@ -167,6 +167,13 @@ impl TrainingChatState {
         let result = delete();
         *session = TrainingChatSession::default();
         Some(result)
+    }
+
+    /// Hold the chat while `work` runs, so no turn or compaction uses the model meanwhile. `None`
+    /// when the chat cannot be held.
+    pub(crate) fn hold<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let _session = self.0.lock().ok()?;
+        Some(work())
     }
 }
 
@@ -1075,13 +1082,11 @@ pub(super) async fn training_chat(
         let memory =
             crate::chat_memory::with_library(&app, false, |library| library.athlete_memory())
                 .ok()
-                .flatten()
-                .map(|memory| memory.text)
-                .unwrap_or_default();
+                .flatten();
         let context = TurnContext {
             today: &today,
             out_of_date: &out_of_date,
-            memory: &memory,
+            memory: memory.as_ref().map_or("", |memory| memory.text.as_str()),
         };
         let mut tools = AppToolbox {
             app: &app,
@@ -1105,6 +1110,11 @@ pub(super) async fn training_chat(
             &mut tools,
         );
         session.save(&app);
+        crate::memory_update::after_reply(
+            &app,
+            session.conversation.turns.len(),
+            memory.map(|memory| memory.read_through),
+        );
         if crate::chat_memory::next_fold(&session.conversation).is_some() {
             compact_after_reply(app.clone());
         }

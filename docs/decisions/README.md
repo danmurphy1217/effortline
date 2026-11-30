@@ -99,7 +99,7 @@ Effortline keeps three kinds of context apart:
 Requirements for v0:
 
 - Memory is one short Markdown document in the encrypted library. The agent reads it with each turn. The athlete can view, edit, and clear it.
-- A model keeps memory up to date on its own, at most once per conversation session, never after every message. This is always on in v0. The athlete's controls are viewing, editing, and clearing memory.
+- With a remote model (D13), a model keeps memory up to date on its own, at most once per conversation session, never after every message. This is always on. With the free local model, memory changes only by hand in v0, because that model could not make reliable edits. The athlete's controls are viewing, editing, and clearing memory.
 - An update makes targeted edits to lines of the document. It does not rewrite the whole document, because repeated rewrites slowly lose and distort facts.
 - Memory is a consolidated picture, not a log. An update can add, refine, replace, resolve, or remove information, or change nothing. Related facts merge. A replaced or resolved fact does not stay active, so memory never says that the athlete is injured and recovered at the same time.
 - Facts that change carry dates. Time makes a fact stale, not false: an injury is not healed and a race is not run only because time passed.

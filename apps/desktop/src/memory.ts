@@ -20,15 +20,29 @@ export type MemoryErrorCode =
 export type RefusedCode = "too_long" | "invalid_text";
 
 type MemoryResponse =
-  | { version: 1; status: "memory"; memory: Memory }
-  | { version: 1; status: "conflict"; memory: Memory }
+  | {
+      version: 1;
+      status: "memory";
+      memory: Memory;
+      automatic_updates: boolean;
+    }
+  | {
+      version: 1;
+      status: "conflict";
+      memory: Memory;
+      automatic_updates: boolean;
+    }
   | { version: 1; status: "refused"; code: RefusedCode }
   | { version: 1; status: "error"; code: MemoryErrorCode };
 
-/** What a save or a clear did. Only `saved` changed memory. */
+/**
+ * What a read, a save, or a clear returned. Only a save or a clear that returns `saved` changed
+ * memory. `automaticUpdates` is true when a remote model keeps memory up to date; with the free
+ * model on this Mac, memory changes only by hand.
+ */
 export type MemoryWrite =
-  | { kind: "saved"; memory: Memory }
-  | { kind: "conflict"; memory: Memory }
+  | { kind: "saved"; memory: Memory; automaticUpdates: boolean }
+  | { kind: "conflict"; memory: Memory; automaticUpdates: boolean }
   | { kind: "refused"; code: RefusedCode };
 
 /** A failure to read or write memory, with the code that names it. */
@@ -49,9 +63,17 @@ async function call(command: string, request: object): Promise<MemoryWrite> {
     throw new Error("Unsupported memory response version");
   switch (response.status) {
     case "memory":
-      return { kind: "saved", memory: response.memory };
+      return {
+        kind: "saved",
+        memory: response.memory,
+        automaticUpdates: response.automatic_updates,
+      };
     case "conflict":
-      return { kind: "conflict", memory: response.memory };
+      return {
+        kind: "conflict",
+        memory: response.memory,
+        automaticUpdates: response.automatic_updates,
+      };
     case "refused":
       return { kind: "refused", code: response.code };
     case "error":
@@ -59,10 +81,13 @@ async function call(command: string, request: object): Promise<MemoryWrite> {
   }
 }
 
-export async function loadMemory(): Promise<Memory> {
+export async function loadMemory(): Promise<{
+  memory: Memory;
+  automaticUpdates: boolean;
+}> {
   const result = await call("athlete_memory", {});
   if (result.kind === "refused") throw new Error("Unexpected memory response");
-  return result.memory;
+  return { memory: result.memory, automaticUpdates: result.automaticUpdates };
 }
 
 export function saveMemory(text: string, revision: number) {
