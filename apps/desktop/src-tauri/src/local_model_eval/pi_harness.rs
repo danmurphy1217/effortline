@@ -172,7 +172,7 @@ impl PiHarness {
         tool_results: &mut Vec<String>,
     ) -> Result<(Option<String>, Vec<String>), HarnessError> {
         let mut runner = self.runner.lock().map_err(|_| HarnessError::ModelFailed)?;
-        let message = dated_message(&eval_today(), message);
+        let message = dated_message(&eval_today(), &[], message);
         runner.send(&RunnerInput::Turn {
             system_prompt: CHAT_SYSTEM_PROMPT.trim_end().to_owned(),
             tools_json: tools_json(),

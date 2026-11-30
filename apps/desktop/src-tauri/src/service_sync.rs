@@ -102,6 +102,23 @@ impl SyncState {
             Service::Garmin => &mut self.garmin_status,
         }
     }
+
+    /// Each service whose last sync needs the athlete, with when it last synced fully, among
+    /// those `connected` accepts. A service that never synced fully is left out.
+    fn out_of_date(&self, connected: impl Fn(Service) -> bool) -> Vec<(Service, i64)> {
+        Service::ALL
+            .into_iter()
+            .filter_map(|service| {
+                let status = match service {
+                    Service::Coros => self.coros_status.as_ref(),
+                    Service::Garmin => self.garmin_status.as_ref(),
+                }?;
+                let last_success_at = status.last_success_at?;
+                (status.outcome.needs_attention() && connected(service))
+                    .then_some((service, last_success_at))
+            })
+            .collect()
+    }
 }
 
 /// How a service's last sync went, and when it last synced fully.
@@ -126,6 +143,17 @@ pub(super) enum SyncOutcome {
     Error {
         code: SyncError,
     },
+}
+
+impl SyncOutcome {
+    /// Whether the athlete should know: files did not come through, or the sync failed for a
+    /// reason other than a locked app or a missing login. The window's banner uses the same rule.
+    fn needs_attention(&self) -> bool {
+        match self {
+            Self::Done { failed, .. } => *failed > 0,
+            Self::Error { code } => !matches!(code, SyncError::Locked | SyncError::NoLogin),
+        }
+    }
 }
 
 /// A service's status for the window: on each change, and when the window asks.
@@ -276,6 +304,13 @@ pub(crate) fn support_line(app: &tauri::AppHandle, service: Service) -> String {
         "{name}: last sync {outcome} at {}; last full sync {last_full}",
         local(status.attempted_at)
     )
+}
+
+/// Each connected service whose last sync needs the athlete, with when it last synced fully, so
+/// the chat can say that newer activities may be missing. It reads a login only for such a
+/// service, so a turn after a good sync reads nothing from the Keychain.
+pub(crate) fn out_of_date(app: &tauri::AppHandle) -> Vec<(Service, i64)> {
+    load_state(app).out_of_date(|service| matches!(load_login(service), Ok(Some(_))))
 }
 
 /// Forget every sync date and result, for Delete everything: a service connected again syncs
@@ -656,6 +691,48 @@ mod tests {
             serde_json::to_string(&state).unwrap(),
             r#"{"coros":20261116,"garmin":null,"coros_status":{"attempted_at":5,"last_success_at":null,"outcome":{"status":"error","code":"unreachable"}},"garmin_status":null}"#
         );
+    }
+
+    #[test]
+    fn a_connected_service_is_out_of_date_only_after_a_sync_that_needs_the_athlete() {
+        let status = |last_success_at, outcome| {
+            Some(ServiceSyncStatus {
+                attempted_at: 50,
+                last_success_at,
+                outcome,
+            })
+        };
+        let failed = |code| SyncOutcome::Error { code };
+        let done = |failed| SyncOutcome::Done {
+            imported: 0,
+            already_present: 0,
+            unreadable: 0,
+            failed,
+        };
+        let state = |garmin_status, coros_status| SyncState {
+            garmin_status,
+            coros_status,
+            ..SyncState::default()
+        };
+        let all = |_| true;
+
+        let unreachable = state(status(Some(10), failed(SyncError::Unreachable)), None);
+        assert_eq!(unreachable.out_of_date(all), [(Service::Garmin, 10)]);
+        assert_eq!(
+            unreachable.out_of_date(|service| service != Service::Garmin),
+            [],
+            "a service whose login was removed is left out"
+        );
+        let partial = state(None, status(Some(10), done(2)));
+        assert_eq!(partial.out_of_date(all), [(Service::Coros, 10)]);
+        for quiet in [
+            state(status(Some(10), done(0)), None),
+            state(status(Some(10), failed(SyncError::Locked)), None),
+            state(status(Some(10), failed(SyncError::NoLogin)), None),
+            state(status(None, failed(SyncError::Unreachable)), None),
+        ] {
+            assert_eq!(quiet.out_of_date(all), []);
+        }
     }
 
     #[test]
