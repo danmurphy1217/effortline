@@ -50,6 +50,18 @@ The packaged debug app was checked with synthetic files: picker cancellation, pr
 
 Before a tester build, check the native picker, cancel, preview, save, duplicate save after restart, denied Keychain access, and error messages in the signed app. Unit tests simulate denied secret access; they do not prove the native permission prompt flow.
 
+## Real-file check
+
+Synthetic tests do not prove that real watches' files import. The real-file check (M1-17) runs a developer's own files through the canonical importer and the encrypted library, outside Git:
+
+```sh
+cargo run -p effortline-core --release --example real_file_check -- <zip archive or folder>
+```
+
+It takes a Garmin or COROS bulk export, or any folder of FIT files, and imports each file into a temporary library with a random key, which it deletes at the end. It then reads the library back and prints Markdown tables: activities by sport and device, with how many have distance, timer time, heart rate, and altitude; files not saved, by error code; and the raw FIT codes of sports outside the canonical list. The output has counts, sports, device numbers, and error codes only, never file names, dates, or activity values, so it can go into this guide. Turn each problem it finds into a synthetic fixture and a test before you fix it. Do not commit the files themselves.
+
+No real-file results are recorded yet.
+
 ## Related
 
 - [Agent behavior evaluations](agent-evaluations.md)
