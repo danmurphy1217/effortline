@@ -55,12 +55,19 @@ Before a tester build, check the native picker, cancel, preview, save, duplicate
 Synthetic tests do not prove that real watches' files import. The real-file check (M1-17) runs a developer's own files through the canonical importer and the encrypted library, outside Git:
 
 ```sh
-cargo run -p effortline-core --release --example real_file_check -- <zip archive or folder>
+cargo run -p effortline-core --release --example real_file_check -- <zip archive, folder, or FIT file>...
 ```
 
-It takes a Garmin or COROS bulk export, or any folder of FIT files, and imports each file into a temporary library with a random key, which it deletes at the end. It then reads the library back and prints Markdown tables: activities by sport and device, with how many have distance, timer time, heart rate, and altitude; files not saved, by error code; and the raw FIT codes of sports outside the canonical list. The output has counts, sports, device numbers, and error codes only, never file names, dates, or activity values, so it can go into this guide. Turn each problem it finds into a synthetic fixture and a test before you fix it. Do not commit the files themselves.
+It takes Garmin or COROS bulk exports, folders of FIT files, and single FIT files, and imports every file into one temporary library with a random key, which it deletes at the end. It then reads the library back and prints Markdown tables: activities by sport and device, with how many have distance, timer time, heart rate, and altitude; files not saved, by error code; and the raw FIT codes of sports outside the canonical list. The output has counts, sports, device numbers, and error codes only, never file names, dates, or activity values, so it can go into this guide. Turn each problem it finds into a synthetic fixture and a test before you fix it. Do not commit the files themselves.
 
-No real-file results are recorded yet.
+**First run (2026-11-30):** a COROS bulk export, two Garmin Connect activity downloads, and loose copies of three of those files. Every file imported, and every repeat was found, across zip archives, a folder, and single files. Distance, timer time, heart rate, and altitude are present in each outdoor run.
+
+| Sport as imported | Devices | Result |
+| --- | --- | --- |
+| Running | COROS product 824 and 833, Garmin product 4532 | Imported, with all four kinds of data |
+| Other (FIT sport 10, sub-sport 20: strength training) | COROS product 824 and 833 | Imported, with timer time and heart rate; no canonical sport |
+
+Not covered yet: cycling, swimming, hiking, and other devices.
 
 ## Related
 

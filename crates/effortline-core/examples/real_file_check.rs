@@ -1,9 +1,9 @@
-//! The real-file check (M1-17): import a Garmin or COROS export, or a folder of FIT files, into a
-//! throwaway library and print a sport-by-device table. It prints counts, sports, device numbers,
+//! The real-file check (M1-17): import Garmin or COROS exports, folders, or single FIT files into
+//! one throwaway library and print a sport-by-device table. It prints counts, sports, device numbers,
 //! and error codes only, never file names, dates, or activity values, so its output can go into
 //! the testing guide. The library has a random key and is deleted when the check ends.
 //!
-//! `cargo run -p effortline-core --release --example real_file_check -- <zip archive or folder>`
+//! `cargo run -p effortline-core --release --example real_file_check -- <zip, folder, or FIT>...`
 
 use effortline_core::bulk_export::for_each_fit_file;
 use effortline_core::fit_import::{import_fit_activity, Sport};
@@ -13,7 +13,7 @@ use effortline_core::library::{
 };
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,39 @@ struct Imports {
     slowest: Duration,
 }
 
+impl Imports {
+    fn add(&mut self, library: &mut ActivityLibrary, bytes: &[u8]) {
+        let started = Instant::now();
+        match library.import_fit_bytes(bytes) {
+            Ok(result) if result.status == ImportStatus::AlreadyPresent => self.repeats += 1,
+            Ok(result) => {
+                self.saved += 1;
+                if matches!(result.summary.sport, Sport::Other | Sport::Unknown) {
+                    if let Ok(activity) = import_fit_activity(bytes) {
+                        let codes = (activity.data.fit_sport, activity.data.fit_sub_sport);
+                        *self.other_sports.entry(codes).or_default() += 1;
+                    }
+                }
+            }
+            Err(error) => *self.errors.entry(error.code()).or_default() += 1,
+        }
+        self.slowest = self.slowest.max(started.elapsed());
+    }
+}
+
+fn is_fit_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("fit"))
+}
+
 fn main() -> ExitCode {
-    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: real_file_check <zip archive or folder>");
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if paths.is_empty() {
+        eprintln!("usage: real_file_check <zip archive, folder, or FIT file>...");
         return ExitCode::from(2);
-    };
+    }
     let directory = match tempfile::tempdir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -70,31 +98,33 @@ fn main() -> ExitCode {
 
     let started = Instant::now();
     let mut imports = Imports::default();
-    let walk = for_each_fit_file(&path, &mut |bytes| {
-        let file_started = Instant::now();
-        match library.import_fit_bytes(&bytes) {
-            Ok(result) if result.status == ImportStatus::AlreadyPresent => imports.repeats += 1,
-            Ok(result) => {
-                imports.saved += 1;
-                if matches!(result.summary.sport, Sport::Other | Sport::Unknown) {
-                    if let Ok(activity) = import_fit_activity(&bytes) {
-                        let codes = (activity.data.fit_sport, activity.data.fit_sub_sport);
-                        *imports.other_sports.entry(codes).or_default() += 1;
-                    }
+    let (mut fit_files, mut unreadable) = (0, 0);
+    for (number, path) in paths.iter().enumerate() {
+        if is_fit_file(path) {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    fit_files += 1;
+                    imports.add(&mut library, &bytes);
                 }
+                Err(_) => unreadable += 1,
             }
-            Err(error) => *imports.errors.entry(error.code()).or_default() += 1,
+            continue;
         }
-        imports.slowest = imports.slowest.max(file_started.elapsed());
-        ControlFlow::Continue(())
-    });
-    let walk = match walk {
-        Ok(walk) => walk,
-        Err(error) => {
-            eprintln!("cannot read the export: {error:?}");
-            return ExitCode::FAILURE;
+        let walk = for_each_fit_file(path, &mut |bytes| {
+            imports.add(&mut library, &bytes);
+            ControlFlow::Continue(())
+        });
+        match walk {
+            Ok(walk) => {
+                fit_files += walk.fit_files;
+                unreadable += walk.unreadable;
+            }
+            Err(error) => {
+                eprintln!("cannot read path {}: {error:?}", number + 1);
+                return ExitCode::FAILURE;
+            }
         }
-    };
+    }
     let overviews = match library.activity_overviews() {
         Ok(overviews) => overviews,
         Err(error) => {
@@ -121,11 +151,11 @@ fn main() -> ExitCode {
     let not_saved: usize = imports.errors.values().sum();
     println!(
         "{} FIT files: {} saved, {} already saved, {} not saved, {} unreadable. {:.0} s; slowest file {} ms.",
-        walk.fit_files,
+        fit_files,
         imports.saved,
         imports.repeats,
         not_saved,
-        walk.unreadable,
+        unreadable,
         started.elapsed().as_secs_f64(),
         imports.slowest.as_millis(),
     );
