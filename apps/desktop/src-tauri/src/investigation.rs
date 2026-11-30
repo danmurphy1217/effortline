@@ -947,10 +947,10 @@ pub(super) async fn training_chat(
         let tools_json = crate::chat_tools::tools_json();
         let remote_failure = |failure| {
             ChatModelFailure::Remote(match failure {
-                crate::remote_model::RemoteModelError::Status(401 | 403, _) => {
+                crate::remote_model::RemoteModelError::Status(401 | 403) => {
                     RemoteFailure::KeyRejected
                 }
-                crate::remote_model::RemoteModelError::Status(429, _) => RemoteFailure::Limit,
+                crate::remote_model::RemoteModelError::Status(429) => RemoteFailure::Limit,
                 _ => RemoteFailure::Unavailable,
             })
         };

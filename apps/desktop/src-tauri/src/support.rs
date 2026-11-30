@@ -56,11 +56,14 @@ pub(super) fn open_help_email(app: tauri::AppHandle, request: HelpRequest) -> He
         env!("CARGO_PKG_VERSION"),
         macos_version()
     )];
-    details.extend(
-        Service::ALL
-            .iter()
-            .map(|&service| crate::service_sync::support_line(&app, service)),
-    );
+    // Each service's line reads its login from the Keychain, which waits for the unlock.
+    if crate::app_lock::is_unlocked() {
+        details.extend(
+            Service::ALL
+                .iter()
+                .map(|&service| crate::service_sync::support_line(&app, service)),
+        );
+    }
     let (subject, body) = draft(request.topic, &details);
     let opened = std::process::Command::new("open")
         .arg(mailto(&subject, &body))

@@ -108,6 +108,13 @@ fn delete_all(app: &tauri::AppHandle) -> Result<(), DeleteError> {
         .map(|service| remove_login(*service))
         .fold(true, |all, removed| all & removed.is_ok());
     crate::garmin::forget_session(app);
+    // Files outside the library: Garmin downloads a crash left behind, and the diagnostic logs.
+    let logs_removed = app.path().app_log_dir().map_or(Ok(()), |directory| {
+        crate::diagnostics::remove_logs(&directory)
+    });
+    if crate::garmin::remove_sync_files(app).is_err() || logs_removed.is_err() {
+        return Err(DeleteError::LibraryNotDeleted);
+    }
     let directory = app
         .path()
         .app_local_data_dir()

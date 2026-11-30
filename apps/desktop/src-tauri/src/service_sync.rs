@@ -432,6 +432,9 @@ fn run_sync(
 pub(super) fn start_hourly_sync(app: tauri::AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(SYNC_EVERY);
+        if !crate::app_lock::is_unlocked() {
+            continue;
+        }
         for service in Service::ALL {
             if matches!(load_login(service), Ok(Some(_))) {
                 let _ = run_sync(&app, service, false, &|_| {});
@@ -511,11 +514,13 @@ fn sync_garmin(
 ) -> SyncResponse {
     let today = chrono::Local::now().date_naive();
     let mut state = load_state(app);
-    let (Some(mut importer), Ok(cache)) = (Importer::new(app), app.path().app_cache_dir()) else {
+    let (Some(mut importer), Some(directory)) =
+        (Importer::new(app), crate::garmin::sync_directory(app))
+    else {
         return error(SyncError::LibraryUnavailable);
     };
     let start = iso_day(start_day(state.garmin, today));
-    let Ok(sync) = crate::garmin::start_sync(app, login, &start, cache.join("garmin-sync")) else {
+    let Ok(sync) = crate::garmin::start_sync(app, login, &start, directory) else {
         return error(SyncError::Unreachable);
     };
     let started = std::time::Instant::now();

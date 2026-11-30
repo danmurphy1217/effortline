@@ -174,6 +174,43 @@ fn unix_ms() -> u128 {
         .as_millis()
 }
 
+const LOG_FILE: &str = "diagnostics.jsonl";
+const PREVIOUS_LOG_FILE: &str = "diagnostics.previous.jsonl";
+
+/// Hold the log directory's lock, which serializes writes, rotation, and removal across app
+/// processes. The lock goes when the returned file closes.
+fn lock_logs(directory: &Path) -> io::Result<fs::File> {
+    let lock_path = directory.join("diagnostics.lock");
+    reject_symlink(&lock_path)?;
+    let mut lock_options = OpenOptions::new();
+    lock_options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_options.mode(0o600);
+    }
+    let lock = lock_options.open(lock_path)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Remove both log files, for Delete everything. Logging goes on afterwards into a new file.
+pub(crate) fn remove_logs(directory: &Path) -> io::Result<()> {
+    reject_symlink(directory)?;
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    let _lock = lock_logs(directory)?;
+    for name in [LOG_FILE, PREVIOUS_LOG_FILE] {
+        match fs::remove_file(directory.join(name)) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 struct LogWriter {
     directory: PathBuf,
     limit: u64,
@@ -201,19 +238,9 @@ impl LogWriter {
         }
         // Serialize rotation across app processes. Only the log worker can wait here;
         // producers keep using try_send on their bounded queue.
-        let lock_path = self.directory.join("diagnostics.lock");
-        reject_symlink(&lock_path)?;
-        let mut lock_options = OpenOptions::new();
-        lock_options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            lock_options.mode(0o600);
-        }
-        let lock = lock_options.open(lock_path)?;
-        lock.lock()?;
-        let path = self.directory.join("diagnostics.jsonl");
-        let previous = self.directory.join("diagnostics.previous.jsonl");
+        let _lock = lock_logs(&self.directory)?;
+        let path = self.directory.join(LOG_FILE);
+        let previous = self.directory.join(PREVIOUS_LOG_FILE);
         reject_symlink(&path)?;
         reject_symlink(&previous)?;
         let mut line = serde_json::to_vec(record)?;
@@ -324,6 +351,29 @@ mod tests {
                 );
             }
         }
+
+        remove_logs(&writer.directory).unwrap();
+        let logs = |directory: &Path| {
+            fs::read_dir(directory)
+                .unwrap()
+                .filter(|entry| {
+                    let path = entry.as_ref().unwrap().path();
+                    path.extension().is_some_and(|ext| ext == "jsonl")
+                })
+                .count()
+        };
+        assert_eq!(
+            logs(&writer.directory),
+            0,
+            "Delete everything removes both logs"
+        );
+        writer.append(&record()).unwrap();
+        assert_eq!(
+            logs(&writer.directory),
+            1,
+            "logging goes on into a new file"
+        );
+        remove_logs(&directory.path().join("never-made")).unwrap();
     }
 
     #[test]

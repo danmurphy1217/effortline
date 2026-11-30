@@ -89,8 +89,12 @@ fn md5_hex(text: &str) -> String {
     format!("{:x}", Md5::digest(text.as_bytes()))
 }
 
+/// HTTPS only, so the download link COROS returns cannot send a file in the clear.
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build()
+    ureq::AgentBuilder::new()
+        .timeout(REQUEST_TIMEOUT)
+        .https_only(true)
+        .build()
 }
 
 /// The payload of a successful answer, or the error it stands for.
@@ -208,6 +212,15 @@ impl CorosSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_http_link_is_refused_before_any_connection() {
+        let refused = agent().get("http://127.0.0.1:9/activity.fit").call();
+        assert!(matches!(
+            refused,
+            Err(ureq::Error::Transport(error)) if error.kind() == ureq::ErrorKind::InsecureRequestHttpsOnly
+        ));
+    }
 
     #[test]
     fn the_password_goes_as_its_md5_digest() {
