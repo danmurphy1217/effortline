@@ -288,6 +288,7 @@ fn sport_name(sport: Sport) -> &'static str {
         Sport::Hiking => "hiking",
         Sport::Rowing => "rowing",
         Sport::CrossCountrySkiing => "cross_country_skiing",
+        Sport::StrengthTraining => "strength_training",
         Sport::Other => "other",
         Sport::Unknown => "unknown",
     }

@@ -349,7 +349,7 @@ pub struct GroupValue {
 }
 
 /// The canonical sports in the order a split lists them.
-const SPORTS: [Sport; 9] = [
+const SPORTS: [Sport; 10] = [
     Sport::Running,
     Sport::Cycling,
     Sport::Swimming,
@@ -357,6 +357,7 @@ const SPORTS: [Sport; 9] = [
     Sport::Hiking,
     Sport::Rowing,
     Sport::CrossCountrySkiing,
+    Sport::StrengthTraining,
     Sport::Other,
     Sport::Unknown,
 ];

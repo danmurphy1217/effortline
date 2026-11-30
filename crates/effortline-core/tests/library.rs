@@ -224,7 +224,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 5;").unwrap();
+    database.execute_batch("PRAGMA user_version = 6;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -235,7 +235,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
 }
 
@@ -459,7 +459,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 4);
+    assert_eq!(schema_version(directory.path()), 5);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -530,7 +530,7 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 4);
+    assert_eq!(schema_version(directory.path()), 5);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
@@ -603,7 +603,7 @@ fn a_version_2_library_upgrades_with_an_empty_chat() {
         )
         .unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 4);
+    assert_eq!(schema_version(directory.path()), 5);
     assert_eq!(library.conversation().unwrap(), Conversation::default());
 }
 
@@ -634,7 +634,7 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 4);
+    assert_eq!(schema_version(directory.path()), 5);
     assert_eq!(
         library.find_activity(&imported.source.identity).unwrap(),
         Some(imported)
@@ -642,6 +642,37 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
     assert_eq!(
         library.activity_overviews().unwrap()[0].timer_seconds,
         Some(3_000.0)
+    );
+}
+
+#[test]
+fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    let strength = support::synthetic_activity(&support::SyntheticActivity {
+        fit_sport: 10,
+        fit_sub_sport: Some(20),
+        start_time: 1_000_000_000,
+        duration_seconds: 1_800,
+        distance_centimeters: 0,
+        sample_count: 20,
+        product_id: 1,
+        heart_rate_bpm: Some(110),
+        climb_m: None,
+        timer_seconds: None,
+    });
+    library.import_fit_bytes(&strength).unwrap();
+    drop(library);
+    // Version 4 had no strength training, so it saved the session as another sport.
+    open_test_database(directory.path())
+        .execute_batch("UPDATE activities SET sport = 2; PRAGMA user_version = 4;")
+        .unwrap();
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 5);
+    assert_eq!(
+        library.activity_overviews().unwrap()[0].sport,
+        Sport::StrengthTraining
     );
 }
 

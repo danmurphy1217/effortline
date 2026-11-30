@@ -36,11 +36,12 @@ enum SportArg {
     Hiking,
     Rowing,
     CrossCountrySkiing,
+    StrengthTraining,
     Other,
 }
 
 impl SportArg {
-    const NAMES: [&'static str; 8] = [
+    const NAMES: [&'static str; 9] = [
         "running",
         "cycling",
         "swimming",
@@ -48,6 +49,7 @@ impl SportArg {
         "hiking",
         "rowing",
         "cross_country_skiing",
+        "strength_training",
         "other",
     ];
 
@@ -60,6 +62,7 @@ impl SportArg {
             Self::Hiking => Sport::Hiking,
             Self::Rowing => Sport::Rowing,
             Self::CrossCountrySkiing => Sport::CrossCountrySkiing,
+            Self::StrengthTraining => Sport::StrengthTraining,
             Self::Other => Sport::Other,
         }
     }
@@ -74,6 +77,7 @@ fn sport_name(sport: Sport) -> &'static str {
         Sport::Hiking => "hiking",
         Sport::Rowing => "rowing",
         Sport::CrossCountrySkiing => "cross_country_skiing",
+        Sport::StrengthTraining => "strength_training",
         Sport::Other => "other",
         Sport::Unknown => "unknown",
     }

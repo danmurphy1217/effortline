@@ -36,6 +36,7 @@ export type BatchActivitySummary = {
     | "hiking"
     | "rowing"
     | "cross_country_skiing"
+    | "strength_training"
     | "other"
     | "unknown";
   duration_seconds: number;

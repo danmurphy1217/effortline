@@ -70,6 +70,7 @@ pub enum Sport {
     Hiking,
     Rowing,
     CrossCountrySkiing,
+    StrengthTraining,
     /// A FIT sport outside the canonical list.
     Other,
     /// The file has no session sport.
@@ -81,12 +82,14 @@ const FIT_RUNNING: u8 = 1;
 const FIT_CYCLING: u8 = 2;
 const FIT_FITNESS_EQUIPMENT: u8 = 4;
 const FIT_SWIMMING: u8 = 5;
+const FIT_TRAINING: u8 = 10;
 const FIT_WALKING: u8 = 11;
 const FIT_CROSS_COUNTRY_SKIING: u8 = 12;
 const FIT_ROWING: u8 = 15;
 const FIT_HIKING: u8 = 17;
 const FIT_SUB_TREADMILL: u8 = 1;
 const FIT_SUB_SPIN: u8 = 5;
+const FIT_SUB_STRENGTH_TRAINING: u8 = 20;
 const FIT_SUB_INDOOR_CYCLING: u8 = 6;
 const FIT_SUB_INDOOR_ROWING: u8 = 14;
 const FIT_SUB_INDOOR_WALKING: u8 = 27;
@@ -104,6 +107,7 @@ pub fn canonical_sport(fit_sport: Option<u8>, fit_sub_sport: Option<u8>) -> Spor
         (Some(FIT_HIKING), _) => Sport::Hiking,
         (Some(FIT_ROWING), _) => Sport::Rowing,
         (Some(FIT_CROSS_COUNTRY_SKIING), _) => Sport::CrossCountrySkiing,
+        (Some(FIT_TRAINING), Some(FIT_SUB_STRENGTH_TRAINING)) => Sport::StrengthTraining,
         (Some(FIT_FITNESS_EQUIPMENT), Some(FIT_SUB_TREADMILL | FIT_SUB_INDOOR_RUNNING)) => {
             Sport::Running
         }

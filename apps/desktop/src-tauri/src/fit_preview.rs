@@ -78,6 +78,7 @@ enum PreviewSport {
     Hiking,
     Rowing,
     CrossCountrySkiing,
+    StrengthTraining,
     Other,
     Unknown,
 }
@@ -92,6 +93,7 @@ impl From<Sport> for PreviewSport {
             Sport::Hiking => Self::Hiking,
             Sport::Rowing => Self::Rowing,
             Sport::CrossCountrySkiing => Self::CrossCountrySkiing,
+            Sport::StrengthTraining => Self::StrengthTraining,
             Sport::Other => Self::Other,
             Sport::Unknown => Self::Unknown,
         }

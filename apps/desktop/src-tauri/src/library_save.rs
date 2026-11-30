@@ -457,6 +457,7 @@ pub(super) enum BatchActivitySport {
     Hiking,
     Rowing,
     CrossCountrySkiing,
+    StrengthTraining,
     Other,
     Unknown,
 }
@@ -471,6 +472,7 @@ impl From<Sport> for BatchActivitySport {
             Sport::Hiking => Self::Hiking,
             Sport::Rowing => Self::Rowing,
             Sport::CrossCountrySkiing => Self::CrossCountrySkiing,
+            Sport::StrengthTraining => Self::StrengthTraining,
             Sport::Other => Self::Other,
             Sport::Unknown => Self::Unknown,
         }
