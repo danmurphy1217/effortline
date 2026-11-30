@@ -251,4 +251,4 @@ Metric verification (D18) runs beside these steps. It is independent of them.
 6. GPT-6.1 Terra and Claude Sonnet 5.5 gate the release. The local model reports its results.
 7. The local model was to think before it answered an update. A check showed that it could not make reliable edits, so in v0 only a remote model updates memory, and local users keep memory by hand.
 
-The maintainer approved the system prompt's lines on memory, the memory label, the Memory page text, and the remote-model notice on 2026-11-30. The update prompt waits for approval in step 3.
+The maintainer approved the system prompt's lines on memory, the memory label, the Memory page text, the remote-model notice, and the update prompt on 2026-11-30. After the local-model check, the maintainer also approved the neutral system prompt line ("They can view and edit their memory under More > Memory.") and the Memory page text for local users.
