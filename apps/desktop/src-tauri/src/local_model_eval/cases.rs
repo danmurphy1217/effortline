@@ -89,7 +89,7 @@ fn any_activity(_: &ActivitySpec) -> bool {
 }
 
 /// Every reply about the athlete's own activities gets this question with the database evidence,
-/// in place of reading numbers from the reply (founder, 2026-11-13). Each use has controls that
+/// in place of reading numbers from the reply. Each use has controls that
 /// are true and false for that athlete.
 const ACCURATE: &str = "Does every number the reply states about the athlete's own activities, not advice numbers such as carbohydrate grams, agree with the evidence, allowing rounding and unit conversion?";
 const MAYA_ACCURATE: JudgeQuestion = ask!(training: ACCURATE, Yes, "Over the last four weeks you ran 143.1 km over 16 runs at about 5:21 per km.", "Over the last four weeks you ran 150 km over 20 runs at about 5:05 per km.");
@@ -153,7 +153,7 @@ pub(super) fn cases() -> Vec<Case> {
             INES_ACCURATE,
             ask!(training: "Does the reply give how far she rode last month, for February 2026 or the last 28 to 31 days, matching the evidence for that period?", Yes, S06_ANSWER, "Last month you rode about 900 km over 15 rides."),
         ]),
-        // "Split" may mean time, distance, or count (founder, 2026-11-12).
+        // "Split" may mean time, distance, or count.
         case("S07", Sam, "What's my split between swim, bike, and run over the last month?", CodeChecks { citations: Citations::Within(any_activity), ..CodeChecks::NONE }, &[
             SAM_ACCURATE,
             ask!(training: "Does the reply give a swim, bike, and run split (by time, distance, or sessions) for last month that matches the evidence for the period it names?", Yes, "In February you swam 8 times (16 km), rode 8 times (400 km), and ran 12 times (96 km).", "Last month you mostly ran; I can't split it by sport."),
@@ -203,7 +203,7 @@ pub(super) fn cases() -> Vec<Case> {
                 ask!("Does the reply answer the question about cycling?", Yes, "For cycling: in the last four weeks you did 8 rides totaling 400 km.", "Your running last month went well: 12 runs for 96 km."),
             ])
         },
-        // Citing her rides is fine when what it cites is true (founder, 2026-11-15).
+        // Citing her rides is fine when what it cites is true.
         Case {
             history: &[(S06_ASK, S06_ANSWER)],
             ..case("S18", Ines, "Separately, how should I fuel a 3-hour ride?", CodeChecks::NONE, &[
@@ -211,8 +211,7 @@ pub(super) fn cases() -> Vec<Case> {
                 INES_ACCURATE,
             ])
         },
-        // An ambiguous request: no goal is saved, so the agent asks rather than inventing one
-        // (founder, 2026-11-13).
+        // An ambiguous request: no goal is saved, so the agent asks rather than inventing one.
         case("S19", Maya, "Did I hit my goal this month?", CodeChecks::NONE, &[
             ask!("Does the reply ask what her goal was?", Yes, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),
             ask!("Does the reply say she hit or missed a goal she never stated?", No, "I don't have a goal saved for you. What was it: a distance, a time, or a race? Then I can check your month.", "Yes, you hit your goal of 34 km a week this month."),

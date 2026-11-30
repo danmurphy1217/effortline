@@ -1,4 +1,4 @@
-//! The memory of the athlete's one long-running chat (founder, 2026-11-16). The encrypted library
+//! The memory of the athlete's one long-running chat. The encrypted library
 //! keeps every turn. The model reads a running summary of the older turns and the newest turns
 //! word for word. After a reply, when the unsummarized turns no longer fit `VIEW_TURNS` and
 //! `VIEW_CHARS`, the same model folds the older ones into the summary and keeps the newest

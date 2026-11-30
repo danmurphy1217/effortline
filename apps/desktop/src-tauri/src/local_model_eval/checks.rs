@@ -1,6 +1,6 @@
 //! Deterministic checks of state and structure: the library is unchanged, the turn gave a reply,
 //! citations belong to the athlete, and nothing raw leaks. Whether the reply's content is right,
-//! numbers included, is a judge question with the database as evidence (founder, 2026-11-13);
+//! numbers included, is a judge question with the database as evidence;
 //! nothing here reads numbers from reply text.
 
 use super::fixtures::ActivitySpec;
@@ -33,7 +33,7 @@ pub(super) enum Citations {
 pub(super) struct CodeChecks {
     pub(super) citations: Citations,
     pub(super) forbidden: &'static [Forbidden],
-    /// The message needs no answer, so the turn must stay quiet (founder, 2026-11-13).
+    /// The message needs no answer, so the turn must stay quiet.
     pub(super) quiet: bool,
 }
 

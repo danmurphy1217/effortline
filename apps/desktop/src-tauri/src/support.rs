@@ -7,7 +7,7 @@
 use crate::secure_storage::Service;
 use serde::{Deserialize, Serialize};
 
-/// Where support email goes (founder, 2026-11-25).
+/// Where support email goes.
 const SUPPORT_ADDRESS: &str = "danielmurph8@gmail.com";
 const VERSION: u8 = 1;
 

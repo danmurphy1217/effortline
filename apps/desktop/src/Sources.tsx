@@ -232,7 +232,7 @@ export function SourceRows({
   );
 }
 
-/** Sources at the top right: the same rows as the onboarding, any time (founder, 2026-11-16). */
+/** Sources at the top right: the same rows as the onboarding, any time. */
 export function SourcesMenu({
   storage,
   importing,

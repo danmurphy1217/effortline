@@ -30,7 +30,7 @@ This is the canonical entry point for coding agents. Read it before changing cod
 ## Scope and approval
 
 - Build features only from the approved slice of the active milestone in the [roadmap](docs/product/roadmap.md), and state its non-goals. A bug fix, security fix, or doc correction that stays inside the existing guarantees does not need a slice.
-- Stop for founder approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; start a new milestone; or expand a slice.
+- Stop for maintainer approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; start a new milestone; or expand a slice.
 - Update the affected docs, roadmap status, and evaluation status in the same PR as a behavior change.
 
 ## Required workflow

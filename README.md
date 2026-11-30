@@ -9,19 +9,19 @@ The direction is in the [product vision](docs/product/vision.md), the order of w
 Effortline has no tester release yet. On `main`, the desktop app can:
 
 - Unlock with Touch ID or your Mac password when the app opens (D12).
-- Answer with the free model on your Mac, or opt in to OpenAI with your own API key under **Model** (D13).
-- Open on one chat screen. **Add FIT files** imports up to 32 files at once into an encrypted local library; the key stays in the macOS Keychain.
-- Download the local model (about 2.7 GB) after the user asks, and verify it. Chat runs on this Mac, fast or thinking first.
-- Chat about health and training. The model reads the saved activities of any sport through Rust tools: find activities, read one, summarize recent training, and compute measures and comparisons. Rust calculates every number and cites the source activities. Missing data stays missing. One line under the chat box says the guidance is not medical advice.
+- Answer with the free model on your Mac, or opt in to OpenAI or Anthropic with your own API key (D13). The local model (about 2.7 GB) downloads only after you ask, and the app verifies it. It answers fast or thinks first.
+- Import FIT files from any sport into an encrypted local library, up to 32 at once, or a whole Garmin or COROS export as a zip archive or folder. The library key stays in the macOS Keychain.
+- Connect Garmin Connect and COROS once. The app syncs new activities at launch, every hour while it is open, and on request, and it shows each sync problem (D14).
+- Chat about health and training. The model reads the saved activities of any sport through Rust tools. Rust calculates every number and cites the source activities. Missing data stays missing. One line under the chat box says the guidance is not medical advice (D3).
+- From the **More** menu: get help by email, see the licenses, and delete everything.
 
 Known limits:
 
 - Measured answers are reachable only through chat, and chat needs the local model or the athlete's own API key.
 - On the synthetic evaluation, which grades replies against each athlete's database with a calibrated judge, the local model passes 26 of 38 M1 scenarios in its fast mode and 30 of 38 when it thinks first; GPT-6.1 Terra, with the athlete's own key, passes 110 of 114 runs over three runs ([D10](docs/decisions/README.md#d10-evaluation-grading), [D11](docs/decisions/README.md#d11-agent-harness), [D13](docs/decisions/README.md#d13-optional-remote-model-with-the-athletes-own-key)).
-- FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose the recording device, cadence, or power.
-- Library browsing, saved answers, backup and restore, export, and deletion are not available.
-- The no-liability line under the chat box still needs the founder's review before testers use the app (D3, D14).
-- The first tester build is defined in [D14](docs/decisions/README.md#d14-first-tester-build); it is not built yet.
+- FIT tests use synthetic files. Broad Garmin or COROS compatibility is not established. The tools do not yet expose cadence or power.
+- Library browsing, saved answers, backup and restore, and export are not available yet.
+- The first tester build ([D14](docs/decisions/README.md#d14-first-tester-build)) still needs a check with real files, a signed build, a privacy audit, and a test on a clean Mac.
 
 ## First product slice
 

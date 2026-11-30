@@ -132,7 +132,7 @@ pub(super) enum TrainingChatResponse {
         version: u8,
         code: TrainingChatError,
     },
-    /// The model chose to say nothing, as for "thanks" (founder, 2026-11-13).
+    /// The model chose to say nothing, as for "thanks".
     Quiet { version: u8 },
 }
 
@@ -170,7 +170,7 @@ impl TrainingChatState {
     }
 }
 
-/// The one long-running chat (founder, 2026-11-16). The library keeps it; this holds it in memory
+/// The one long-running chat. The library keeps it; this holds it in memory
 /// and tracks what is not saved yet.
 #[derive(Default)]
 pub(super) struct TrainingChatSession {
@@ -620,8 +620,7 @@ pub(super) fn is_quiet(content: &str, read: bool) -> bool {
 
 /// The newest message as the model sees it: an app note with today's date and weekday, which Rust
 /// works out so the model does not, placed after the history where a small model reads it
-/// reliably. The note is marked as the app's, so the model does not answer it (founder,
-/// 2026-11-13).
+/// reliably. The note is marked as the app's, so the model does not answer it.
 pub(super) fn dated_message(today: &str, message: &str) -> String {
     match crate::chat_tools::weekday(today) {
         Some(weekday) => format!("[App note: today is {weekday}, {today}.]\n\n{message}"),
@@ -665,8 +664,8 @@ pub(super) fn run_training_chat_turn(
         code,
     };
     // A message that only acknowledges the last reply, such as "thanks", gets no answer. The model
-    // classifies it apart from writing a reply, which it does far more reliably (founder,
-    // 2026-11-16). When the decision fails, the turn answers.
+    // classifies it apart from writing a reply, which it does far more reliably. When the
+    // decision fails, the turn answers.
     let gate = crate::decision::reply_gate(session.last_reply(), &message);
     if decide(&gate).is_ok_and(|kind| !kind.needs_answer()) {
         session.commit_turn(today, message, TurnReply::Quiet);

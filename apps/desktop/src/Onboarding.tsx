@@ -47,7 +47,7 @@ function StepTitle({ done, children }: { done: boolean; children: string }) {
 }
 
 /**
- * The messages that open the chat (founder, 2026-11-16): pick a model, bring in training, then
+ * The messages that open the chat: pick a model, bring in training, then
  * ask. Each step carries its own actions and shows a check mark once it is done.
  */
 export function Onboarding({

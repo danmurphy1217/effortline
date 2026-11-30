@@ -45,7 +45,7 @@ impl Provider {
     }
 }
 
-/// A remote model the app offers (founder, 2026-11-14). Each provider's default comes first.
+/// A remote model the app offers. Each provider's default comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum RemoteModelId {
     #[serde(rename = "gpt-6.1-terra")]
@@ -108,8 +108,7 @@ impl RemoteModelId {
         matches!(self, Self::Gpt61Sol)
     }
 
-    /// The lab's own short label for the model, or the shortest faithful cut of its description
-    /// (founder, 2026-11-14).
+    /// The lab's own short label for the model, or the shortest faithful cut of its description.
     pub(crate) fn detail(self) -> &'static str {
         match self {
             Self::Gpt61Sol => "Complex work",

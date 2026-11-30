@@ -1,6 +1,6 @@
 # Product vision
 
-**Status:** direction approved by the founder on 2026-10-29. The choices behind it are in the [decision log](../decisions/README.md). The [roadmap](roadmap.md) says what is built and what comes next.
+The choices behind this direction are in the [decision log](../decisions/README.md). The [roadmap](roadmap.md) says what is built and what comes next.
 
 ## North star
 
@@ -41,8 +41,8 @@ The agent is a useful, lively partner for questions about health, exercise, and 
 - A general personal assistant.
 - Guarantees about safety or results.
 - Changes to plans or records without the athlete's approval.
-- Routes, weather, trail conditions, or coordination before their milestones.
+- Routes, weather, trail conditions, or coordination with other athletes.
 
-## Future hypotheses
+## Later ideas
 
-M5 (outdoor exploration) and M6 (consent-first coordination) are hypotheses, not commitments. The founder's stretch goal for M5 is an agent that plans routes from an athlete's requirements, such as a trail run reachable from New York City or a waterfront loop around Manhattan, then builds a GPX file the athlete can use and share. Validate demand after M2 and M3. Each would add a network data flow, so each needs its own decision under [D1](../decisions/README.md#d1-local-first-floor).
+Ideas beyond training history, such as routes or coordination with other athletes, are not commitments. Each would add a network data flow, so each needs its own decision under [D1](../decisions/README.md#d1-local-first-floor).
