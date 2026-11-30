@@ -20,7 +20,7 @@ A backup uses a password with no recovery. The athlete can export any of their d
 
 ## D5. Mobile, sync, and identity
 
-Not before the M3 exit. If they come, they are optional, and sync is end-to-end encrypted.
+Not before M3. If they come, they are optional, and sync is end-to-end encrypted.
 
 ## D6. Free with donations
 
@@ -56,7 +56,9 @@ The local model stays the free default. An opt-in setting uses an OpenAI or Anth
 
 ## D14. First tester build
 
-The first build for testers must:
+The first build for testers, v0, must meet these conditions. [D16](#d16-v0-release-scope) adds the rest of the v0 scope.
+
+The conditions:
 
 1. Install and run on a clean Mac as a signed, notarized app.
 2. Show the no-liability statement (D3).
@@ -72,4 +74,54 @@ Garmin and COROS logins stay in the Keychain and go only to their own provider. 
 
 ## D15. One long-running chat
 
-The app has one chat that continues across launches, saved in the encrypted library. When the history grows long, the model folds older turns into a running summary and keeps the newest turns word for word.
+The app has one chat that continues across launches, saved in the encrypted library. When the history grows long, the model folds older turns into a running summary and keeps the newest turns word for word. Athlete memory ([D17](#d17-athlete-memory)) is separate from this summary.
+
+## D16. v0 release scope
+
+The first tester release is v0. It needs:
+
+1. The conditions in D14.
+2. A minimal athlete memory, with longitudinal evaluations (D17).
+3. Real-world metric verification (D18).
+4. Docs that agree with the code and with each other.
+5. A verified release build, a privacy audit, and a test on a clean Mac.
+
+Nothing else joins v0 without maintainer approval. After v0, the order of work follows tester feedback. That work includes the data-ownership features (library browsing, saved answers, backup and restore, export, and a donation link), generated artifacts (D19), structured goals and athlete context (M2), evidence-backed recommendations (M3), and planning with approval and undo (M4). Routes and coordination stay hypotheses.
+
+## D17. Athlete memory
+
+Effortline keeps three kinds of context apart:
+
+- **Training data:** what the athlete did, from Rust tools and source activities.
+- **The conversation:** what the athlete and the agent said, with its summary (D15).
+- **Athlete memory:** a maintained picture of who the athlete is: background, goals, preferences, constraints, and current circumstances.
+
+Requirements for v0:
+
+- Memory is one short Markdown document in the encrypted library. The agent reads it with each turn. The athlete can view, edit, and clear it.
+- A model keeps memory up to date on its own, at most once per conversation session, never after every message. The athlete controls this.
+- Memory is a consolidated picture, not a log. An update can add, refine, replace, resolve, or remove information, or change nothing. Related facts merge. A replaced or resolved fact does not stay active, so memory never says that the athlete is injured and recovered at the same time.
+- Facts that change carry dates. Time makes a fact stale, not false: an injury is not healed and a race is not run only because time passed.
+- Only the athlete's own statements become memory. Questions, hypotheticals, the agent's advice, and text inside activity files do not. Measured training data stays with the tools.
+- Code owns storage, revisions, size limits, validation, and recovery. A failed update never damages memory. An update never overwrites a newer edit by the athlete. Old conversations never bring back what the athlete removed.
+- Memory does not depend on the conversation summary.
+- With a remote model (D13), memory goes to the same provider with each chat turn, and memory updates run there too. The app says so before the athlete turns a remote model on. There is no new data flow.
+- Not in v0: embeddings, vector search, knowledge graphs, or screens for structured goals. Structured, versioned athlete context stays in M2.
+- Longitudinal evaluations are a release requirement. They include a long simulation over months of conversations, with bars set before any measurement.
+
+The design and its evaluation plan are in [athlete memory](../engineering/athlete-memory.md). They are proposed and wait for maintainer approval.
+
+## D18. Real-world metric verification
+
+v0 must show that Effortline understands real activities, not only that it can read them. With real files from the supported devices and sports, the check compares Effortline's values with the file's own values, and with the provider's values where they are available. It covers distance, timer and elapsed time, average pace, heart rate and its coverage, elevation gain, sport and sub-sport, dates and time zones, and duplicate identity across import paths.
+
+Effortline need not match a provider's own method exactly. Each difference is investigated, and an intended difference is documented. Private files stay outside Git. Each defect found gets a synthetic fixture and a test.
+
+## D19. Generated artifacts
+
+This is a direction for v1 and later, not v0. Chat stays the main way in, but replies may also make lasting, exportable artifacts: charts, tables, reports, training plans, and dashboards. Routes and GPX files come only if exploration is approved.
+
+- The model chooses what to show. Rust tools supply the measured data. The app renders and exports a typed artifact specification. Model-written executable code is not the default.
+- An artifact keeps its evidence, analysis versions, and the context that made it.
+- Artifacts extend saved answers and investigations; they are not a second, overlapping system.
+- Artifacts that refresh as activities sync are a hypothesis.

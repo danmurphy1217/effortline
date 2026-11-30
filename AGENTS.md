@@ -29,8 +29,9 @@ This is the canonical entry point for coding agents. Read it before changing cod
 
 ## Scope and approval
 
-- Build features only from the approved slice of the active milestone in the [roadmap](docs/product/roadmap.md), and state its non-goals. A bug fix, security fix, or doc correction that stays inside the existing guarantees does not need a slice.
-- Stop for maintainer approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; start a new milestone; or expand a slice.
+- Build only what the [roadmap](docs/product/roadmap.md) lists for the current release (v0, [D16](docs/decisions/README.md#d16-v0-release-scope)), or a task the maintainer approved, and state its non-goals. A bug fix, security fix, or doc correction that stays inside the existing guarantees needs no separate approval.
+- A feature with a proposed design, such as [athlete memory](docs/engineering/athlete-memory.md), waits for the maintainer to approve that design. Then build it one reviewable PR at a time, in the roadmap's order.
+- Stop for maintainer approval before you add a network data flow, accounts, identity, cloud sync, external writes, or sharing; change a product guarantee; add scope to the current release; or start work for a later release.
 - Update the affected docs, roadmap status, and evaluation status in the same PR as a behavior change.
 
 ## Required workflow
@@ -39,7 +40,7 @@ This is the canonical entry point for coding agents. Read it before changing cod
 2. Inspect nearby code and tests. State the intended behavior and any material uncertainty before a broad change.
 3. Make the smallest complete change. Do not copy product code or configuration from another project. Do not add speculative layers or tests.
 4. Run checks that match the risk. Review the full diff and scan for secrets or private activity data before a commit or push.
-5. Report the user-visible outcome, what ran, what did not run, remaining risk, open decisions, and the next unblocked slice. Never claim a test passed unless it ran.
+5. Report the user-visible outcome, the tests and evaluations that ran and their results, what did not run or stays unverified, remaining risk, open decisions, and the next unblocked task. Never claim a test passed unless it ran.
 
 ## Commands
 
