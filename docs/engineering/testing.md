@@ -69,32 +69,36 @@ It takes Garmin or COROS bulk exports, folders of FIT files, and single FIT file
 
 One hike was recorded in the watch's trail-run mode (FIT sport 1, sub-sport 3), so it imports as running, as the file says. Not covered yet: outdoor cycling, swimming, and other devices.
 
-### Metric verification (v0, planned)
+### Metric verification
 
-Import is not enough: v0 must show that Effortline's values are right ([D18](../decisions/README.md#d18-real-world-metric-verification)). The real-file check will read each file a second time for its own session, lap, and activity values, and read Effortline's values through the core reads that the chat uses. For each metric, by sport, device, and import path, it prints how many activities it compared, how many lack a value on either side, and how many fall in each band:
+Import is not enough: v0 must show that Effortline's values are right ([D18](../decisions/README.md#d18-real-world-metric-verification)). The metric check imports the same inputs as the real-file check, then compares each activity's values in Effortline with the file's own session, lap, activity, and file ID values:
+
+```sh
+cargo run -p effortline-core --release --example metric_check -- <zip archive, folder, or FIT file>...
+```
 
 | Metric | Compared with | Bands |
 | --- | --- | --- |
-| Distance | Session total distance, and the sum of laps | ≤ 0.1%, ≤ 1%, > 1% |
+| Distance | The sum of the laps | ≤ 0.1%, ≤ 1%, > 1% |
 | Timer time and elapsed time | Session timer time and elapsed time | ≤ 1 s, ≤ 5 s, > 5 s |
-| Average pace | Session timer time over session distance | ≤ 1, ≤ 5, > 5 s per km |
-| Heart rate | Session average heart rate | ≤ 1, ≤ 3, > 3 bpm |
-| Elevation gain | Session total ascent | ≤ 2 m or 2%, ≤ 10%, > 10%, over and under apart |
-| Sport | Session and lap sport and sub-sport | Same or different |
-| Date | The date in the activity's local time against the Mac's time zone | Same, different, or no local time |
-| Duplicates | The same device file identity, or overlapping times, with different bytes | Count by pair of import paths |
+| Average pace | The session's average speed | ≤ 1, ≤ 5, > 5 s per km |
+| Heart rate (Effortline's median) | The session's average heart rate | ≤ 1, ≤ 3, > 3 bpm |
+| Elevation gain | The session's total ascent | ≤ 2 m or 2%, ≤ 10%, > 10% over or under |
+| Sport | The session's sport and sub-sport | A table of each pair and Effortline's sport |
+| Date | The recorder's local date against this Mac's time zone | Same or different |
+| Duplicates | The same device, serial number, and creation time with different bytes, and overlapping activities from two devices | Counts, and which import paths delivered the same bytes |
 
-It still prints no values, dates, time offsets, hashes, or file names. Provider-displayed values are compared by hand for a few activities, because they are not in the files.
+It prints counts only, never values, dates, offsets, hashes, or file names. Provider-displayed values are compared by hand for a few activities, because they are not in the files.
 
-A review of the code found these likely differences. Real files confirm or rule out each one:
+**First run (2026-11-30),** on the files of the real-file check:
 
-- Elevation gain adds every rise between altitude samples, with no smoothing, so it is likely higher than the device's own total ascent.
-- Heart rate is the median of the samples, not a time-weighted average.
-- Dates follow the Mac's time zone, not the zone where the activity was recorded.
-- Duplicate identity uses the exact file bytes. The same workout through two import paths, or a provider file that is rebuilt on each download, may count twice.
-- A file with more than one session, such as a triathlon, is refused.
-
-Each confirmed difference becomes a fix with a synthetic fixture and a test, or a documented, intended difference.
+- Timer time, elapsed time, distance against the laps, and pace are within the tightest or middle band on every activity.
+- Heart rate: Effortline's median is within 3 bpm of the file's average on every activity.
+- Sport and sub-sport map as intended: trail and indoor runs are running, and strength training is its own sport.
+- No recording arrived twice with different bytes. The same bytes through two import paths were saved once.
+- **Defect:** elevation gain is more than 10% above the file's total ascent on most outdoor runs. Effortline adds every rise between altitude samples, with no smoothing.
+- **Difference:** on a few activities, the date in this Mac's time zone differs from the date where the activity was recorded. Effortline shows dates in the Mac's time zone.
+- Not covered yet: outdoor cycling, swimming, a Garmin bulk export, and files that arrived by Garmin or COROS sync.
 
 ## Manual import and chat check
 
