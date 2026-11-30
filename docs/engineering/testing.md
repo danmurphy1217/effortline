@@ -60,15 +60,16 @@ cargo run -p effortline-core --release --example real_file_check -- <zip archive
 
 It takes Garmin or COROS bulk exports, folders of FIT files, and single FIT files, and imports every file into one temporary library with a random key, which it deletes at the end. It then reads the library back and prints Markdown tables: activities by sport and device, with how many have distance, timer time, heart rate, and altitude; files not saved, by error code; and the raw FIT codes of sports outside the canonical list. The output has counts, sports, device numbers, and error codes only, never file names, dates, or activity values, so it can go into this guide. Turn each problem it finds into a synthetic fixture and a test before you fix it. Do not commit the files themselves.
 
-**First run (2026-11-30):** a COROS bulk export, two Garmin Connect activity downloads, two single COROS files from hikes, and loose copies of three of those files. Every file imported, and every repeat was found, across zip archives, a folder, and single files. Distance, timer time, heart rate, and altitude are present in each outdoor run and hike.
+**First run (2026-11-30):** a COROS bulk export, three Garmin Connect activity downloads (one an indoor ride), two single COROS files from hikes, and loose copies of three of those files. Every file imported, and every repeat was found, across zip archives, a folder, and single files. Distance, timer time, heart rate, and altitude are present in each outdoor run and hike.
 
 | Sport as imported | Devices | Result |
 | --- | --- | --- |
 | Running | COROS product 824 and 833, Garmin product 4532 | Imported, with all four kinds of data |
 | Hiking | COROS product 824 | Imported, with all four kinds of data |
+| Cycling (indoor) | Garmin product 4532 | Imported, with distance, timer time, and heart rate; no altitude, as expected indoors |
 | Other (FIT sport 10, sub-sport 20: strength training) | COROS product 824 and 833 | Imported, with timer time and heart rate; saved as Other until strength training is a sport |
 
-One hike was recorded in the watch's trail-run mode (FIT sport 1, sub-sport 3), so it imports as running, as the file says. Not covered yet: cycling, swimming, and other devices.
+One hike was recorded in the watch's trail-run mode (FIT sport 1, sub-sport 3), so it imports as running, as the file says. Not covered yet: outdoor cycling, swimming, and other devices.
 
 ## Related
 
