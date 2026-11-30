@@ -301,6 +301,8 @@ fn fit_sports_map_to_canonical_sports() {
         ((Some(17), None), Sport::Hiking),
         ((Some(15), None), Sport::Rowing),
         ((Some(12), None), Sport::CrossCountrySkiing),
+        ((Some(10), Some(20)), Sport::StrengthTraining),
+        ((Some(10), None), Sport::Other),
         ((Some(4), Some(1)), Sport::Running),
         ((Some(4), Some(6)), Sport::Cycling),
         ((Some(4), Some(14)), Sport::Rowing),

@@ -2,8 +2,9 @@
 
 use crate::conversation::{Conversation, ConversationSummary, ConversationTurn, TurnReply};
 use crate::fit_import::{
-    import_fit_activity, ActivityData, ActivitySample, ActivitySource, ActivitySummary,
-    FitProvenance, ImportError, ImportedActivity, SourceIdentity, Sport, MAX_FIT_BYTES,
+    canonical_sport, import_fit_activity, ActivityData, ActivitySample, ActivitySource,
+    ActivitySummary, FitProvenance, ImportError, ImportedActivity, SourceIdentity, Sport,
+    MAX_FIT_BYTES,
 };
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const OBJECT_MAGIC: &[u8; 6] = b"ELFIT1";
 const NONCE_BYTES: usize = 24;
 const OBJECT_OVERHEAD: usize = OBJECT_MAGIC.len() + NONCE_BYTES + 16;
@@ -235,6 +236,9 @@ impl ActivityLibrary {
             }
             if existing && version <= 3 {
                 library.upgrade_to_version_4()?;
+            }
+            if existing && version <= 4 {
+                library.upgrade_to_version_5()?;
             }
             Ok(library)
         })
@@ -471,11 +475,6 @@ impl ActivityLibrary {
             return Err(LibraryError::Incomplete);
         }
         let sport = sport_from_code(sport).ok_or(LibraryError::Incomplete)?;
-        let fit_code = |code: Option<i64>| {
-            code.map(u8::try_from)
-                .transpose()
-                .map_err(|_| LibraryError::Incomplete)
-        };
         let (fit_sport, fit_sub_sport) = (fit_code(fit_sport)?, fit_code(fit_sub_sport)?);
         let manufacturer_id = manufacturer
             .map(u16::try_from)
@@ -637,6 +636,26 @@ impl ActivityLibrary {
             transaction.execute(
                 "UPDATE activities SET timer_seconds = ?2 WHERE source_sha256 = ?1",
                 params![identity.sha256.as_slice(), imported.data.timer_seconds],
+            )?;
+        }
+        transaction.execute_batch("PRAGMA user_version = 4;")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Version 5 adds strength training as a sport. Each saved sport is mapped again from its
+    /// stored FIT codes, in one transaction.
+    fn upgrade_to_version_5(&mut self) -> Result<(), LibraryError> {
+        let transaction = self.database.transaction()?;
+        let stored: Vec<(Vec<u8>, Option<i64>, Option<i64>)> = transaction
+            .prepare("SELECT source_sha256, fit_sport, fit_sub_sport FROM activities")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (hash, fit_sport, fit_sub_sport) in stored {
+            let sport = canonical_sport(fit_code(fit_sport)?, fit_code(fit_sub_sport)?);
+            transaction.execute(
+                "UPDATE activities SET sport = ?2 WHERE source_sha256 = ?1",
+                params![hash, sport_code(sport)],
             )?;
         }
         transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -981,7 +1000,15 @@ fn sport_code(sport: Sport) -> i64 {
         Sport::Hiking => 6,
         Sport::Rowing => 7,
         Sport::CrossCountrySkiing => 8,
+        Sport::StrengthTraining => 9,
     }
+}
+
+/// A stored FIT sport or sub-sport code, which the importer read as one byte.
+fn fit_code(code: Option<i64>) -> Result<Option<u8>, LibraryError> {
+    code.map(u8::try_from)
+        .transpose()
+        .map_err(|_| LibraryError::Incomplete)
 }
 
 fn sport_from_code(code: i64) -> Option<Sport> {
@@ -995,6 +1022,7 @@ fn sport_from_code(code: i64) -> Option<Sport> {
         6 => Sport::Hiking,
         7 => Sport::Rowing,
         8 => Sport::CrossCountrySkiing,
+        9 => Sport::StrengthTraining,
         _ => return None,
     })
 }
