@@ -67,7 +67,7 @@ It takes Garmin or COROS bulk exports, folders of FIT files, and single FIT file
 | Running | COROS product 824 and 833, Garmin product 4532 | Imported, with all four kinds of data |
 | Hiking | COROS product 824 | Imported, with all four kinds of data |
 | Cycling (indoor) | Garmin product 4532 | Imported, with distance, timer time, and heart rate; no altitude, as expected indoors |
-| Other (FIT sport 10, sub-sport 20: strength training) | COROS product 824 and 833 | Imported, with timer time and heart rate; saved as Other until strength training is a sport |
+| Strength training (FIT sport 10, sub-sport 20) | COROS product 824 and 833 | Imported, with timer time and heart rate; no distance or altitude, as expected |
 
 One hike was recorded in the watch's trail-run mode (FIT sport 1, sub-sport 3), so it imports as running, as the file says. Not covered yet: outdoor cycling, swimming, and other devices.
 
