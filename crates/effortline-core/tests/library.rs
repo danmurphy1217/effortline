@@ -225,7 +225,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 7;").unwrap();
+    database.execute_batch("PRAGMA user_version = 8;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -236,7 +236,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
 }
 
@@ -413,6 +413,8 @@ fn multi_sport_library(directory: &std::path::Path) -> Vec<(Vec<u8>, Sport)> {
             heart_rate_bpm: Some(140),
             climb_m,
             timer_seconds: None,
+            total_ascent_m: None,
+            device_summary: None,
         })
     };
     let files = vec![
@@ -443,6 +445,10 @@ fn downgrade_to_version_1(directory: &std::path::Path) {
              DROP TABLE conversation_turns;
              DROP TABLE conversation_summary;
              DROP TABLE athlete_memory;
+             ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -461,7 +467,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -532,7 +538,7 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
@@ -602,11 +608,15 @@ fn a_version_2_library_upgrades_with_an_empty_chat() {
              DROP TABLE conversation_summary;
              DROP TABLE athlete_memory;
              ALTER TABLE activities DROP COLUMN timer_seconds;
+             ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 2;",
         )
         .unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     assert_eq!(library.conversation().unwrap(), Conversation::default());
 }
 
@@ -625,6 +635,8 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
         heart_rate_bpm: None,
         climb_m: None,
         timer_seconds: Some(3_000),
+        total_ascent_m: None,
+        device_summary: None,
     });
     let imported = import_fit_activity(&paused).unwrap();
     library.import_fit_bytes(&paused).unwrap();
@@ -633,12 +645,16 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
         .execute_batch(
             "ALTER TABLE activities DROP COLUMN timer_seconds;
              DROP TABLE athlete_memory;
+             ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 3;",
         )
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     assert_eq!(
         library.find_activity(&imported.source.identity).unwrap(),
         Some(imported)
@@ -664,18 +680,24 @@ fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
         heart_rate_bpm: Some(110),
         climb_m: None,
         timer_seconds: None,
+        total_ascent_m: None,
+        device_summary: None,
     });
     library.import_fit_bytes(&strength).unwrap();
     drop(library);
     // Version 4 had no strength training, so it saved the session as another sport.
     open_test_database(directory.path())
         .execute_batch(
-            "UPDATE activities SET sport = 2; DROP TABLE athlete_memory; PRAGMA user_version = 4;",
+            "UPDATE activities SET sport = 2; DROP TABLE athlete_memory; \
+             ALTER TABLE activities DROP COLUMN total_ascent_m; \
+             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s; PRAGMA user_version = 4;",
         )
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     assert_eq!(
         library.activity_overviews().unwrap()[0].sport,
         Sport::StrengthTraining
@@ -882,15 +904,69 @@ fn a_version_5_library_upgrades_with_an_empty_memory_that_reads_the_earlier_chat
     add_turns(&mut library, 2);
     drop(library);
     open_test_database(directory.path())
-        .execute_batch("DROP TABLE athlete_memory; PRAGMA user_version = 5;")
+        .execute_batch(
+            "DROP TABLE athlete_memory; ALTER TABLE activities DROP COLUMN total_ascent_m; \
+             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s; \
+             PRAGMA user_version = 5;",
+        )
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 6);
+    assert_eq!(schema_version(directory.path()), 7);
     let memory = library.athlete_memory().unwrap();
     assert_eq!(
         (memory.text.as_str(), memory.revision, memory.read_through),
         ("", 0, 0)
     );
     assert_eq!(library.conversation().unwrap().turns.len(), 2);
+}
+
+#[test]
+fn a_version_6_library_upgrades_with_total_ascent_from_its_originals() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    let hilly = support::synthetic_activity(&support::SyntheticActivity {
+        fit_sport: 1,
+        fit_sub_sport: None,
+        start_time: 1_000_000_000,
+        duration_seconds: 3_600,
+        distance_centimeters: 1_000_000,
+        sample_count: 20,
+        product_id: 1,
+        heart_rate_bpm: None,
+        climb_m: Some(40),
+        timer_seconds: None,
+        total_ascent_m: Some(57),
+        device_summary: Some(support::DeviceSummary {
+            elapsed_seconds: 3_605,
+            avg_heart_rate_bpm: 147,
+            avg_speed_mm_s: 2_777,
+        }),
+    });
+    let imported = import_fit_activity(&hilly).unwrap();
+    library.import_fit_bytes(&hilly).unwrap();
+    drop(library);
+    open_test_database(directory.path())
+        .execute_batch(
+            "ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 7);
+    let found = library
+        .find_activity(&imported.source.identity)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.data.total_ascent_m, Some(57.0));
+    assert_eq!(found.data.avg_heart_rate_bpm, Some(147.0));
+    assert_eq!(found.data.avg_speed_m_s, Some(2.777));
+    assert_eq!(found.data.elapsed_seconds, Some(3_605.0));
+    assert_eq!(found, imported);
 }

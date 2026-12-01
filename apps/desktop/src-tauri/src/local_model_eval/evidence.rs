@@ -187,7 +187,7 @@ fn database_evidence(library: &ActivityLibrary) -> DatabaseEvidence {
                 minutes: round(row.duration_seconds as f64 / 60.0, 1),
                 km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
                 pace: row_pace(row),
-                median_heart_rate: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
+                median_heart_rate: detail.heart_rate_bpm.map(|bpm| round(bpm, 0)),
                 elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
                 device: row.device.map(device_name),
             }
