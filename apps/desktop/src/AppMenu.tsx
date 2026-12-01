@@ -1,12 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteEverything, deleteMessage } from "./deleteEverything";
 import { openHelpEmail } from "./help";
+import {
+  clearMemory,
+  loadMemory,
+  MAX_MEMORY_CHARS,
+  memoryErrorMessage,
+  memoryLength,
+  memoryWriteMessage,
+  saveMemory,
+  type Memory,
+  type MemoryWrite,
+} from "./memory";
 
 /** The header's More menu: actions for the whole app rather than the chat. */
 export function AppMenu({ busy }: { busy: boolean }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [showingLicenses, setShowingLicenses] = useState(false);
+  const [showingMemory, setShowingMemory] = useState(false);
   /** Shown when the mail app did not open: where to write instead. */
   const [helpFallback, setHelpFallback] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -51,6 +63,17 @@ export function AppMenu({ busy }: { busy: boolean }) {
             className="menu-item"
             onClick={() => {
               close();
+              setShowingMemory(true);
+            }}
+          >
+            Memory…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              close();
               openHelpEmail({ kind: "general" })
                 .then(setHelpFallback)
                 .catch(() => setHelpFallback(""));
@@ -87,6 +110,9 @@ export function AppMenu({ busy }: { busy: boolean }) {
         </div>
       )}
       {confirming && <DeleteDialog onCancel={() => setConfirming(false)} />}
+      {showingMemory && (
+        <MemoryDialog onClose={() => setShowingMemory(false)} />
+      )}
       {showingLicenses && (
         <LicensesDialog onClose={() => setShowingLicenses(false)} />
       )}
@@ -165,6 +191,156 @@ function DeleteDialog({ onCancel }: { onCancel: () => void }) {
             {deleting ? "Deleting…" : "Delete everything"}
           </button>
         </div>
+      </form>
+    </dialog>
+  );
+}
+
+/**
+ * The athlete's memory (D17): what Effortline keeps about them from the chats. They can change or
+ * remove anything; each write names the revision shown, so it never overwrites a newer update.
+ */
+function MemoryDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [memory, setMemory] = useState<Memory | null>(null);
+  const [draft, setDraft] = useState("");
+  const [working, setWorking] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    loadMemory()
+      .then((loaded) => {
+        setMemory(loaded);
+        setDraft(loaded.text);
+      })
+      .catch((error: unknown) => setMessage(memoryErrorMessage(error)));
+  }, []);
+
+  async function write(action: () => Promise<MemoryWrite>) {
+    setWorking(true);
+    setMessage(null);
+    try {
+      const result = await action();
+      if (result.kind !== "refused") {
+        setMemory(result.memory);
+        setDraft(result.memory.text);
+      }
+      setMessage(memoryWriteMessage(result));
+    } catch (error) {
+      setMessage(memoryErrorMessage(error));
+    }
+    setWorking(false);
+    setConfirmingClear(false);
+  }
+
+  const length = memoryLength(draft);
+  const changed = memory !== null && draft !== memory.text;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="key-dialog memory-dialog"
+      aria-labelledby="memory-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!working) onClose();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (memory && changed)
+            void write(() => saveMemory(draft, memory.revision));
+        }}
+      >
+        <h2 id="memory-dialog-title">Memory</h2>
+        <p className="model-notice">
+          What Effortline remembers about you from your chats. It updates after
+          each conversation. You can change or remove anything.
+        </p>
+        <textarea
+          id="memory-text"
+          className="memory-text"
+          aria-label="Memory"
+          value={draft}
+          disabled={memory === null || working}
+          placeholder={
+            memory === null
+              ? "Loading…"
+              : "Nothing yet. Tell Effortline about your goals, races, or injuries, and it will remember them."
+          }
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <p
+          className={
+            length > MAX_MEMORY_CHARS
+              ? "memory-count install-error"
+              : "memory-count"
+          }
+        >
+          {length.toLocaleString()} / {MAX_MEMORY_CHARS.toLocaleString()}
+        </p>
+        {message && (
+          <p role="alert" className="install-error">
+            {message}
+          </p>
+        )}
+        {confirmingClear ? (
+          <div className="key-dialog-actions">
+            <p className="model-notice">
+              Clear memory? Effortline forgets everything here. Your chats stay.
+            </p>
+            <button
+              type="button"
+              className="quiet"
+              disabled={working}
+              onClick={() => setConfirmingClear(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary danger"
+              disabled={working || memory === null}
+              onClick={() => {
+                if (memory) void write(() => clearMemory(memory.revision));
+              }}
+            >
+              Clear memory
+            </button>
+          </div>
+        ) : (
+          <div className="key-dialog-actions">
+            {memory !== null && memory.text !== "" && (
+              <button
+                type="button"
+                className="quiet danger-text"
+                disabled={working}
+                onClick={() => setConfirmingClear(true)}
+              >
+                Clear memory
+              </button>
+            )}
+            <button
+              type="button"
+              className="quiet"
+              disabled={working}
+              onClick={onClose}
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={working || !changed || length > MAX_MEMORY_CHARS}
+            >
+              {working ? "Saving…" : "Save"}
+            </button>
+          </div>
+        )}
       </form>
     </dialog>
   );

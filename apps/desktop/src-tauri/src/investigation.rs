@@ -190,13 +190,12 @@ impl TrainingChatSession {
     pub(super) fn native_messages(
         &self,
         user_text: &str,
-        today: &str,
-        out_of_date: &[OutOfDateSource],
+        context: &TurnContext<'_>,
     ) -> Vec<NativeChatMessage> {
         let messages = self.messages_for_pending_turn(user_text);
         let newest = messages.len().saturating_sub(1);
         std::iter::once(NativeChatMessage::System {
-            content: CHAT_SYSTEM_PROMPT.trim_end().to_owned(),
+            content: system_prompt(context.memory),
         })
         .chain(
             messages
@@ -204,7 +203,7 @@ impl TrainingChatSession {
                 .enumerate()
                 .map(|(index, message)| match message.role {
                     ModelChatRole::User if index == newest => NativeChatMessage::User {
-                        content: dated_message(today, out_of_date, &message.text),
+                        content: dated_message(context.today, context.out_of_date, &message.text),
                     },
                     ModelChatRole::User => NativeChatMessage::User {
                         content: message.text,
@@ -641,6 +640,33 @@ pub(super) fn dated_message(today: &str, out_of_date: &[OutOfDateSource], messag
     format!("[App note: {note}]\n\n{message}")
 }
 
+/// What the app tells the model with a turn, apart from the chat itself.
+pub(super) struct TurnContext<'a> {
+    /// Today on the athlete's calendar, as YYYY-MM-DD.
+    pub(super) today: &'a str,
+    pub(super) out_of_date: &'a [OutOfDateSource],
+    /// The athlete's memory (D17); empty when there is none.
+    pub(super) memory: &'a str,
+}
+
+const MEMORY_LABEL: &str = include_str!("../prompts/chat-memory-label.md");
+
+/// The system prompt, then the athlete's memory when it holds more than its headings (D17).
+/// Memory changes rarely, so it sits early in the prompt; the date and sync notes, which change,
+/// stay with the newest message.
+pub(super) fn system_prompt(memory: &str) -> String {
+    let prompt = CHAT_SYSTEM_PROMPT.trim_end();
+    let memory = memory.trim();
+    let has_items = memory
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    if has_items {
+        format!("{prompt}\n\n{}\n\n{memory}", MEMORY_LABEL.trim_end())
+    } else {
+        prompt.to_owned()
+    }
+}
+
 /// A connected source whose last sync failed, so its newer activities may be missing.
 pub(super) struct OutOfDateSource {
     /// The source as the athlete knows it, such as "Garmin Connect".
@@ -675,8 +701,7 @@ pub(super) type ChatDecide<'a> = dyn FnMut(&crate::decision::Decision) -> Result
 pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
-    today: &str,
-    out_of_date: &[OutOfDateSource],
+    context: &TurnContext<'_>,
     model: &mut ChatModelTurn<'_>,
     decide: &mut ChatDecide<'_>,
     tools: &mut dyn ChatToolbox,
@@ -690,10 +715,10 @@ pub(super) fn run_training_chat_turn(
     // decision fails, the turn answers.
     let gate = crate::decision::reply_gate(session.last_reply(), &message);
     if decide(&gate).is_ok_and(|kind| !kind.needs_answer()) {
-        session.commit_turn(today, message, TurnReply::Quiet);
+        session.commit_turn(context.today, message, TurnReply::Quiet);
         return TrainingChatResponse::Quiet { version: VERSION };
     }
-    let mut messages = session.native_messages(&message, today, out_of_date);
+    let mut messages = session.native_messages(&message, context);
     // A reply cites what its measures used, or the listed activities when it only listed.
     let mut measured_citations = Vec::new();
     let mut listed_citations = Vec::new();
@@ -734,7 +759,7 @@ pub(super) fn run_training_chat_turn(
         if output.tool_calls.is_empty() {
             // Nothing to say: the turn stays quiet.
             if is_quiet(&content, tool_calls > 0) {
-                session.commit_turn(today, message, TurnReply::Quiet);
+                session.commit_turn(context.today, message, TurnReply::Quiet);
                 return TrainingChatResponse::Quiet { version: VERSION };
             }
             // A reply that ran out of room says so, rather than ending mid-sentence.
@@ -754,7 +779,7 @@ pub(super) fn run_training_chat_turn(
             let response = free_text_chat_response(&content, citations);
             if let TrainingChatResponse::Turn { reply, .. } = &response {
                 session.commit_turn(
-                    today,
+                    context.today,
                     message,
                     TurnReply::Text {
                         text: reply.text.clone(),
@@ -1046,6 +1071,18 @@ pub(super) async fn training_chat(
                 last_synced: crate::chat_tools::Calendar::Local.date(last_success_at),
             })
             .collect();
+        // A failed read leaves memory out of this turn; the chat still answers.
+        let memory =
+            crate::chat_memory::with_library(&app, false, |library| library.athlete_memory())
+                .ok()
+                .flatten()
+                .map(|memory| memory.text)
+                .unwrap_or_default();
+        let context = TurnContext {
+            today: &today,
+            out_of_date: &out_of_date,
+            memory: &memory,
+        };
         let mut tools = AppToolbox {
             app: &app,
             directory: &directory,
@@ -1062,8 +1099,7 @@ pub(super) async fn training_chat(
         let response = run_training_chat_turn(
             &mut session,
             message,
-            &today,
-            &out_of_date,
+            &context,
             model_turn,
             decide,
             &mut tools,
@@ -1486,6 +1522,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn memory_follows_the_system_prompt_only_when_it_holds_an_item() {
+        let prompt = CHAT_SYSTEM_PROMPT.trim_end();
+        let memory = "## Goals\n- Boston Marathon on 2027-04-19 (confirmed 2026-12-10)";
+        assert_eq!(
+            system_prompt(memory),
+            format!("{prompt}\n\n{}\n\n{memory}", MEMORY_LABEL.trim_end())
+        );
+        assert_eq!(system_prompt(""), prompt);
+        assert_eq!(
+            system_prompt(effortline_core::athlete_memory::MEMORY_OUTLINE),
+            prompt,
+            "headings alone tell the model nothing"
+        );
+    }
+
+    #[test]
     fn the_app_note_names_each_out_of_date_source() {
         let garmin = OutOfDateSource {
             name: "Garmin Connect",
@@ -1778,8 +1830,11 @@ mod tests {
         let response = run_training_chat_turn(
             session,
             message.into(),
-            "2026-03-01",
-            &[],
+            &TurnContext {
+                today: "2026-03-01",
+                out_of_date: &[],
+                memory: "",
+            },
             &mut |messages, tool_use| {
                 seen.push(messages.to_vec());
                 tool_uses.push(tool_use);

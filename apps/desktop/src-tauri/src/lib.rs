@@ -14,6 +14,7 @@ mod investigation;
 mod library_save;
 mod library_secret;
 mod local_model;
+mod memory_page;
 mod remote_model;
 mod remote_settings;
 mod secure_storage;
@@ -70,7 +71,10 @@ pub fn run() {
             batch_import::import_fit_files,
             batch_import::cancel_fit_import,
             export_import::import_export,
-            delete_everything::delete_everything
+            delete_everything::delete_everything,
+            memory_page::athlete_memory,
+            memory_page::save_athlete_memory,
+            memory_page::clear_athlete_memory
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,6 +1,6 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Step 1, storage, is built (`crates/effortline-core/src/athlete_memory.rs` and the library). The chat does not use memory yet.
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: step 1, storage (`crates/effortline-core/src/athlete_memory.rs` and the library), and step 2, memory in the chat and the Memory page. Not built yet: automatic updates (step 3) and the evaluations.
 
 ## Goal
 
@@ -46,9 +46,9 @@ Time makes a fact stale, not false. Memory never marks an injury healed or a rac
 
 ## How the agent uses memory
 
-Memory goes into each turn as its own block after the system prompt, with a short label: what the athlete has told you before, that it may be out of date, and that the dates show when each item was last confirmed. It sits early in the prompt because it changes rarely. The date and sync notes stay next to the newest message (D15).
+Memory goes into each turn after the system prompt, in the same system message, under a short label (`prompts/chat-memory-label.md`). It is left out while memory holds no line other than headings. It sits early in the prompt because it changes rarely. The date and sync notes stay next to the newest message (D15). Rust reads memory from the library before each turn; if the read fails, the turn answers without it.
 
-The system prompt's rule on facts changes from "only from the conversation or a tool result" to include memory. That change needs maintainer approval of its wording.
+The system prompt names memory as a source of facts about the athlete, says it may be out of date, and tells the model to say how old a dated item is or to ask when it matters. It also says that the app updates memory from the chat and that the athlete can edit it under More > Memory. The maintainer approved this wording on 2026-11-30.
 
 ## When memory updates
 
@@ -250,4 +250,4 @@ Metric verification (D18) runs beside these steps. It is independent of them.
 6. GPT-6.1 Terra and Claude Sonnet 5.5 gate the release. The local model reports its results.
 7. The local model thinks before it answers an update.
 
-Wording that the maintainer approves during the build: the system prompt's line on memory, the label of the memory block, the update prompt, and the remote-model notice.
+The maintainer approved the system prompt's lines on memory, the memory label, the Memory page text, and the remote-model notice on 2026-11-30. The update prompt waits for approval in step 3.

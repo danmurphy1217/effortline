@@ -13,7 +13,7 @@ use super::{sha256_hex, LlamaSession, LocalModelStage};
 use crate::chat_tools::{tools_json, Calendar, LibraryTools, ToolCallOutcome};
 use crate::investigation::{
     run_training_chat_turn, ChatModelFailure, ChatToolbox, TrainingChatResponse,
-    TrainingChatSession, CHAT_SYSTEM_PROMPT,
+    TrainingChatSession, TurnContext, CHAT_SYSTEM_PROMPT,
 };
 use crate::local_model::{NativeAssistantOutput, NativeChatMessage, ToolUse};
 use crate::remote_model::RemoteChatModel;
@@ -242,8 +242,11 @@ fn harness_turn(
     let response = run_training_chat_turn(
         &mut chat,
         message.into(),
-        &eval_today(),
-        &[],
+        &TurnContext {
+            today: &eval_today(),
+            out_of_date: &[],
+            memory: "",
+        },
         &mut |messages, tool_use| {
             let turn = model(messages, tool_use, &mut stages);
             if turn.error.is_some() {

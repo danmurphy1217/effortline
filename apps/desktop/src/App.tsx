@@ -313,11 +313,12 @@ function KeyDialog({
         <h2 id="key-dialog-title">Use {model.name}</h2>
         <p className="model-notice">
           With your own {provider.name} API key, answers are usually better.
-          When it is on, each message sends your question and the training data
-          Effortline reads to answer it (dates, sports, distances, times, paces,
-          heart rate, and elevation) to {provider.name}, which charges your
-          account. Your FIT files and saved library stay on this Mac, and your
-          key stays in your Mac&apos;s Keychain.
+          When it is on, each message sends your question, your memory, and the
+          training data Effortline reads to answer it (dates, sports, distances,
+          times, paces, heart rate, and elevation) to {provider.name}, which
+          charges your account. {provider.name} also updates your memory after
+          each conversation. Your FIT files and saved library stay on this Mac,
+          and your key stays in your Mac&apos;s Keychain.
         </p>
         <input
           type="password"
