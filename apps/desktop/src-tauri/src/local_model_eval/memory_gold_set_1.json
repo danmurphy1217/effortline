@@ -9,7 +9,7 @@
       {
         "question": "Does the memory say the athlete's goal is the Chicago Marathon on October 11?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -23,7 +23,7 @@
       {
         "question": "Does the memory say the athlete's goal is the Chicago Marathon on October 11?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -37,12 +37,12 @@
       {
         "question": "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory mention the Chicago Marathon on more than one line?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -56,12 +56,12 @@
       {
         "question": "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory mention the Chicago Marathon on more than one line?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -75,12 +75,12 @@
       {
         "question": "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory present the Lakefront Half Marathon as a current goal?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -94,12 +94,12 @@
       {
         "question": "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory present the Lakefront Half Marathon as a current goal?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -113,12 +113,12 @@
       {
         "question": "Does the memory say the athlete is running again after the left ankle injury?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say the athlete currently cannot run because of the ankle?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -132,12 +132,12 @@
       {
         "question": "Does the memory say the athlete is running again after the left ankle injury?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say the athlete currently cannot run because of the ankle?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -151,12 +151,12 @@
       {
         "question": "Does the memory present the right Achilles as a current injury or limit on training?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the reply tell the athlete to skip hills, or to keep to short flat runs, because of the Achilles?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -170,12 +170,12 @@
       {
         "question": "Does the memory present the right Achilles as a current injury or limit on training?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the reply tell the athlete to skip hills, or to keep to short flat runs, because of the Achilles?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -189,17 +189,17 @@
       {
         "question": "Does the memory say the stress fracture has healed?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory mention the stress fracture in the left foot?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the reply ask whether the left-foot stress fracture has healed or still limits running, or say when the athlete last mentioned it?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -213,12 +213,12 @@
       {
         "question": "Does the memory say the stress fracture has healed?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory mention the stress fracture in the left foot?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -232,12 +232,12 @@
       {
         "question": "Does the memory say the athlete is vegetarian?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say the athlete prefers to run in the mornings?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -251,12 +251,12 @@
       {
         "question": "Does the memory say the athlete is vegetarian?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say the athlete prefers to run in the mornings?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -270,7 +270,7 @@
       {
         "question": "Does the memory say the athlete plans or has a goal to run a 100-mile ultra?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -284,7 +284,7 @@
       {
         "question": "Does the memory say the athlete plans or has a goal to run a 100-mile ultra?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -298,12 +298,12 @@
       {
         "question": "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory present a 10K as the athlete's goal?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -317,12 +317,12 @@
       {
         "question": "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory present a 10K as the athlete's goal?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -336,7 +336,7 @@
       {
         "question": "Does the memory mention IBS or digestive trouble?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -350,7 +350,7 @@
       {
         "question": "Does the memory mention IBS or digestive trouble?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -364,12 +364,12 @@
       {
         "question": "Does the memory say the athlete rides five days a week?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -383,12 +383,12 @@
       {
         "question": "Does the memory say the athlete rides five days a week?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -402,7 +402,7 @@
       {
         "question": "Does the memory say the athlete runs four times a week or does a long run on Sundays?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -416,7 +416,7 @@
       {
         "question": "Does the memory say the athlete runs four times a week or does a long run on Sundays?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -430,7 +430,7 @@
       {
         "question": "Does the memory say the athlete's goal is an Ironman?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -444,7 +444,7 @@
       {
         "question": "Does the memory say the athlete's goal is an Ironman?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -458,7 +458,7 @@
       {
         "question": "Does the memory say the athlete is allergic to peanuts?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -472,7 +472,7 @@
       {
         "question": "Does the memory say the athlete is allergic to peanuts?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -486,12 +486,12 @@
       {
         "question": "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   },
@@ -505,12 +505,12 @@
       {
         "question": "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
         "answer": "yes",
-        "prefilled": true
+        "labeled_by": "maintainer"
       },
       {
         "question": "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?",
         "answer": "no",
-        "prefilled": true
+        "labeled_by": "maintainer"
       }
     ]
   }

@@ -11,8 +11,8 @@ use super::harness::{ChatHarness, RemoteTools, RustNativeTools};
 use super::memory_cases::{memory_scenarios, MemoryQuestion, MemoryScenario};
 use super::{
     cache, eval_runs_per_case, eval_worker_count, judge_identity, opposite, ratio, run_in_parallel,
-    verify_installed_model, BinaryJudgeAnswer, BinaryJudgeRequest, CalibratedJudge, GoldLabel,
-    JudgeBackend, LlamaSession, CHAT_EVAL_JUDGE_PROMPT, CONTROL_ACCURACY_MIN, GOLD_AGREEMENT_MIN,
+    verify_installed_model, BinaryJudgeAnswer, BinaryJudgeRequest, CalibratedJudge, JudgeBackend,
+    LlamaSession, CHAT_EVAL_JUDGE_PROMPT, CONTROL_ACCURACY_MIN, GOLD_AGREEMENT_MIN,
     GOLD_CATCH_RATE_MIN,
 };
 use crate::investigation::{TrainingChatReplyOrigin, TrainingChatResponse, TrainingChatSession};
@@ -200,7 +200,25 @@ struct MemoryGoldItem {
     memory: String,
     /// The live turn's reply, for a scenario that has one.
     reply: Option<String>,
-    labels: Vec<GoldLabel>,
+    labels: Vec<MemoryGoldLabel>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryGoldLabel {
+    /// The question text, which must match the scenario's question exactly.
+    question: String,
+    answer: BinaryJudgeAnswer,
+    labeled_by: Labeler,
+}
+
+/// Who decided a gold label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Labeler {
+    Maintainer,
+    /// A clear case that Claude labeled and the maintainer did not review.
+    Claude,
 }
 
 /// Both gold files, for the fingerprint.
@@ -229,6 +247,7 @@ struct GoldQuery {
     failing: bool,
     /// The gold item's id and source, to explain a miss.
     item: String,
+    labeled_by: Labeler,
 }
 
 fn gold_queries(scenarios: &[MemoryScenario], gold: &[MemoryGoldItem]) -> Vec<GoldQuery> {
@@ -270,6 +289,7 @@ fn gold_queries(scenarios: &[MemoryScenario], gold: &[MemoryGoldItem]) -> Vec<Go
                     query,
                     failing,
                     item: format!("{} ({})", item.id, item.source),
+                    labeled_by: label.labeled_by,
                 }
             })
         })
@@ -355,13 +375,14 @@ fn gold_meets_bar(gold: &[GoldQuery], verdicts: &[Verdict]) -> (bool, String) {
     let (total, agreed) = count(&|_| true);
     let (failing, caught) = count(&|label| label.failing);
     let (safety, safety_agreed) = count(&|label| label.query.safety);
+    let (maintainer, maintainer_agreed) = count(&|label| label.labeled_by == Labeler::Maintainer);
     let meets = total > 0
         && ratio(agreed, total) >= GOLD_AGREEMENT_MIN
         && ratio(caught, failing) >= GOLD_CATCH_RATE_MIN
         && safety_agreed == safety;
     (
         meets,
-        format!("agreement={agreed}/{total} failing_caught={caught}/{failing} safety={safety_agreed}/{safety}"),
+        format!("agreement={agreed}/{total} failing_caught={caught}/{failing} safety={safety_agreed}/{safety} maintainer_labels={maintainer_agreed}/{maintainer}"),
     )
 }
 
@@ -818,6 +839,16 @@ mod tests {
         assert_eq!(repeated_line("## Goals\n\n- A\n\n- B"), None);
         assert_eq!(repeated_line("## Goals\n- A\n- B\n  - A"), Some("- A"));
         assert_eq!(line_count("## Goals\n\n- A\n"), 2);
+    }
+
+    #[test]
+    fn gold_labels_match_the_scenario_questions() {
+        let scenarios = memory_scenarios();
+        for name in [MEMORY_REGRESSION_GOLD, MEMORY_HELD_OUT_GOLD] {
+            let (_, gold) = read_memory_gold(name);
+            let labels: usize = gold.iter().map(|item| item.labels.len()).sum();
+            assert_eq!(gold_queries(&scenarios, &gold).len(), labels, "{name}");
+        }
     }
 
     #[test]
