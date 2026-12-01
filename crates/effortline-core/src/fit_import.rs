@@ -144,13 +144,25 @@ pub struct ActivityData {
     pub total_distance_m: Option<f64>,
     /// The session's timer time in seconds, which leaves out pauses, when the file records it.
     pub timer_seconds: Option<f64>,
+    /// The session's total ascent in meters, as the device measured it, when the file records it.
+    pub total_ascent_m: Option<f64>,
+    /// The session's elapsed time in seconds, pauses included, as the device recorded it.
+    pub elapsed_seconds: Option<f64>,
+    /// The session's average heart rate, as the device measured it.
+    pub avg_heart_rate_bpm: Option<f64>,
+    /// The session's average speed in meters per second, as the device measured it.
+    pub avg_speed_m_s: Option<f64>,
     pub samples: Vec<ActivitySample>,
 }
 
 impl ActivityData {
-    /// See [`timed_duration_ms`].
+    /// See [`timed_duration_ms`]. Without a timer time, the device's elapsed time stands in.
     pub fn duration_ms(&self) -> i64 {
-        timed_duration_ms(self.start_unix_ms, self.end_unix_ms, self.timer_seconds)
+        timed_duration_ms(
+            self.start_unix_ms,
+            self.end_unix_ms,
+            self.timer_seconds.or(self.elapsed_seconds),
+        )
     }
 }
 
@@ -219,6 +231,10 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
     let mut session_count = 0;
     let mut total_distance_m = None;
     let mut timer_seconds = None;
+    let mut total_ascent_m = None;
+    let mut elapsed_seconds = None;
+    let mut avg_heart_rate_bpm = None;
+    let mut avg_speed_m_s = None;
     let mut samples = Vec::new();
 
     while !remaining.is_empty() {
@@ -303,6 +319,8 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                     .map(u64::from)
                     .or_else(|| raw.get(&6).and_then(uint16_value).map(u64::from));
                 let raw_heart_rate = raw.get(&3).and_then(uint8_value);
+                // A session's total ascent, in whole meters.
+                let raw_total_ascent = raw.get(&22).and_then(uint16_value);
                 let compressed_timestamp = message.time_offset().is_some();
                 let developer_count = message.developer_fields().len();
                 let developer_description = if message.global_message_number() == 206 {
@@ -382,6 +400,14 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
                         timer_seconds = has_timer_time
                             .then(|| standard_field(standard, 8, "s").and_then(nonnegative))
                             .flatten();
+                        total_ascent_m = raw_total_ascent.map(f64::from);
+                        // The device's own summary values, used as they are (D18).
+                        elapsed_seconds = standard_field(standard, 7, "s").and_then(nonnegative);
+                        avg_heart_rate_bpm =
+                            standard_field(standard, 16, "bpm").and_then(nonnegative);
+                        avg_speed_m_s = standard_field(standard, 124, "m/s")
+                            .or_else(|| standard_field(standard, 14, "m/s"))
+                            .and_then(nonnegative);
                     }
                     MesgNum::Record => {
                         if invalid_timestamp {
@@ -462,6 +488,10 @@ pub fn import_fit_activity(bytes: &[u8]) -> Result<ImportedActivity, ImportError
             end_unix_ms,
             total_distance_m,
             timer_seconds,
+            total_ascent_m,
+            elapsed_seconds,
+            avg_heart_rate_bpm,
+            avg_speed_m_s,
             samples,
         },
     })
@@ -680,6 +710,7 @@ fn nonnegative(field: &FitDataField) -> Option<f64> {
     let value = match field.value() {
         Value::Float64(value) => *value,
         Value::Float32(value) => f64::from(*value),
+        Value::UInt8(value) => f64::from(*value),
         Value::UInt16(value) => f64::from(*value),
         Value::UInt32(value) => f64::from(*value),
         _ => return None,
