@@ -390,6 +390,7 @@ impl AthleteTemplate {
                     climb_m: spec.climb_m,
                     timer_seconds: None,
                     total_ascent_m: None,
+                    device_summary: None,
                 });
                 let source_id = library
                     .import_fit_bytes(&bytes)

@@ -263,7 +263,7 @@ struct DetailResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     elevation_gain_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    median_heart_rate_bpm: Option<f64>,
+    heart_rate_bpm: Option<f64>,
     samples: Vec<SampleResult>,
 }
 
@@ -528,7 +528,7 @@ impl<'a> LibraryTools<'a> {
                 kind: "activity_detail",
                 activity: self.row(&detail.activity),
                 elevation_gain_m: detail.elevation_gain_m.map(|meters| round(meters, 0)),
-                median_heart_rate_bpm: detail.median_heart_rate_bpm.map(|bpm| round(bpm, 0)),
+                heart_rate_bpm: detail.heart_rate_bpm.map(|bpm| round(bpm, 0)),
                 samples,
             },
             vec![row.source_id.clone()],
@@ -544,14 +544,9 @@ impl<'a> LibraryTools<'a> {
             minutes: round(row.duration_seconds as f64 / 60.0, 1),
             km: row.distance_m.map(|meters| round(meters / 1000.0, 2)),
             pace: row
-                .distance_m
-                .filter(|meters| *meters > 0.0 && row.sport != Sport::Cycling)
-                .map(|meters| {
-                    pace_text(
-                        row.duration_seconds as f64 / (meters / 1000.0),
-                        row.sport == Sport::Swimming,
-                    )
-                }),
+                .average_pace_s_per_km
+                .filter(|_| row.sport != Sport::Cycling)
+                .map(|seconds| pace_text(seconds, row.sport == Sport::Swimming)),
             heart_rate_coverage: round(row.heart_rate_coverage, 2),
             altitude_coverage: round(row.altitude_coverage, 2),
             device: row.device.map(device_name),

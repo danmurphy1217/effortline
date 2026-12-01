@@ -414,6 +414,7 @@ fn multi_sport_library(directory: &std::path::Path) -> Vec<(Vec<u8>, Sport)> {
             climb_m,
             timer_seconds: None,
             total_ascent_m: None,
+            device_summary: None,
         })
     };
     let files = vec![
@@ -445,6 +446,9 @@ fn downgrade_to_version_1(directory: &std::path::Path) {
              DROP TABLE conversation_summary;
              DROP TABLE athlete_memory;
              ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -605,6 +609,9 @@ fn a_version_2_library_upgrades_with_an_empty_chat() {
              DROP TABLE athlete_memory;
              ALTER TABLE activities DROP COLUMN timer_seconds;
              ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -629,6 +636,7 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
         climb_m: None,
         timer_seconds: Some(3_000),
         total_ascent_m: None,
+        device_summary: None,
     });
     let imported = import_fit_activity(&paused).unwrap();
     library.import_fit_bytes(&paused).unwrap();
@@ -638,6 +646,9 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
             "ALTER TABLE activities DROP COLUMN timer_seconds;
              DROP TABLE athlete_memory;
              ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
              PRAGMA user_version = 3;",
         )
         .unwrap();
@@ -670,6 +681,7 @@ fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
         climb_m: None,
         timer_seconds: None,
         total_ascent_m: None,
+        device_summary: None,
     });
     library.import_fit_bytes(&strength).unwrap();
     drop(library);
@@ -677,7 +689,10 @@ fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
     open_test_database(directory.path())
         .execute_batch(
             "UPDATE activities SET sport = 2; DROP TABLE athlete_memory; \
-             ALTER TABLE activities DROP COLUMN total_ascent_m; PRAGMA user_version = 4;",
+             ALTER TABLE activities DROP COLUMN total_ascent_m; \
+             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s; PRAGMA user_version = 4;",
         )
         .unwrap();
 
@@ -891,6 +906,9 @@ fn a_version_5_library_upgrades_with_an_empty_memory_that_reads_the_earlier_chat
     open_test_database(directory.path())
         .execute_batch(
             "DROP TABLE athlete_memory; ALTER TABLE activities DROP COLUMN total_ascent_m; \
+             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s; \
              PRAGMA user_version = 5;",
         )
         .unwrap();
@@ -921,13 +939,22 @@ fn a_version_6_library_upgrades_with_total_ascent_from_its_originals() {
         climb_m: Some(40),
         timer_seconds: None,
         total_ascent_m: Some(57),
+        device_summary: Some(support::DeviceSummary {
+            elapsed_seconds: 3_605,
+            avg_heart_rate_bpm: 147,
+            avg_speed_mm_s: 2_777,
+        }),
     });
     let imported = import_fit_activity(&hilly).unwrap();
     library.import_fit_bytes(&hilly).unwrap();
     drop(library);
     open_test_database(directory.path())
         .execute_batch(
-            "ALTER TABLE activities DROP COLUMN total_ascent_m; PRAGMA user_version = 6;",
+            "ALTER TABLE activities DROP COLUMN total_ascent_m;
+             ALTER TABLE activities DROP COLUMN elapsed_seconds;
+             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+             PRAGMA user_version = 6;",
         )
         .unwrap();
 
@@ -938,5 +965,8 @@ fn a_version_6_library_upgrades_with_total_ascent_from_its_originals() {
         .unwrap()
         .unwrap();
     assert_eq!(found.data.total_ascent_m, Some(57.0));
+    assert_eq!(found.data.avg_heart_rate_bpm, Some(147.0));
+    assert_eq!(found.data.avg_speed_m_s, Some(2.777));
+    assert_eq!(found.data.elapsed_seconds, Some(3_605.0));
     assert_eq!(found, imported);
 }

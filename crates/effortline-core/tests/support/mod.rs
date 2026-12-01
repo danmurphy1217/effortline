@@ -183,6 +183,7 @@ pub fn synthetic_recorded_run(
         climb_m: None,
         timer_seconds: None,
         total_ascent_m: None,
+        device_summary: None,
     })
 }
 
@@ -203,6 +204,16 @@ pub struct SyntheticActivity {
     pub timer_seconds: Option<u32>,
     /// The session's total ascent in meters, when the file should have one.
     pub total_ascent_m: Option<u16>,
+    /// The device's own session averages, when the file should have them.
+    pub device_summary: Option<DeviceSummary>,
+}
+
+/// Session values a device records about itself: elapsed time, average heart rate, and average
+/// speed in millimeters per second.
+pub struct DeviceSummary {
+    pub elapsed_seconds: u32,
+    pub avg_heart_rate_bpm: u8,
+    pub avg_speed_mm_s: u32,
 }
 
 /// Build an activity with consistent session and record times for any FIT sport.
@@ -228,6 +239,9 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
     if activity.total_ascent_m.is_some() {
         session_fields.push((22, 2, 0x84));
     }
+    if activity.device_summary.is_some() {
+        session_fields.extend([(7, 4, 0x86), (16, 1, 0x02), (124, 4, 0x86)]);
+    }
     data.extend(definition(1, 18, &session_fields));
     data.push(1);
     data.extend(start_time.to_le_bytes());
@@ -250,6 +264,12 @@ pub fn synthetic_activity(activity: &SyntheticActivity) -> Vec<u8> {
             .into_iter()
             .flatten(),
     );
+    if let Some(summary) = &activity.device_summary {
+        // FIT elapsed time and enhanced speed use a scale of 1000.
+        data.extend((summary.elapsed_seconds * 1000).to_le_bytes());
+        data.push(summary.avg_heart_rate_bpm);
+        data.extend(summary.avg_speed_mm_s.to_le_bytes());
+    }
 
     let mut record_fields = vec![(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84)];
     if activity.heart_rate_bpm.is_some() {

@@ -335,6 +335,7 @@ fn imports_the_sport_codes_and_altitude_when_the_file_has_them() {
             climb_m,
             timer_seconds: None,
             total_ascent_m: None,
+            device_summary: None,
         }))
         .unwrap()
     };
@@ -378,11 +379,51 @@ fn the_session_total_ascent_is_kept_as_the_device_measured_it() {
             climb_m: Some(40),
             timer_seconds: None,
             total_ascent_m,
+            device_summary: None,
         }))
         .unwrap()
     };
     assert_eq!(activity(Some(123)).data.total_ascent_m, Some(123.0));
     assert_eq!(activity(None).data.total_ascent_m, None);
+}
+
+#[test]
+fn the_devices_session_averages_are_kept_as_recorded() {
+    let summary = |device_summary| {
+        import_fit_activity(&support::synthetic_activity(&support::SyntheticActivity {
+            fit_sport: 1,
+            fit_sub_sport: None,
+            start_time: 1_000_000_000,
+            duration_seconds: 3_600,
+            distance_centimeters: 1_000_000,
+            sample_count: 20,
+            product_id: 1,
+            heart_rate_bpm: Some(150),
+            climb_m: None,
+            timer_seconds: Some(3_000),
+            total_ascent_m: None,
+            device_summary,
+        }))
+        .unwrap()
+        .data
+    };
+    let data = summary(Some(support::DeviceSummary {
+        elapsed_seconds: 3_605,
+        avg_heart_rate_bpm: 147,
+        avg_speed_mm_s: 3_333,
+    }));
+    assert_eq!(data.elapsed_seconds, Some(3_605.0));
+    assert_eq!(data.avg_heart_rate_bpm, Some(147.0));
+    assert_eq!(data.avg_speed_m_s, Some(3.333));
+    let none = summary(None);
+    assert_eq!(
+        (
+            none.elapsed_seconds,
+            none.avg_heart_rate_bpm,
+            none.avg_speed_m_s
+        ),
+        (None, None, None)
+    );
 }
 
 #[test]
@@ -400,6 +441,7 @@ fn duration_is_the_timer_time_that_leaves_out_pauses_or_the_elapsed_time_without
             climb_m: None,
             timer_seconds,
             total_ascent_m: None,
+            device_summary: None,
         }))
         .unwrap()
     };

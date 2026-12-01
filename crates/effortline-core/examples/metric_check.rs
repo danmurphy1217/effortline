@@ -1,5 +1,6 @@
 //! The metric check (D18): import Garmin or COROS exports, folders, or single FIT files into a
-//! throwaway library, then compare each activity's values in Effortline with the file's own values.
+//! throwaway library, then compare each activity's values in Effortline with the file's own values,
+//! and each fallback calculation with those values too.
 //! It prints counts in tolerance bands only, never file names, dates, or activity values, so its
 //! output can go into the testing guide. The library has a random key and is deleted at the end.
 //!
@@ -11,7 +12,9 @@ use effortline_core::library::{
     ActivityLibrary, ActivityOverview, DeviceId, LibrarySecret, LibrarySecretProvider,
     SecretUnavailable,
 };
-use effortline_core::toolset::{read_activity, source_id};
+use effortline_core::toolset::{
+    computed_elevation_gain, computed_heart_rate, computed_pace, read_activity, source_id,
+};
 use fitparser::profile::MesgNum;
 use fitparser::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -169,6 +172,7 @@ impl Tally {
     ) {
         match (effortline, file) {
             (Some(ours), Some(theirs)) => self.bands[band(ours, theirs)] += 1,
+            (None, None) => {}
             (None, _) => self.missing_effortline += 1,
             (_, None) => self.missing_file += 1,
         }
@@ -326,27 +330,37 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    // What Effortline shows, against the file's own values: these should match. Then each
+    // fallback that Effortline uses when a file lacks a value, against the same values, to show
+    // how accurate that best-effort path is (D18).
     let metrics = [
-        (
-            "Distance, against the sum of laps",
-            ["≤ 0.1%", "≤ 1%", "> 1%", ""],
-        ),
+        ("Distance", ["≤ 0.1%", "≤ 1%", "> 1%", ""]),
         ("Timer time", ["≤ 1 s", "≤ 5 s", "> 5 s", ""]),
         ("Elapsed time", ["≤ 1 s", "≤ 5 s", "> 5 s", ""]),
+        ("Average pace", ["≤ 1 s/km", "≤ 5 s/km", "> 5 s/km", ""]),
+        ("Heart rate", ["≤ 1 bpm", "≤ 3 bpm", "> 3 bpm", ""]),
         (
-            "Average pace, against the file's average speed",
+            "Elevation gain",
+            ["≤ 2 m or 2%", "≤ 10%", "> 10% over", "> 10% under"],
+        ),
+        (
+            "Fallback pace: duration over distance",
             ["≤ 1 s/km", "≤ 5 s/km", "> 5 s/km", ""],
         ),
         (
-            "Heart rate, Effortline's median against the file's average",
+            "Fallback heart rate: the mean of the samples",
             ["≤ 1 bpm", "≤ 3 bpm", "> 3 bpm", ""],
         ),
         (
-            "Elevation gain, against the file's total ascent",
+            "Fallback elevation gain: climbs over 2 m in the altitude samples",
             ["≤ 2 m or 2%", "≤ 10%", "> 10% over", "> 10% under"],
         ),
+        (
+            "Fallback elapsed time: the first to the last record",
+            ["≤ 1 s", "≤ 5 s", "> 5 s", ""],
+        ),
     ];
-    let mut tallies: BTreeMap<(String, String), [Tally; 6]> = BTreeMap::new();
+    let mut tallies: BTreeMap<(String, String), [Tally; 10]> = BTreeMap::new();
     let mut sports: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let (mut dates_differ, mut no_local_time, mut dates_compared) = (0, 0, 0);
     let mut by_recording: HashMap<(String, String, String, i64), Vec<&ActivityOverview>> =
@@ -364,31 +378,48 @@ fn main() -> ExitCode {
             device_name(activity.device),
         );
         let tally = tallies.entry(key.clone()).or_default();
+        let imported = library.find_activity(&activity.identity).ok().flatten();
         let duration = row.map(|row| row.duration_seconds as f64);
         let distance = activity.total_distance_m.filter(|distance| *distance > 0.0);
-        tally[0].add(distance, file.lap_distance, relative([0.001, 0.01]));
+        tally[0].add(
+            distance,
+            file.total_distance.filter(|d| *d > 0.0),
+            relative([0.001, 0.01]),
+        );
         tally[1].add(duration, file.total_timer_time, absolute([1.0, 5.0]));
-        let elapsed = Some((activity.end_unix_ms - activity.start_unix_ms) as f64 / 1000.0);
+        let span = (activity.end_unix_ms - activity.start_unix_ms) as f64 / 1000.0;
+        let elapsed = activity.elapsed_seconds.or(Some(span));
         tally[2].add(elapsed, file.total_elapsed_time, absolute([1.0, 5.0]));
-        let pace = duration
-            .zip(distance)
-            .map(|(seconds, meters)| seconds / meters * 1000.0);
         let file_pace = file
             .avg_speed
             .filter(|speed| *speed > 0.0)
             .map(|speed| 1000.0 / speed);
-        if distance.is_some() || file_pace.is_some() {
+        let pace = row.and_then(|row| row.average_pace_s_per_km);
+        if pace.is_some() || file_pace.is_some() {
             tally[3].add(pace, file_pace, absolute([1.0, 5.0]));
         }
-        let heart_rate = detail
-            .as_ref()
-            .and_then(|detail| detail.median_heart_rate_bpm);
+        let heart_rate = detail.as_ref().and_then(|detail| detail.heart_rate_bpm);
         if heart_rate.is_some() || file.avg_heart_rate.is_some() {
             tally[4].add(heart_rate, file.avg_heart_rate, absolute([1.0, 3.0]));
         }
         let gain = detail.as_ref().and_then(|detail| detail.elevation_gain_m);
         if gain.is_some() || file.total_ascent.is_some() {
             tally[5].add(gain, file.total_ascent, ascent_band);
+        }
+        // The fallbacks, only where the file has the value to compare with.
+        if file_pace.is_some() {
+            tally[6].add(computed_pace(activity), file_pace, absolute([1.0, 5.0]));
+        }
+        if file.avg_heart_rate.is_some() {
+            let computed = imported.as_ref().and_then(computed_heart_rate);
+            tally[7].add(computed, file.avg_heart_rate, absolute([1.0, 3.0]));
+        }
+        if file.total_ascent.is_some() {
+            let computed = imported.as_ref().and_then(computed_elevation_gain);
+            tally[8].add(computed, file.total_ascent, ascent_band);
+        }
+        if file.total_elapsed_time.is_some() {
+            tally[9].add(Some(span), file.total_elapsed_time, absolute([1.0, 5.0]));
         }
 
         *sports

@@ -347,8 +347,8 @@ impl ActivityLibrary {
         let mut statement = self.database.prepare(
             "SELECT a.source_sha256, a.sport, a.start_unix_ms, a.end_unix_ms, a.total_distance_m, \
              count(s.sample_index), count(s.heart_rate_bpm), count(s.altitude_m), \
-             a.manufacturer_id, a.product_id, a.timer_seconds \
-             FROM activities a LEFT JOIN samples s ON s.source_sha256 = a.source_sha256 \
+             a.manufacturer_id, a.product_id, a.timer_seconds, a.elapsed_seconds, \
+             a.avg_speed_m_s FROM activities a LEFT JOIN samples s ON s.source_sha256 = a.source_sha256 \
              GROUP BY a.source_sha256 ORDER BY a.start_unix_ms DESC, a.source_sha256 DESC",
         )?;
         let rows = statement.query_map([], |row| {
@@ -364,6 +364,8 @@ impl ActivityLibrary {
                 row.get::<_, Option<i64>>(8)?,
                 row.get::<_, Option<i64>>(9)?,
                 row.get::<_, Option<f64>>(10)?,
+                row.get::<_, Option<f64>>(11)?,
+                row.get::<_, Option<f64>>(12)?,
             ))
         })?;
         rows.map(|row| {
@@ -379,6 +381,8 @@ impl ActivityLibrary {
                 maker,
                 product,
                 timer,
+                elapsed,
+                avg_speed,
             ) = row?;
             let count = |value: i64| usize::try_from(value).map_err(|_| LibraryError::Incomplete);
             let id = |value: Option<i64>| {
@@ -400,6 +404,8 @@ impl ActivityLibrary {
                 end_unix_ms: end,
                 total_distance_m: distance,
                 timer_seconds: timer,
+                elapsed_seconds: elapsed,
+                avg_speed_m_s: avg_speed,
                 sample_count: count(samples)?,
                 heart_rate_samples: count(heart_rate)?,
                 altitude_samples: count(altitude)?,
@@ -443,7 +449,8 @@ impl ActivityLibrary {
             .query_row(
                 "SELECT object_name, manufacturer_id, product_id, created_at_unix_ms, sport, \
                  start_unix_ms, end_unix_ms, total_distance_m, fit_sport, fit_sub_sport, \
-                 timer_seconds, total_ascent_m FROM activities WHERE source_sha256 = ?1",
+                 timer_seconds, total_ascent_m, elapsed_seconds, avg_heart_rate_bpm, \
+                 avg_speed_m_s FROM activities WHERE source_sha256 = ?1",
                 [identity.sha256.as_slice()],
                 |row| {
                     Ok((
@@ -459,6 +466,9 @@ impl ActivityLibrary {
                         row.get::<_, Option<i64>>(9)?,
                         row.get::<_, Option<f64>>(10)?,
                         row.get::<_, Option<f64>>(11)?,
+                        row.get::<_, Option<f64>>(12)?,
+                        row.get::<_, Option<f64>>(13)?,
+                        row.get::<_, Option<f64>>(14)?,
                     ))
                 },
             )
@@ -476,6 +486,9 @@ impl ActivityLibrary {
             fit_sub_sport,
             timer_seconds,
             total_ascent_m,
+            elapsed_seconds,
+            avg_heart_rate_bpm,
+            avg_speed_m_s,
         )) = row
         else {
             return Ok(None);
@@ -538,6 +551,9 @@ impl ActivityLibrary {
                 total_distance_m: distance,
                 timer_seconds,
                 total_ascent_m,
+                elapsed_seconds,
+                avg_heart_rate_bpm,
+                avg_speed_m_s,
                 samples,
             },
         }))
@@ -683,12 +699,17 @@ impl ActivityLibrary {
         Ok(())
     }
 
-    /// Version 7 adds each session's total ascent as the device measured it, read again from each
-    /// immutable original (D18). A failed or interrupted upgrade rolls back, so the next open
-    /// starts again from version 6.
+    /// Version 7 adds the device's own summary values for each session: total ascent, elapsed
+    /// time, average heart rate, and average speed, read again from each immutable original (D18).
+    /// A failed or interrupted upgrade rolls back, so the next open starts again from version 6.
     fn upgrade_to_version_7(&mut self) -> Result<(), LibraryError> {
         let transaction = self.database.transaction()?;
-        transaction.execute_batch("ALTER TABLE activities ADD COLUMN total_ascent_m REAL;")?;
+        transaction.execute_batch(
+            "ALTER TABLE activities ADD COLUMN total_ascent_m REAL;
+             ALTER TABLE activities ADD COLUMN elapsed_seconds REAL;
+             ALTER TABLE activities ADD COLUMN avg_heart_rate_bpm REAL;
+             ALTER TABLE activities ADD COLUMN avg_speed_m_s REAL;",
+        )?;
         let stored: Vec<(Vec<u8>, String)> = transaction
             .prepare("SELECT source_sha256, object_name FROM activities")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -700,9 +721,17 @@ impl ActivityLibrary {
             if imported.source.identity != identity {
                 return Err(LibraryError::Incomplete);
             }
+            let data = &imported.data;
             transaction.execute(
-                "UPDATE activities SET total_ascent_m = ?2 WHERE source_sha256 = ?1",
-                params![identity.sha256.as_slice(), imported.data.total_ascent_m],
+                "UPDATE activities SET total_ascent_m = ?2, elapsed_seconds = ?3, \
+                 avg_heart_rate_bpm = ?4, avg_speed_m_s = ?5 WHERE source_sha256 = ?1",
+                params![
+                    identity.sha256.as_slice(),
+                    data.total_ascent_m,
+                    data.elapsed_seconds,
+                    data.avg_heart_rate_bpm,
+                    data.avg_speed_m_s,
+                ],
             )?;
         }
         transaction.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -1033,7 +1062,10 @@ fn create_schema(database: &mut Connection) -> Result<(), LibraryError> {
             fit_sport INTEGER,
             fit_sub_sport INTEGER,
             timer_seconds REAL,
-            total_ascent_m REAL
+            total_ascent_m REAL,
+            elapsed_seconds REAL,
+            avg_heart_rate_bpm REAL,
+            avg_speed_m_s REAL
         );
         CREATE TABLE samples (
             source_sha256 BLOB NOT NULL REFERENCES activities(source_sha256),
@@ -1063,8 +1095,9 @@ fn save_activity(
     transaction.execute(
         "INSERT INTO activities (source_sha256, object_name, manufacturer_id, product_id, \
          created_at_unix_ms, sport, start_unix_ms, end_unix_ms, total_distance_m, fit_sport, \
-         fit_sub_sport, timer_seconds, total_ascent_m) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         fit_sub_sport, timer_seconds, total_ascent_m, elapsed_seconds, avg_heart_rate_bpm, \
+         avg_speed_m_s) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             activity.source.identity.sha256.as_slice(),
             object_name,
@@ -1079,6 +1112,9 @@ fn save_activity(
             activity.data.fit_sub_sport,
             activity.data.timer_seconds,
             activity.data.total_ascent_m,
+            activity.data.elapsed_seconds,
+            activity.data.avg_heart_rate_bpm,
+            activity.data.avg_speed_m_s,
         ],
     )?;
     let mut insert = transaction.prepare(
@@ -1226,6 +1262,10 @@ pub struct ActivityOverview {
     pub total_distance_m: Option<f64>,
     /// The session's timer time in seconds, when the file records it.
     pub timer_seconds: Option<f64>,
+    /// The device's elapsed time in seconds, pauses included, when the file records it.
+    pub elapsed_seconds: Option<f64>,
+    /// The device's average speed in meters per second, when the file records it.
+    pub avg_speed_m_s: Option<f64>,
     pub sample_count: usize,
     pub heart_rate_samples: usize,
     pub altitude_samples: usize,

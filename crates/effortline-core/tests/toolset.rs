@@ -110,6 +110,7 @@ fn library(directory: &std::path::Path) -> (ActivityLibrary, Vec<String>) {
                 climb_m: plan.climb_m,
                 timer_seconds: None,
                 total_ascent_m: None,
+                device_summary: None,
             });
             let saved = library.import_fit_bytes(&bytes).unwrap();
             effortline_core::toolset::source_id(&saved.identity)
@@ -336,12 +337,16 @@ fn read_downsamples_evenly_and_reports_elevation_and_heart_rate() {
     );
     assert_eq!(hike.samples[0].altitude_m, Some(100.0));
     assert_eq!(hike.elevation_gain_m, Some(600.0));
-    assert_eq!(hike.median_heart_rate_bpm, Some(110.0));
+    assert_eq!(
+        hike.heart_rate_bpm,
+        Some(110.0),
+        "no device average: the samples' median"
+    );
 
     let swim = read_activity(&library, &ids[3], MAX_READ_SAMPLES).unwrap();
     assert_eq!(swim.samples.len(), 21, "never more samples than recorded");
     assert_eq!(swim.elevation_gain_m, None);
-    assert_eq!(swim.median_heart_rate_bpm, None);
+    assert_eq!(swim.heart_rate_bpm, None);
     assert!(swim
         .samples
         .iter()
@@ -687,6 +692,7 @@ fn elevation_gain_is_the_devices_total_ascent_when_the_file_has_one() {
         climb_m: Some(40),
         timer_seconds: None,
         total_ascent_m,
+        device_summary: None,
     };
     library
         .import_fit_bytes(&synthetic_activity(&hilly(FIT_TIME, Some(57))))
@@ -712,6 +718,54 @@ fn elevation_gain_is_the_devices_total_ascent_when_the_file_has_one() {
 }
 
 #[test]
+fn heart_rate_and_pace_are_the_devices_averages_when_the_file_has_them() {
+    let directory = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+    let run = |start_time, device_summary| SyntheticActivity {
+        fit_sport: 1,
+        fit_sub_sport: None,
+        start_time,
+        duration_seconds: 3_000,
+        distance_centimeters: 1_000_000,
+        sample_count: 21,
+        product_id: 42,
+        heart_rate_bpm: Some(150),
+        climb_m: None,
+        timer_seconds: Some(3_000),
+        total_ascent_m: None,
+        device_summary,
+    };
+    library
+        .import_fit_bytes(&synthetic_activity(&run(
+            FIT_TIME,
+            Some(support::DeviceSummary {
+                elapsed_seconds: 3_100,
+                avg_heart_rate_bpm: 143,
+                avg_speed_mm_s: 3_125,
+            }),
+        )))
+        .unwrap();
+    library
+        .import_fit_bytes(&synthetic_activity(&run(FIT_TIME + 86_400, None)))
+        .unwrap();
+    let found = find_activities(&library, &ActivityFilter::default(), 2).unwrap();
+    let read: Vec<(Option<f64>, Option<f64>)> = found
+        .activities
+        .iter()
+        .map(|row| {
+            let detail = read_activity(&library, &row.source_id, 2).unwrap();
+            (detail.heart_rate_bpm, row.average_pace_s_per_km)
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [(Some(150.0), Some(300.0)), (Some(143.0), Some(320.0))],
+        "newest first: without device averages, the samples' mean and duration over distance; \
+         with them, the device's values"
+    );
+}
+
+#[test]
 fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
@@ -729,6 +783,7 @@ fn pace_and_duration_leave_out_pauses_as_the_watch_does() {
             climb_m: None,
             timer_seconds: Some(3_000),
             total_ascent_m: None,
+            device_summary: None,
         }))
         .unwrap();
     let value = |measure| {
