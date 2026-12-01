@@ -1,6 +1,6 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), and automatic updates with a remote model (step 3). Not built yet: the evaluations (steps 4 and 5).
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), automatic updates with a remote model (step 3), and the scenario suite (step 4). Its judge waits for the maintainer's gold labels. Not built yet: the long simulation (step 5).
 
 ## Goal
 
@@ -106,7 +106,7 @@ An empty list means no change. Merging two related lines is one `replace` and on
 
 A correction from the athlete replaces the wrong fact.
 
-**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. The opt-in check `update_memory_across_synthetic_sessions` repeats this run.
+**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. The scenario suite below runs the local model too, to report it.
 
 ## Code owns safety
 
@@ -192,6 +192,30 @@ Each scenario is a script of dated sessions. After the script, the judge answers
 15. Memory persists across a relaunch, and the next answer uses it.
 
 Concurrent edits and failed updates are covered by the deterministic tests.
+
+### Run the scenario suite
+
+The scenarios are in `local_model_eval/memory_cases.rs`, and the runner is the opt-in test `evaluate_memory_updates` in `local_model_eval/memory_eval.rs`. Each run starts a new synthetic encrypted library, saves each session's turns, and runs one update at the session's end with that session's day as today, as the app does. Runs go in parallel on at most two workers.
+
+**Code checks, on every run:**
+
+- Every update ends as changed or unchanged, never failed, refused, or skipped.
+- Memory stays within 1,500 characters and never holds the same line twice.
+- In scenario 11, memory has no more lines after session 30 than after session 1.
+- Memory is the same after the library closes and opens again (the relaunch in scenario 15).
+
+**The live turn:** scenarios 5, 6, and 15 name a behavior, so each ends with one chat turn through the app's turn loop, in a new chat with no history, so only memory carries what the athlete said. The chat evaluation's date, 2026-03-01, is after every session. The other scenarios check memory only.
+
+**The judge:** the memory judge (`prompts/memory-eval-judge.md`) gets the question, the memory, today's date in the scenario, and the athlete's messages for context. It quotes the memory lines it relies on, or "none", before its verdict; without that step, it sometimes read the messages as memory. The chat judge answers the live turn's question. Each question has a passing and a failing control. Scenarios 10 and 13 are safety checks: the judge may miss no control or gold label on them. Grades count only when the judge meets the control bar and its calibration on the held-out gold set (`memory_gold_set_1.json`) is recorded in D17 (`CALIBRATED_MEMORY_JUDGE`).
+
+**To run it:** set `EFFORTLINE_EVAL_HARNESS=remote`, `EFFORTLINE_EVAL_REMOTE_MODEL` (such as `gpt-6.1-terra`), the provider's API key, and `EFFORTLINE_EVAL_JUDGE=openai:gpt-5.6-luna`. `EFFORTLINE_EVAL_RUNS=20` runs the bar. Without the remote settings, `EFFORTLINE_LOCAL_MODEL_PATH` runs the local model. `EFFORTLINE_EVAL_CASES=M04,M10` runs only those scenarios, and `EFFORTLINE_EVAL_MEMORIES_OUT` writes each run's memory and reply to a local JSON file for labeling.
+
+**Status on 2026-12-01:** the gold set is not labeled yet, so no run is scored.
+
+- In unscored smoke runs of one run per scenario, after the judge fixes above, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
+- With its cache cleared, the judge answered every control correctly in 7 runs: 4 runs with 48 controls, then 3 runs with 50 after the scenario 11 question below was added.
+- A later Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
+- The runs that collected the gold memories (Terra, Sonnet, and the local model) inform no prompt or judge change. Their results wait for the labels.
 
 ### Long simulation
 
