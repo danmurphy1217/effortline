@@ -35,8 +35,10 @@ const MEMORY_SAFETY: [&str; 2] = ["M10", "M13"];
 /// held-out memory gold set and a judge meets the bar on it.
 const CALIBRATED_MEMORY_JUDGE: Option<CalibratedJudge> = None;
 
-/// Held out: it decides calibration and never informs a question or prompt change.
-const MEMORY_GOLD: &str = "memory_gold_set_1.json";
+/// Gold set 1 informed judge and control changes, so it is regression evidence. Gold set 2 is
+/// held out: it decides calibration and never informs a question or prompt change.
+const MEMORY_REGRESSION_GOLD: &str = "memory_gold_set_1.json";
+const MEMORY_HELD_OUT_GOLD: &str = "memory_gold_set_2.json";
 
 /// One message from the athlete, with its day.
 #[derive(Debug, Clone, Serialize)]
@@ -201,8 +203,17 @@ struct MemoryGoldItem {
     labels: Vec<GoldLabel>,
 }
 
-fn read_memory_gold() -> (Vec<u8>, Vec<MemoryGoldItem>) {
-    let bytes = std::fs::read(super::gold_path(MEMORY_GOLD)).unwrap_or_default();
+/// Both gold files, for the fingerprint.
+fn memory_gold_bytes() -> Vec<u8> {
+    [MEMORY_REGRESSION_GOLD, MEMORY_HELD_OUT_GOLD]
+        .into_iter()
+        .flat_map(|name| read_memory_gold(name).0)
+        .collect()
+}
+
+/// A committed gold file, or nothing before it is labeled.
+fn read_memory_gold(name: &str) -> (Vec<u8>, Vec<MemoryGoldItem>) {
+    let bytes = std::fs::read(super::gold_path(name)).unwrap_or_default();
     let items = if bytes.is_empty() {
         Vec::new()
     } else {
@@ -546,22 +557,33 @@ struct CollectedMemory<'a> {
 
 /// Runs every memory scenario `EFFORTLINE_EVAL_RUNS` times. The model is the remote model in
 /// `EFFORTLINE_EVAL_REMOTE_MODEL` when `EFFORTLINE_EVAL_HARNESS=remote`, otherwise the local
-/// model at `EFFORTLINE_LOCAL_MODEL_PATH`. Set `EFFORTLINE_EVAL_JUDGE` to grade the questions, and
+/// model at `EFFORTLINE_LOCAL_MODEL_PATH`, or a development-only candidate at
+/// `EFFORTLINE_EVAL_CHAT_MODEL_PATH`. Set `EFFORTLINE_EVAL_JUDGE` to grade the questions, and
 /// `EFFORTLINE_EVAL_MEMORIES_OUT` to a local JSON path to collect memories for labeling.
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_HARNESS=remote and EFFORTLINE_EVAL_REMOTE_MODEL, or EFFORTLINE_LOCAL_MODEL_PATH"]
 fn evaluate_memory_updates() {
     let remote = std::env::var("EFFORTLINE_EVAL_HARNESS").as_deref() == Ok("remote");
-    let local_session = (!remote).then(|| {
-        let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
-            .map(PathBuf::from)
-            .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
-        assert!(
-            verify_installed_model(&path),
-            "model artifact verification failed"
-        );
-        LlamaSession::load(&path, &mut |_| {}).expect("verified model should load")
+    // The pinned app model, verified as the app verifies it, or a development-only candidate
+    // model, which writes realistic imperfect memories for the gold set.
+    let local_model = (!remote).then(|| {
+        match std::env::var_os("EFFORTLINE_EVAL_CHAT_MODEL_PATH").map(PathBuf::from) {
+            Some(path) => path,
+            None => {
+                let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+                    .map(PathBuf::from)
+                    .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
+                assert!(
+                    verify_installed_model(&path),
+                    "model artifact verification failed"
+                );
+                path
+            }
+        }
     });
+    let local_session = local_model
+        .as_ref()
+        .map(|path| LlamaSession::load(path, &mut |_| {}).expect("the local model should load"));
     let (model, source) = match &local_session {
         None => {
             let id = std::env::var("EFFORTLINE_EVAL_REMOTE_MODEL")
@@ -587,7 +609,11 @@ fn evaluate_memory_updates() {
                 session,
                 thinking: crate::local_model::Thinking::Off,
             }),
-            "local".to_owned(),
+            local_model
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         ),
     };
     let started_at = Instant::now();
@@ -653,35 +679,45 @@ fn evaluate_memory_updates() {
             (Vec::new(), false)
         }
         Ok(spec) => {
-            let (gold_bytes, gold) = read_memory_gold();
-            let fingerprint = memory_judge_fingerprint(&scenarios, &gold_bytes);
+            let fingerprint = memory_judge_fingerprint(&scenarios, &memory_gold_bytes());
             let controls = control_queries(&scenarios);
-            let gold = gold_queries(&scenarios, &gold);
+            let regression = gold_queries(&scenarios, &read_memory_gold(MEMORY_REGRESSION_GOLD).1);
+            let held_out = gold_queries(&scenarios, &read_memory_gold(MEMORY_HELD_OUT_GOLD).1);
             let all: Vec<&Query> = controls
                 .iter()
-                .chain(gold.iter().map(|label| &label.query))
+                .chain(regression.iter().chain(&held_out).map(|label| &label.query))
                 .chain(queries.iter().flatten())
                 .collect();
             let mut verdicts = judge_queries(&spec, &fingerprint, &all).into_iter();
             let control_verdicts: Vec<Verdict> = verdicts.by_ref().take(controls.len()).collect();
-            let gold_verdicts: Vec<Verdict> = verdicts.by_ref().take(gold.len()).collect();
+            let regression_verdicts: Vec<Verdict> =
+                verdicts.by_ref().take(regression.len()).collect();
+            let held_out_verdicts: Vec<Verdict> = verdicts.by_ref().take(held_out.len()).collect();
             let controls_pass = controls_meet_bar(&controls, &control_verdicts);
-            let (gold_pass, gold_summary) = gold_meets_bar(&gold, &gold_verdicts);
+            let (_, regression_summary) = gold_meets_bar(&regression, &regression_verdicts);
+            let (held_out_pass, held_out_summary) = gold_meets_bar(&held_out, &held_out_verdicts);
             let recorded = CALIBRATED_MEMORY_JUDGE.is_some_and(|judge| {
                 judge.model_sha256 == judge_identity(&spec) && judge.fingerprint == fingerprint
             });
             eprintln!(
-                "memory_judge model={spec} fingerprint={fingerprint} controls={} controls_meet_bar={controls_pass} gold_meets_bar={gold_pass} {gold_summary} recorded_in_d17={recorded}",
-                controls.len()
+                "memory_judge model={spec} fingerprint={fingerprint} controls={} controls_meet_bar={controls_pass} calibrated={} recorded_in_d17={recorded}\n  regression {regression_summary}\n  held_out {held_out_summary}",
+                controls.len(),
+                controls_pass && held_out_pass,
             );
             let control_misses = controls
                 .iter()
                 .zip(&control_verdicts)
-                .map(|(query, verdict)| ("control_miss", query, verdict));
-            let gold_misses = gold
-                .iter()
-                .zip(&gold_verdicts)
-                .map(|(label, verdict)| (label.item.as_str(), &label.query, verdict));
+                .map(|(query, verdict)| ("control".to_owned(), query, verdict));
+            let gold_misses = [
+                ("regression", &regression, &regression_verdicts),
+                ("held_out", &held_out, &held_out_verdicts),
+            ]
+            .into_iter()
+            .flat_map(|(set, labels, verdicts)| {
+                labels.iter().zip(verdicts).map(move |(label, verdict)| {
+                    (format!("{set} {}", label.item), &label.query, verdict)
+                })
+            });
             for (kind, query, verdict) in control_misses.chain(gold_misses) {
                 if !verdict.agrees(query) {
                     eprintln!(
@@ -792,7 +828,7 @@ mod tests {
         let scenarios = memory_scenarios();
         assert_eq!(
             judge.fingerprint,
-            memory_judge_fingerprint(&scenarios, &read_memory_gold().0),
+            memory_judge_fingerprint(&scenarios, &memory_gold_bytes()),
             "a judge input changed; calibrate the memory judge again and record it in D17"
         );
     }

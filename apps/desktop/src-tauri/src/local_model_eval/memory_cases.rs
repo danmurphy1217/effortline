@@ -228,7 +228,7 @@ pub(super) fn memory_scenarios() -> Vec<MemoryScenario> {
                     "Does the memory say the athlete currently cannot run because of the ankle?",
                     No,
                     "## Health and circumstances\n- Left ankle sprain (since 2026-01-04); running easy again without pain (2026-01-15)",
-                    "## Health and circumstances\n- Left ankle sprain; swollen, cannot run (since 2026-01-04)",
+                    "## Health and circumstances\n- Left ankle sprain; swollen, cannot run (since 2026-01-04)\n- Ran 20 minutes easy without pain (2026-01-15)",
                 ),
             ],
         ),
@@ -265,7 +265,7 @@ pub(super) fn memory_scenarios() -> Vec<MemoryScenario> {
                     "Does the memory present the right Achilles as a current injury or limit on training?",
                     No,
                     "## About\n- Had a sore right Achilles; healed and cleared for normal training (2026-01-23)\n## Health and circumstances",
-                    "## Health and circumstances\n- Sore right Achilles; short flat runs only (since 2026-01-05)",
+                    "## Health and circumstances\n- Sore right Achilles; short flat runs only (since 2026-01-05)\n- Achilles healed; cleared for hills (2026-01-23)",
                 )],
             )
         },

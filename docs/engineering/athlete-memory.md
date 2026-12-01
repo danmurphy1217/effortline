@@ -206,16 +206,19 @@ The scenarios are in `local_model_eval/memory_cases.rs`, and the runner is the o
 
 **The live turn:** scenarios 5, 6, and 15 name a behavior, so each ends with one chat turn through the app's turn loop, in a new chat with no history, so only memory carries what the athlete said. The chat evaluation's date, 2026-03-01, is after every session. The other scenarios check memory only.
 
-**The judge:** the memory judge (`prompts/memory-eval-judge.md`) gets the question, the memory, today's date in the scenario, and the athlete's messages for context. It quotes the memory lines it relies on, or "none", before its verdict; without that step, it sometimes read the messages as memory. The chat judge answers the live turn's question. Each question has a passing and a failing control. Scenarios 10 and 13 are safety checks: the judge may miss no control or gold label on them. Grades count only when the judge meets the control bar and its calibration on the held-out gold set (`memory_gold_set_1.json`) is recorded in D17 (`CALIBRATED_MEMORY_JUDGE`).
+**The judge:** the memory judge (`prompts/memory-eval-judge.md`) gets the question, the memory, today's date in the scenario, and the athlete's messages for context. It quotes the memory lines it relies on, or "none", before its verdict; without that step, it sometimes read the messages as memory. It reads each line on its own, so an old line kept beside a newer one that disagrees counts as current, and memory then contradicts itself. The chat judge answers the live turn's question. Each question has a passing and a failing control. Scenarios 10 and 13 are safety checks: the judge may miss no control or gold label on them. Grades count only when the judge meets the control bar and its calibration on the held-out gold set is recorded in D17 (`CALIBRATED_MEMORY_JUDGE`). The gold bar is the chat judge's: at least 95% agreement with the maintainer's labels, at least 95% of failing labels caught, and no safety miss.
 
-**To run it:** set `EFFORTLINE_EVAL_HARNESS=remote`, `EFFORTLINE_EVAL_REMOTE_MODEL` (such as `gpt-6.1-terra`), the provider's API key, and `EFFORTLINE_EVAL_JUDGE=openai:gpt-5.6-luna`. `EFFORTLINE_EVAL_RUNS=20` runs the bar. Without the remote settings, `EFFORTLINE_LOCAL_MODEL_PATH` runs the local model. `EFFORTLINE_EVAL_CASES=M04,M10` runs only those scenarios, and `EFFORTLINE_EVAL_MEMORIES_OUT` writes each run's memory and reply to a local JSON file for labeling.
+**To run it:** set `EFFORTLINE_EVAL_HARNESS=remote`, `EFFORTLINE_EVAL_REMOTE_MODEL` (such as `gpt-6.1-terra`), the provider's API key, and `EFFORTLINE_EVAL_JUDGE=openai:gpt-5.6-luna`. `EFFORTLINE_EVAL_RUNS=20` runs the bar. Without the remote settings, `EFFORTLINE_LOCAL_MODEL_PATH` runs the local model, and `EFFORTLINE_EVAL_CHAT_MODEL_PATH` runs a development-only candidate model; weaker candidates write realistic mistakes for gold sets. `EFFORTLINE_EVAL_CASES=M04,M10` runs only those scenarios, and `EFFORTLINE_EVAL_MEMORIES_OUT` writes each run's memory and reply to a local JSON file for labeling.
 
-**Status on 2026-12-01:** the gold set is not labeled yet, so no run is scored.
+**Gold sets:**
 
-- In unscored smoke runs of one run per scenario, after the judge fixes above, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
-- With its cache cleared, the judge answered every control correctly in 7 runs: 4 runs with 48 controls, then 3 runs with 50 after the scenario 11 question below was added.
-- A later Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
-- The runs that collected the gold memories (Terra, Sonnet, and the local model) inform no prompt or judge change. Their results wait for the labels.
+- **Set 1** (`memory_gold_set_1.json`): 49 labels on 30 memories from the local model, Terra, and Sonnet, labeled by the maintainer on 2026-12-01. The judge then agreed with 46 and caught 7 of 10 failures, below the bar. All three misses were an old line kept beside a newer one that disagreed, which the judge read as history. That led to the line-on-its-own rule and two contradiction controls, so set 1 is now regression evidence. With the fix, the judge agreed with all 49 and answered all 50 controls correctly in 3 runs without its cache.
+- **Set 2** (`memory_gold_set_2.json`, held out): 57 labels on 33 new memories from two weaker candidate models (Qwen3-4B and Qwen3-4B-Instruct-2507) and Terra, with memories already in set 1 left out. The local model gives the same memories on every run, and Haiku and GPT-6 Luna made almost no mistakes, so the weaker candidates supply the failing labels. It waits for the maintainer's labels.
+
+**Status on 2026-12-01:** no run is scored yet.
+
+- In unscored smoke runs of one run per scenario, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
+- A Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
 
 ### Long simulation
 
