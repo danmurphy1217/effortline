@@ -419,6 +419,11 @@ pub(super) enum RemoteUnavailable {
 }
 
 /// The remote model for a chat turn: `None` when the athlete uses the local model.
+/// Whether the athlete chose a remote model (D13). It reads no key.
+pub(super) fn remote_model_selected(app: &tauri::AppHandle) -> bool {
+    load(app).selected.is_some()
+}
+
 pub(super) fn active_remote_model(
     app: &tauri::AppHandle,
 ) -> Option<Result<RemoteChatModel, RemoteUnavailable>> {

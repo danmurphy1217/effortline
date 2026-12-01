@@ -106,6 +106,8 @@ This evaluation has no React conversation path. At temperature 0 a repeated run 
 
 Athlete memory ([D17](../decisions/README.md#d17-athlete-memory)) needs its own evaluations before v0. The plan is in [athlete memory](athlete-memory.md#evaluations). They are not built yet. Their judge needs its own calibration; the chat judge's calibration does not cover them.
 
+Until they exist, the opt-in check `update_memory_across_synthetic_sessions` runs automatic updates over a synthetic chat in four dated sessions and prints the memory after each. It takes a remote model (`EFFORTLINE_EVAL_HARNESS=remote` and `EFFORTLINE_EVAL_REMOTE_MODEL`), or `EFFORTLINE_LOCAL_MODEL_PATH` to report the local model.
+
 ## Milestone evaluations A–G
 
 These evaluations are planned for later milestones. None is executable yet. Each needs deterministic fixtures, tool-contract or integration tests, adversarial permission tests where writes or sharing exist, and semantic checks graded as described in [Judge replies by meaning](#judge-replies-by-meaning). Do not rely only on a model grading its own output.

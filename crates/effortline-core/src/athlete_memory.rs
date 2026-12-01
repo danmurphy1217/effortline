@@ -95,7 +95,8 @@ fn check_line(text: &str) -> Result<(), MemoryError> {
 }
 
 /// Apply an update's edits to the memory it read, all or none. Lines that no edit names stay
-/// exactly as they were. An empty list changes nothing.
+/// exactly as they were. An add that repeats a line already in memory, or an earlier add, is
+/// dropped, so memory never holds the same line twice. An empty list changes nothing.
 pub fn apply_edits(memory: &str, edits: &[MemoryEdit]) -> Result<String, MemoryError> {
     if edits.is_empty() {
         return Ok(memory.to_owned());
@@ -119,7 +120,17 @@ pub fn apply_edits(memory: &str, edits: &[MemoryEdit]) -> Result<String, MemoryE
             MemoryEdit::Remove { line } => name_line(&mut changed, lines.len(), *line, None)?,
         }
     }
-    let mut result: Vec<&str> = added.get(&0).cloned().unwrap_or_default();
+    let mut seen: std::collections::HashSet<&str> = lines.iter().map(|line| line.trim()).collect();
+    let mut new_lines = |after: usize| -> Vec<&str> {
+        added
+            .get(&after)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|text| seen.insert(text.trim()))
+            .collect()
+    };
+    let mut result: Vec<&str> = new_lines(0);
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
         match changed.get(&number) {
@@ -127,7 +138,7 @@ pub fn apply_edits(memory: &str, edits: &[MemoryEdit]) -> Result<String, MemoryE
             Some(None) => {}
             None => result.push(line),
         }
-        result.extend(added.get(&number).into_iter().flatten().copied());
+        result.extend(new_lines(number));
     }
     let result = normalize(&result.join("\n"));
     if result.chars().count() > MAX_MEMORY_CHARS {
@@ -190,6 +201,21 @@ mod tests {
         );
         let untouched: Vec<&str> = MEMORY.split('\n').take(5).collect();
         assert!(edited.starts_with(&untouched.join("\n")));
+    }
+
+    #[test]
+    fn an_add_that_repeats_a_line_is_dropped() {
+        let edited = apply_edits(
+            "## Goals\n- Marathon",
+            &[
+                add(0, "## Goals"),
+                add(1, "- Marathon"),
+                add(2, "- 10K"),
+                add(2, "- 10K"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(edited, "## Goals\n- Marathon\n- 10K");
     }
 
     #[test]

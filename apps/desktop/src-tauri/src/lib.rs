@@ -15,6 +15,7 @@ mod library_save;
 mod library_secret;
 mod local_model;
 mod memory_page;
+mod memory_update;
 mod remote_model;
 mod remote_settings;
 mod secure_storage;
@@ -38,6 +39,7 @@ pub fn run() {
             app.manage(diagnostics);
             local_model::warm_chat_model(app.handle().clone());
             service_sync::start_hourly_sync(app.handle().clone());
+            memory_update::start_session_updates(app.handle().clone());
             Ok(())
         })
         .manage(fit_preview::PreviewState::default())
