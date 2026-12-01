@@ -28,7 +28,7 @@ pnpm --dir apps/desktop format:check
 pnpm --dir apps/desktop build
 ```
 
-The core crate has synthetic FIT importer tests for valid data, missing fields, and bad input. These tests do not establish broad Garmin or COROS compatibility. Storage tests use real SQLCipher and synthetic FIT bytes. They cover save/reopen, duplicate imports, wrong keys, concurrent opens, damaged or missing originals, cleanup of uncommitted files, the canonical sport mapping, stored altitude, the version-1 upgrade, including an upgrade that fails partway, rolls back, and succeeds on the next open, the version-5 upgrade, which maps each saved sport again from its stored FIT codes, and athlete memory: revision-checked saves, all-or-none line edits that leave other lines untouched, clearing, the skip after three failed updates, and the version-6 upgrade. Toolset tests cover filters, limits, downsampling, every measure with missing data and citations, and a pin of every measure to the analysis version. These tests simulate interrupted writes; they do not prove power-loss recovery. Desktop tests cover cancellation, secret-access failure, safe error responses, exact-byte saves after a source file changes, and duplicate retries.
+The core crate has synthetic FIT importer tests for valid data, missing fields, and bad input. These tests do not establish broad Garmin or COROS compatibility. Storage tests use real SQLCipher and synthetic FIT bytes. They cover save/reopen, duplicate imports, wrong keys, concurrent opens, damaged or missing originals, cleanup of uncommitted files, the canonical sport mapping, stored altitude, the version-1 upgrade, including an upgrade that fails partway, rolls back, and succeeds on the next open, the version-5 upgrade, which maps each saved sport again from its stored FIT codes, and athlete memory: revision-checked saves, all-or-none line edits that leave other lines untouched, clearing, the skip after three failed updates, and the version-6 upgrade; and elevation gain, which is the device's total ascent when the file has one and otherwise counts only climbs of more than 2 m; heart rate and pace, which are the device's average heart rate and average speed when the file has them; and the version-7 upgrade that reads these device values from the originals. Toolset tests cover filters, limits, downsampling, every measure with missing data and citations, and a pin of every measure to the analysis version. These tests simulate interrupted writes; they do not prove power-loss recovery. Desktop tests cover cancellation, secret-access failure, safe error responses, exact-byte saves after a source file changes, and duplicate retries.
 
 The live Keychain test is excluded from normal CI. Run it on a development Mac:
 
@@ -69,32 +69,37 @@ It takes Garmin or COROS bulk exports, folders of FIT files, and single FIT file
 
 One hike was recorded in the watch's trail-run mode (FIT sport 1, sub-sport 3), so it imports as running, as the file says. Not covered yet: outdoor cycling, swimming, and other devices.
 
-### Metric verification (v0, planned)
+### Metric verification
 
-Import is not enough: v0 must show that Effortline's values are right ([D18](../decisions/README.md#d18-real-world-metric-verification)). The real-file check will read each file a second time for its own session, lap, and activity values, and read Effortline's values through the core reads that the chat uses. For each metric, by sport, device, and import path, it prints how many activities it compared, how many lack a value on either side, and how many fall in each band:
+Import is not enough: v0 must show that Effortline's values are right ([D18](../decisions/README.md#d18-real-world-metric-verification)). The rule: when the watch or provider's file records a value, Effortline uses it as it is. When the file lacks it, Effortline calculates it as well as it can, and the check measures that fallback too.
 
-| Metric | Compared with | Bands |
+| Per activity | The file's value, used as it is | Fallback when the file lacks it |
 | --- | --- | --- |
-| Distance | Session total distance, and the sum of laps | ≤ 0.1%, ≤ 1%, > 1% |
-| Timer time and elapsed time | Session timer time and elapsed time | ≤ 1 s, ≤ 5 s, > 5 s |
-| Average pace | Session timer time over session distance | ≤ 1, ≤ 5, > 5 s per km |
-| Heart rate | Session average heart rate | ≤ 1, ≤ 3, > 3 bpm |
-| Elevation gain | Session total ascent | ≤ 2 m or 2%, ≤ 10%, > 10%, over and under apart |
-| Sport | Session and lap sport and sub-sport | Same or different |
-| Date | The date in the activity's local time against the Mac's time zone | Same, different, or no local time |
-| Duplicates | The same device file identity, or overlapping times, with different bytes | Count by pair of import paths |
+| Distance | Session total distance | None; the distance stays missing |
+| Timer time | Session timer time | The device's elapsed time |
+| Elapsed time | Session elapsed time | The first to the last record |
+| Average pace | Session average speed | Timer time over distance |
+| Heart rate | Session average heart rate | The mean of the samples |
+| Elevation gain | Session total ascent | Climbs of more than 2 m in the altitude samples |
 
-It still prints no values, dates, time offsets, hashes, or file names. Provider-displayed values are compared by hand for a few activities, because they are not in the files.
+Totals and changes across activities combine these per-activity values.
 
-A review of the code found these likely differences. Real files confirm or rule out each one:
+The metric check imports the same inputs as the real-file check, then compares what Effortline shows, and each fallback, with the file's own values:
 
-- Elevation gain adds every rise between altitude samples, with no smoothing, so it is likely higher than the device's own total ascent.
-- Heart rate is the median of the samples, not a time-weighted average.
-- Dates follow the Mac's time zone, not the zone where the activity was recorded.
-- Duplicate identity uses the exact file bytes. The same workout through two import paths, or a provider file that is rebuilt on each download, may count twice.
-- A file with more than one session, such as a triathlon, is refused.
+```sh
+cargo run -p effortline-core --release --example metric_check -- <zip archive, folder, or FIT file>...
+```
 
-Each confirmed difference becomes a fix with a synthetic fixture and a test, or a documented, intended difference.
+It prints counts in tolerance bands by sport and device, how each FIT sport and sub-sport maps, whether the recorder's date differs from this Mac's, and whether a recording arrived twice with different bytes. It never prints values, dates, offsets, hashes, or file names. Provider-displayed values are compared by hand for a few activities, because they are not in the files.
+
+**Latest run (2026-11-30),** on the files of the real-file check:
+
+- What Effortline shows is in the tightest band on every activity: distance within 0.1%, timer and elapsed time within 1 s, pace within 1 s per km, heart rate within 1 bpm, and elevation gain within 2 m or 2%.
+- Fallbacks, measured against the file's own values: heart rate (the mean of the samples) is within 1 bpm on every activity, and pace and elapsed time are within 5 s per km or 5 s. Elevation gain is the weakest: within 10% on most activities, but more than 10% off on some. Of the thresholds tried (0.5 to 3 m), 2 m came closest. Real watch files carry their total ascent, so the fallback is rare.
+- Sport and sub-sport map as intended: trail and indoor runs are running, and strength training is its own sport.
+- No recording arrived twice with different bytes. The same bytes through two import paths were saved once.
+- **Difference, being fixed:** on a few activities, the date in this Mac's time zone differs from the date where the activity was recorded. Effortline will show each activity in its recorded time zone.
+- Not covered yet: outdoor cycling, swimming, a Garmin bulk export, and files that arrived by Garmin or COROS sync.
 
 ## Manual import and chat check
 

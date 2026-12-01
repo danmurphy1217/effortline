@@ -103,6 +103,9 @@ pub struct ActivityRow {
     pub heart_rate_coverage: f64,
     pub altitude_coverage: f64,
     pub device: Option<DeviceId>,
+    /// Seconds per kilometer: the device's average speed when the file records it, otherwise
+    /// the duration over the distance.
+    pub average_pace_s_per_km: Option<f64>,
 }
 
 impl From<&ActivityOverview> for ActivityRow {
@@ -124,6 +127,7 @@ impl From<&ActivityOverview> for ActivityRow {
             heart_rate_coverage: coverage(activity.heart_rate_samples),
             altitude_coverage: coverage(activity.altitude_samples),
             device: activity.device,
+            average_pace_s_per_km: average_pace(activity),
         }
     }
 }
@@ -200,7 +204,8 @@ pub struct ActivityDetail {
     /// Evenly spaced samples, including the first and the last, at most the requested count.
     pub samples: Vec<SamplePoint>,
     pub elevation_gain_m: Option<f64>,
-    pub median_heart_rate_bpm: Option<f64>,
+    /// The device's average heart rate, or the mean of the samples when the file has none.
+    pub heart_rate_bpm: Option<f64>,
 }
 
 /// Read one activity, with its samples downsampled to at most `max_samples`.
@@ -237,7 +242,7 @@ pub fn read_activity(
         activity: ActivityRow::from(&overview),
         samples: picked,
         elevation_gain_m: elevation_gain(&activity),
-        median_heart_rate_bpm: median_heart_rate(&activity),
+        heart_rate_bpm: heart_rate(&activity),
     })
 }
 
@@ -256,7 +261,8 @@ pub enum Measure {
     LongestDuration,
     /// Median of per-activity average pace, in seconds per kilometer.
     MedianPace,
-    /// Median of per-activity median heart rate, in beats per minute.
+    /// Median of per-activity heart rate, in beats per minute: the device's average heart rate,
+    /// or the mean of the samples when the file has none.
     MedianHeartRate,
     /// Sum of per-activity elevation gain, in meters.
     TotalElevationGain,
@@ -841,16 +847,8 @@ fn measure_value(
             Measure::TotalDuration | Measure::LongestDuration => {
                 Some(duration_seconds(overview) as f64)
             }
-            Measure::MedianPace => {
-                let duration = duration_seconds(overview);
-                overview
-                    .total_distance_m
-                    .filter(|distance| *distance > 0.0 && duration > 0)
-                    .map(|distance| duration as f64 / (distance / 1000.0))
-            }
-            Measure::MedianHeartRate => {
-                median_heart_rate(&load_verified(library, &overview.identity)?)
-            }
+            Measure::MedianPace => average_pace(overview),
+            Measure::MedianHeartRate => heart_rate(&load_verified(library, &overview.identity)?),
             Measure::TotalElevationGain => {
                 elevation_gain(&load_verified(library, &overview.identity)?)
             }
@@ -914,29 +912,73 @@ fn load_verified(
 }
 
 /// Sum of rises between consecutive samples that have altitude. No smoothing.
+/// A climb counts only once it rises more than this above its low point, so altitude noise from
+/// a barometer or GPS does not add up. Of the thresholds tried on real files, 2 m came closest to
+/// devices' own total ascent.
+const CLIMB_THRESHOLD_M: f64 = 2.0;
+
+/// Elevation gain: the device's own total ascent when the file records it, as the watch and the
+/// provider show it (D18). Otherwise, the climbs in the altitude samples.
 fn elevation_gain(activity: &ImportedActivity) -> Option<f64> {
+    if let Some(ascent) = activity.data.total_ascent_m {
+        return Some(ascent);
+    }
+    computed_elevation_gain(activity)
+}
+
+/// The fallback for elevation gain when the file has no total ascent: the climbs in the altitude
+/// samples, counting only climbs of more than `CLIMB_THRESHOLD_M`. Public so the metric check can
+/// measure it against devices' own values.
+pub fn computed_elevation_gain(activity: &ImportedActivity) -> Option<f64> {
     let altitudes: Vec<f64> = activity
         .data
         .samples
         .iter()
         .filter_map(|sample| sample.altitude_m)
         .collect();
-    (altitudes.len() >= 2).then(|| {
-        altitudes
-            .windows(2)
-            .map(|pair| (pair[1] - pair[0]).max(0.0))
-            .sum()
-    })
+    (altitudes.len() >= 2).then(|| climbs(&altitudes))
 }
 
-fn median_heart_rate(activity: &ImportedActivity) -> Option<f64> {
+/// The sum of the climbs in `altitudes`. A climb ends when the altitude falls more than
+/// `CLIMB_THRESHOLD_M` below its high point; a smaller dip does not end it.
+fn climbs(altitudes: &[f64]) -> f64 {
+    let (mut low, mut high, mut gain) = (altitudes[0], altitudes[0], 0.0);
+    for &altitude in &altitudes[1..] {
+        if altitude > high {
+            high = altitude;
+        } else if high - altitude > CLIMB_THRESHOLD_M || altitude < low {
+            if high - low > CLIMB_THRESHOLD_M {
+                gain += high - low;
+            }
+            (low, high) = (altitude, altitude);
+        }
+    }
+    if high - low > CLIMB_THRESHOLD_M {
+        gain += high - low;
+    }
+    gain
+}
+
+/// Heart rate for one activity: the device's average when the file records it (D18), otherwise
+/// the median of the samples.
+fn heart_rate(activity: &ImportedActivity) -> Option<f64> {
+    if let Some(average) = activity.data.avg_heart_rate_bpm.filter(|bpm| *bpm > 0.0) {
+        return Some(average);
+    }
+    computed_heart_rate(activity)
+}
+
+/// The fallback for heart rate when the file has no average: the mean of the samples, which came
+/// within 1 bpm of devices' own averages on real files, where the median did not. Public so the
+/// metric check can measure it against devices' own values.
+pub fn computed_heart_rate(activity: &ImportedActivity) -> Option<f64> {
     let rates: Vec<f64> = activity
         .data
         .samples
         .iter()
         .filter_map(|sample| sample.heart_rate_bpm.map(f64::from))
         .collect();
-    (rates.len() >= HEART_RATE_MIN_SAMPLES).then(|| median(rates))
+    (rates.len() >= HEART_RATE_MIN_SAMPLES).then(|| rates.iter().sum::<f64>() / rates.len() as f64)
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -965,8 +1007,27 @@ fn duration_seconds(activity: &ActivityOverview) -> u64 {
     (timed_duration_ms(
         activity.start_unix_ms,
         activity.end_unix_ms,
-        activity.timer_seconds,
+        activity.timer_seconds.or(activity.elapsed_seconds),
     ) / 1000) as u64
+}
+
+/// Average pace in seconds per kilometer: the device's average speed when the file records it
+/// (D18), otherwise the duration over the distance.
+fn average_pace(activity: &ActivityOverview) -> Option<f64> {
+    if let Some(speed) = activity.avg_speed_m_s.filter(|speed| *speed > 0.0) {
+        return Some(1000.0 / speed);
+    }
+    computed_pace(activity)
+}
+
+/// The fallback for average pace when the file has no average speed: the duration over the
+/// distance. Public so the metric check can measure it against devices' own values.
+pub fn computed_pace(activity: &ActivityOverview) -> Option<f64> {
+    let duration = duration_seconds(activity);
+    activity
+        .total_distance_m
+        .filter(|distance| *distance > 0.0 && duration > 0)
+        .map(|distance| duration as f64 / (distance / 1000.0))
 }
 
 /// The lowercase hex SHA-256 of the source bytes, as citations write it.
@@ -987,4 +1048,24 @@ fn parse_source_id(text: &str) -> Option<SourceIdentity> {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
     }
     Some(SourceIdentity { sha256 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn climbs_ignore_altitude_noise_and_count_each_real_climb() {
+        let noise = [100.0, 100.6, 100.1, 100.9, 100.3, 101.2, 100.4];
+        assert_eq!(climbs(&noise), 0.0, "rises under 2 m are noise");
+        // A 20 m climb with a 2 m dip, a 10 m descent, then a 15 m climb.
+        let hills = [100.0, 110.0, 108.0, 120.0, 110.0, 125.0];
+        assert_eq!(climbs(&hills), 20.0 + 15.0);
+        let steady = [100.0, 102.0, 104.0, 106.0, 104.0, 102.0, 100.0];
+        assert_eq!(
+            climbs(&steady),
+            6.0,
+            "a steady climb counts whole, as the sum of its rises"
+        );
+    }
 }
