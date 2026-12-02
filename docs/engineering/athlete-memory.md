@@ -6,7 +6,7 @@
 
 The agent should know who the athlete is: their background, goals, preferences, constraints, and current circumstances. It should keep that picture true as life changes. An athlete hurts an ankle, the swelling goes down, they run again, and they recover. Memory should then say "recovered", not "injured, recovering, and recovered" at once.
 
-The design is deliberately small: one document, one revision number, one watermark, and one update step per conversation session. An update makes a few targeted edits; it does not rewrite the document. Each rule below names the failure it prevents.
+The design is deliberately small: one document, one revision number, one watermark, and one update per conversation session. An update has two steps: extraction lists what the athlete said, and consolidation folds those items into the document with a few targeted edits. It never rewrites the document. Each rule below names the failure it prevents.
 
 ## Three kinds of context
 
@@ -60,23 +60,22 @@ A session ends when one of these happens:
 - The app quits. The update then runs after the next launch and unlock.
 - 12 turns arrive that memory has not read yet. This keeps each update small in a long chat.
 
-The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. A remote update takes 1 to 3 seconds, and its request stops after 60 seconds, so a slow provider never holds the chat for long.
+The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. Each remote call takes 1 to 3 seconds and stops after 60 seconds, so a slow provider never holds the chat for long.
 
 ## What an update reads and writes
 
-**It reads:**
+An update has two model calls, after the pattern Mem0 published: extract, then consolidate. Each call sees only what its job needs, so each can be checked on its own (prompts `memory-extract.md` and `memory-consolidate.md`).
 
-- The current memory and its revision number.
-- The turns after the watermark, in order, with the day of each. The library keeps every turn (D15), so nothing is lost while an update waits.
-- Today's date.
-
-**What it takes from the turns:**
+**Step 1, extraction,** reads today's date and the turns after the watermark, in order, with the day of each. The library keeps every turn (D15), so nothing is lost while an update waits. It never sees memory, the conversation summary, or tool results.
 
 - Only the athlete's messages are a source of facts.
-- The agent's replies are context. An update sees the last 300 characters of each reply, which usually holds the question the athlete answered.
-- An update never sees the conversation summary or tool results.
+- The agent's replies are context. Extraction sees the last 300 characters of each reply, which usually holds the question the athlete answered.
+- It returns a list of items, each one short line with its day, or a "forget" item that names what the athlete asked to forget.
+- When it returns no items, the update ends there: only the watermark moves, with no second call. Most sessions end this way.
 
-**It writes** a short list of edits to numbered lines. The update sees memory with a number before each line, and each edit names a line of that version:
+**Step 2, consolidation,** reads today's date, memory with its revision number, and the items. It never sees the chat.
+
+**Consolidation writes** a short list of edits to numbered lines. It sees memory with a number before each line, and each edit names a line of that version:
 
 | Edit | What it does | Used to |
 | --- | --- | --- |
@@ -86,9 +85,9 @@ The update runs in the background under the chat's lock, as compaction does (D15
 
 An empty list means no change. Merging two related lines is one `replace` and one `remove`. A line that no edit names stays exactly as it was, so nothing fades unless the model chooses to remove it. Repeated whole rewrites slowly lose and distort facts. Current memory systems, such as Letta's memory blocks, Anthropic's memory tool, and LangMem's profile patches, edit in place for the same reason.
 
-**Size of one update:** if the unread turns do not fit one model call, the update reads them in order, in chunks. Each chunk is its own update with its own commit. A local decision call takes at most about 3,500 input tokens. The instructions, memory, and turns must fit in that.
+**Size of one update:** if the unread turns do not fit one extraction call, the update reads them in order, in chunks. Each chunk is its own update with its own commit. A local decision call takes at most about 3,500 input tokens.
 
-**What it must do:**
+**What the two steps must do together:**
 
 1. **Create** genuinely new, relevant facts.
 2. **Update** existing facts, and merge related ones instead of adding a second line.
@@ -97,7 +96,7 @@ An empty list means no change. Merging two related lines is one `replace` and on
 5. **Remove** what the athlete asked to forget, and context that no longer matters.
 6. **Change nothing** when nothing meaningful was said.
 
-**What it must not record:**
+**What extraction must not record:**
 
 - A question or a hypothetical, such as "What if I ran an ultra?"
 - The agent's advice or plan, unless the athlete states it as their own, such as "I'm doing the 3-week build you suggested."
@@ -106,7 +105,7 @@ An empty list means no change. Merging two related lines is one `replace` and on
 
 A correction from the athlete replaces the wrong fact.
 
-**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. The scenario suite below runs the local model too, to report it.
+**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. On 2026-12-02, with the two steps, the 4B was clean in 8 of 15 scenarios. Its extraction missed updates to known facts, and its consolidation added lines where it should have replaced them. The scenario suite below runs the local model too, to report it.
 
 ## Code owns safety
 
@@ -219,6 +218,7 @@ The scenarios are in `local_model_eval/memory_cases.rs`, and the runner is the o
 
 - In unscored smoke runs of one run per scenario, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
 - A Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
+- With the two-step update on 2026-12-02, 3 runs per scenario, judged by GPT-6.1 Sol for diagnosis only: Sonnet was clean in 45 of 45 runs and Terra in 44 of 45. Terra's miss dropped "rides five days a week" again, probably because extraction skips "training numbers".
 
 ### Long simulation
 

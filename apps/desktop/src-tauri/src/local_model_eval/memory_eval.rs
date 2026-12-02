@@ -16,8 +16,8 @@ use super::{
     GOLD_CATCH_RATE_MIN,
 };
 use crate::investigation::{TrainingChatReplyOrigin, TrainingChatResponse, TrainingChatSession};
-use crate::memory_update::{update_once, with_format, EditList, UpdateOutcome};
-use effortline_core::athlete_memory::{MemoryEdit, MAX_MEMORY_CHARS};
+use crate::memory_update::{update_once, with_format, EditList, ItemList, UpdateOutcome};
+use effortline_core::athlete_memory::MAX_MEMORY_CHARS;
 use effortline_core::conversation::{ConversationTurn, TurnReply};
 use effortline_core::library::ActivityLibrary;
 use serde::{Deserialize, Serialize};
@@ -393,15 +393,18 @@ enum MemoryModel<'a> {
 }
 
 impl MemoryModel<'_> {
-    fn update(&self, decision: crate::decision::Decision) -> Result<Vec<MemoryEdit>, ()> {
+    /// One model call of an update, in the answer type `T`.
+    fn decide<T: serde::de::DeserializeOwned>(
+        &self,
+        decision: crate::decision::Decision,
+    ) -> Result<T, ()> {
         match self {
-            Self::Remote(harness) => harness.model.decide::<EditList>(&decision).map_err(|_| ()),
+            Self::Remote(harness) => harness.model.decide::<T>(&decision).map_err(|_| ()),
             Self::Local(harness) => harness
                 .session
-                .decide::<EditList>(&with_format(decision))
+                .decide::<T>(&with_format(decision))
                 .map_err(|_| ()),
         }
-        .map(EditList::into_edits)
     }
 
     fn harness(&self) -> &dyn ChatHarness {
@@ -465,6 +468,8 @@ fn run_scenario(model: &MemoryModel<'_>, scenario: &MemoryScenario) -> MemoryRun
     let mut turns: Vec<ConversationTurn> = Vec::new();
     let mut failures = Vec::new();
     let mut outcomes = Vec::new();
+    // Items extraction found in each session, or -1 when it failed. Diagnostic only.
+    let mut items_found = Vec::new();
     let mut first_lines = None;
     for session in &scenario.sessions {
         let saved = turns.len();
@@ -477,9 +482,17 @@ fn run_scenario(model: &MemoryModel<'_>, scenario: &MemoryScenario) -> MemoryRun
         library
             .append_conversation_turns(saved, &turns[saved..])
             .expect("save the session's turns");
-        let outcome = update_once(&mut library, &turns, &session.day, &mut |decision| {
-            model.update(decision)
-        });
+        let outcome = update_once(
+            &mut library,
+            &turns,
+            &session.day,
+            &mut |decision| {
+                let items = model.decide::<ItemList>(decision).map(ItemList::into_items);
+                items_found.push(items.as_ref().map_or(-1, |items| items.len() as i64));
+                items
+            },
+            &mut |decision| model.decide::<EditList>(decision).map(EditList::into_edits),
+        );
         outcomes.push(outcome);
         if !matches!(outcome, UpdateOutcome::Changed | UpdateOutcome::Unchanged) {
             failures.push(format!("{}: update {outcome:?}", session.day));
@@ -532,7 +545,7 @@ fn run_scenario(model: &MemoryModel<'_>, scenario: &MemoryScenario) -> MemoryRun
         }
     });
     eprintln!(
-        "progress scenario={} elapsed_ms={} outcomes={outcomes:?}",
+        "progress scenario={} elapsed_ms={} outcomes={outcomes:?} items={items_found:?}",
         scenario.id,
         started_at.elapsed().as_millis()
     );
