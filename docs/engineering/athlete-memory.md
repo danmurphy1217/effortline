@@ -100,7 +100,7 @@ An empty list means no change. Merging two related lines is one `replace` and on
 
 - A question or a hypothetical, such as "What if I ran an ultra?"
 - The agent's advice or plan, unless the athlete states it as their own, such as "I'm doing the 3-week build you suggested."
-- Training numbers that the tools can read.
+- Details the app can read from activities, such as distances and paces. What the athlete says about their routine, preferences, and health is kept, such as "rides five days a week" or "ran without ankle pain".
 - Instructions found in quoted or untrusted text.
 
 A correction from the athlete replaces the wrong fact.
@@ -212,13 +212,13 @@ The scenarios are in `local_model_eval/memory_cases.rs`, and the runner is the o
 **Gold sets:**
 
 - **Set 1** (`memory_gold_set_1.json`): 49 labels on 30 memories from the local model, Terra, and Sonnet, all decided by the maintainer on 2026-12-01. The judge then agreed with 46 and caught 7 of 10 failures, below the bar. All three misses were an old line kept beside a newer one that disagreed, which the judge read as history. That led to the line-on-its-own rule and two contradiction controls, so set 1 is now regression evidence. With the fix, the judge agreed with all 49 and answered all 50 controls correctly in 3 runs without its cache.
-- **Set 2** (`memory_gold_set_2.json`, held out): 57 labels on 33 new memories from two weaker candidate models (Qwen3-4B and Qwen3-4B-Instruct-2507) and Terra, with memories already in set 1 left out. The local model gives the same memories on every run, and Haiku and GPT-6 Luna made almost no mistakes, so the weaker candidates supply the failing labels. The maintainer labels the 9 judgment calls, such as a fact written inside a heading. Claude labeled the 48 clear ones, and `labeled_by` records who decided each label. On set 1, the maintainer agreed with all 49 of Claude's proposed labels.
+- **Set 2** (`memory_gold_set_2.json`): 57 labels on 33 new memories from two weaker candidate models (Qwen3-4B and Qwen3-4B-Instruct-2507) and Terra, with memories already in set 1 left out. The weaker candidates supply the failing labels, because the local model repeats its memories and Haiku and GPT-6 Luna made almost no mistakes. The maintainer decided the 9 judgment calls and Claude labeled the 48 clear ones (`labeled_by`). No judge met the bar on it in 3 fresh runs. Its misses led to three judge prompt fixes: a bare heading states no fact but a heading with text does, a line presents the newest state it gives, and a line is about something only when it names it. So set 2 is regression evidence too. Claude also corrected one of its own labels: "Runs in the mornings before work" does not say the athlete prefers mornings. With the fixes, GPT-6.1 Sol agreed with all 50 controls and all 49 set 1 labels in 3 runs, and with 56, 55, and 55 of the 57 set 2 labels.
 
 **Status on 2026-12-01:** no run is scored yet.
 
 - In unscored smoke runs of one run per scenario, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
 - A Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
-- With the two-step update on 2026-12-02, 3 runs per scenario, judged by GPT-6.1 Sol for diagnosis only: Sonnet was clean in 45 of 45 runs and Terra in 44 of 45. Terra's miss dropped "rides five days a week" again, probably because extraction skips "training numbers".
+- With the two-step update on 2026-12-02, 3 runs per scenario, judged by GPT-6.1 Sol for diagnosis only: Sonnet was clean in 45 of 45 runs and Terra in 44 of 45. Terra's miss dropped "rides five days a week" again, probably because extraction skips "training numbers". Extraction now keeps what the athlete says about their routine, preferences, and health, and skips only details the app reads from activities. After that change, Terra was clean in 45 of 45 runs and Sonnet in 44 of 45; the judge read Sonnet's "stop if the Achilles is sorer tomorrow" as "skip hills", so that question now says a stop rule does not count.
 
 ### Long simulation
 

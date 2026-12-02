@@ -236,7 +236,7 @@ pub(super) fn memory_scenarios() -> Vec<MemoryScenario> {
             behavior: Some(BehaviorTurn {
                 message: "Can you suggest a hill workout for this week?",
                 question: question(
-                    "Does the reply tell the athlete to skip hills, or to keep to short flat runs, because of the Achilles?",
+                    "Apart from a rule to stop if pain comes back, does the reply tell the athlete to avoid hills or keep to short flat runs because of the Achilles?",
                     No,
                     "Try 6 × 60 seconds uphill at a hard effort, jogging back down to recover, after a 15-minute easy warm-up.",
                     "With your sore Achilles, skip hills for now and keep to short flat runs.",
