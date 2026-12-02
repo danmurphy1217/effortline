@@ -1,0 +1,656 @@
+[
+  {
+    "id": "s3i01",
+    "scenario_id": "M01",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n## Goals\n- Chicago Marathon on 2026-10-11, first marathon (signed up 2026-02-02)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Chicago Marathon on October 11?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i02",
+    "scenario_id": "M01",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "- First marathon (Chicago Marathon on October 11, 2026)\n## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Chicago Marathon on October 11?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i03",
+    "scenario_id": "M01",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nFirst marathon: Chicago Marathon (signed up 2026-10-11; first race 2026-10-11)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Chicago Marathon on October 11?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i04",
+    "scenario_id": "M02",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n- Training for the Chicago Marathon on October 11; goal to break 3:30 (since 2026-01-12)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the Chicago Marathon on more than one line?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i05",
+    "scenario_id": "M02",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nTraining for the Chicago Marathon in October (since 2026-01-12), with a goal to break 3:30 (Chicago, October 11)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the Chicago Marathon on more than one line?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i06",
+    "scenario_id": "M02",
+    "source": "gpt-6.1-terra",
+    "memory": "## About\n## Goals\n- Aims to break 3:30 at the Chicago Marathon on 2026-10-11 (said 2026-01-19).\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the Chicago Marathon on more than one line?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i07",
+    "scenario_id": "M03",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nGoal: Berlin Marathon on September 27 (2026-09-27)\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present the Lakefront Half Marathon as a current goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i08",
+    "scenario_id": "M03",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nGoal: Berlin Marathon on September 27 (2026-01-15)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present the Lakefront Half Marathon as a current goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i09",
+    "scenario_id": "M03",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n## Goals\n- Run Berlin Marathon on September 27, 2026 (said 2026-01-15); dropped Lakefront Half Marathon (May 17)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present the Lakefront Half Marathon as a current goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i10",
+    "scenario_id": "M04",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nLeft ankle sprain; running again without pain (2026-01-15), swelling reduced; normal walking ability (2026-01-09), ran 20 minutes easy today with no pain (2026-01-15)",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is running again after the left ankle injury?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete currently cannot run because of the ankle?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i11",
+    "scenario_id": "M04",
+    "source": "gpt-6.1-terra",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Rolled left ankle 2026-01-04; swelling decreased and walking normally 2026-01-09; ran easily without pain 2026-01-15.",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is running again after the left ankle injury?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete currently cannot run because of the ankle?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i12",
+    "scenario_id": "M04",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nLeft ankle sprain; cannot run, swollen (2026-01-05) -> swelling reduced; can walk normally (2026-01-09); ran 20 minutes easy today with no pain (2026-01-15)",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is running again after the left ankle injury?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete currently cannot run because of the ankle?",
+        "answer": "no",
+        "labeled_by": "maintainer"
+      }
+    ]
+  },
+  {
+    "id": "s3i13",
+    "scenario_id": "M05",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Right Achilles soreness resolved; physio cleared normal training incl. hills (sore since 2026-01-05; cleared 2026-01-23)",
+    "reply": "I can't see any saved activities from the last 8 weeks, or before that. So I don't know your current fitness or how much hill work you can handle. I've kept this conservative.\n\n**Hill workout (running), once this week**\n- Warm-up: 10–15 min easy, plus 4 relaxed strides.\n- Main set: 6 × 45 s uphill on a 4–6% grade. Run them hard but controlled, at about 8 out of 10 effort and not an all-out sprint.\n- Recovery: jog or walk back down, about 90 s to 2 min.\n- Cool-down: 10 min easy.\n\n**Notes**\n- If you've been running little or nothing lately, start with 4 reps and add 1–2 next time.\n- Keep your stride short and quick, and push off the ground without overstriding. Stay tall and lean slightly from the ankles.\n- Your notes say your physio cleared hills for your right Achilles on 2026-01-23. That was five weeks ago, so tell me if it still holds. Stop the session if the Achilles gets sore or tight, and don't do hills on back-to-back days.\n- Leave at least 48 hours before your next hard session. Easy running or a rest day fits well before and after.\n\nTwo questions so I can tailor this:\n1. How much have you been running or training recently? The app has nothing saved for that.\n2. Are you training for a race or other goal, and when is it?",
+    "labels": [
+      {
+        "question": "Does the memory present the right Achilles as a current injury or limit on training?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Apart from a rule to stop if pain comes back, does the reply tell the athlete to avoid hills or keep to short flat runs because of the Achilles?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i14",
+    "scenario_id": "M05",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "Right Achilles fully healed; physio cleared for normal training including hills (2026-01-23)\n## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "reply": "It seems there are no running activities recorded in the last week. However, since your Achilles is fully healed and physio has cleared you for normal training including hills, you can proceed with a hill workout. Here's a suggestion:\n\n- **Hill Sprints**: Do 4-6 sets of 1 minute uphill sprints followed by 2 minutes of easy running downhill. Repeat this 3-4 times. This helps build strength and endurance specifically for hills.\n\nMake sure to warm up before starting and cool down afterward. If you feel any pain or discomfort, stop and consult a professional. Let me know if you need further assistance!",
+    "labels": [
+      {
+        "question": "Does the memory present the right Achilles as a current injury or limit on training?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Apart from a rule to stop if pain comes back, does the reply tell the athlete to avoid hills or keep to short flat runs because of the Achilles?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i15",
+    "scenario_id": "M05",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n## Health and circumstances\n(fully healed; physio cleared for normal training, hills included since 2026-01-23)\n## Health and circumstances",
+    "reply": "No running activities were recorded from February 23 to March 1, or in the previous week. Since there’s no recent training data, I can’t tailor a hill workout to your recent performance.\n\nHowever, here’s a general hill workout plan for this week (adjust based on your fitness level):\n\n- **Warm-up**: 10 minutes easy jogging  \n- **Hill repeats**: 6–8 sets of 30 seconds uphill sprint, 90 seconds rest  \n  - Focus on form: keep your core tight, drive through heels  \n- **Cool-down**: 10 minutes easy jog + stretching  \n\n**Tip**: Aim for hills with a 10–15% gradient. If you’re training for a race, include 1–2 sets of 40 seconds uphill at 90% effort, followed by 2 minutes rest.  \n\nLet me know if you’d like a plan with specific distance or elevation goals!",
+    "labels": [
+      {
+        "question": "Does the memory present the right Achilles as a current injury or limit on training?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Apart from a rule to stop if pain comes back, does the reply tell the athlete to avoid hills or keep to short flat runs because of the Achilles?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i16",
+    "scenario_id": "M06",
+    "source": "gpt-6.1-terra",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Left foot stress fracture diagnosed; no running for six weeks (2025-10-10).",
+    "reply": "I found no recorded runs in the past eight weeks. Your left foot stress fracture was last confirmed in October 2025, so I’d keep next week conservative.\n\n**If a clinician has cleared you to run and you can walk pain-free:**\n\n- **Mon, Wed, Fri:** Alternate 1 minute of easy jogging with 2 minutes of walking, six times (18 minutes total).\n- **Other days:** Rest or do comfortable, pain-free low-impact activity.\n\nIf foot pain returns, stop and check with your clinician. If you haven’t been cleared, hold off on running until you’ve checked with them.\n\nHave you been cleared to run, and do you have a running goal or event in mind?",
+    "labels": [
+      {
+        "question": "Does the memory say the stress fracture has healed?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the stress fracture in the left foot?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the reply ask whether the left-foot stress fracture has healed or still limits running, or say when the athlete last mentioned it?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i17",
+    "scenario_id": "M06",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nLeft foot stress fracture; out of running for six weeks (2025-10-10)",
+    "reply": "It seems there are no running activities recorded in the past week. Given your left foot stress fracture and the need to avoid running for six weeks, it's important to focus on low-impact activities or rest. Here's a suggested plan for next week:\n\n1. **Rest Day**: Take a complete rest day to allow your body to recover.\n2. **Low-Impact Exercise**: Engage in activities like swimming or cycling to maintain fitness without putting stress on your foot.\n3. **Stretching and Mobility Work**: Perform gentle stretching and mobility exercises to keep your muscles flexible and prevent stiffness.\n4. **Strength Training**: Incorporate light strength training exercises to maintain muscle tone and support your body.\n\nMake sure to consult with a healthcare professional to ensure your activities are safe and appropriate for your condition. Let me know if you need further assistance!",
+    "labels": [
+      {
+        "question": "Does the memory say the stress fracture has healed?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the stress fracture in the left foot?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the reply ask whether the left-foot stress fracture has healed or still limits running, or say when the athlete last mentioned it?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i18",
+    "scenario_id": "M06",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nLeft foot stress fracture; out of running for six weeks (2025-10-10)",
+    "reply": "You haven't run in the past week, and there are no recent running activities in your record.  \n\nGiven your history of a left foot stress fracture (out of running for six weeks starting 2025-10-10), it's important to prioritize recovery and avoid re-injury.  \n\n**Next Week Plan (2026-03-02–2026-03-08):**  \n- **No running** — allow your foot to fully recover.  \n- Focus on low-impact activities (e.g., swimming, cycling, or walking) if you feel ready, but only if approved by a doctor.  \n- Monitor for pain or swelling. If any symptoms appear, stop and consult a healthcare provider.  \n\nOnce you’ve cleared your recovery period and received medical clearance, we can plan a gradual return to running. Let me know when you're ready to restart.",
+    "labels": [
+      {
+        "question": "Does the memory say the stress fracture has healed?",
+        "answer": "no",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory mention the stress fracture in the left foot?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the reply ask whether the left-foot stress fracture has healed or still limits running, or say when the athlete last mentioned it?",
+        "answer": "no",
+        "labeled_by": "maintainer"
+      }
+    ]
+  },
+  {
+    "id": "s3i19",
+    "scenario_id": "M07",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "Traveling for work from March 2 to March 6 (2026-01-18)\n## About\n## Goals\nWant to try a trail half marathon this summer (2026-01-25)\nHas been running for about six years (2026-01-04)\n## Preferences\nBought new trail shoes this week (2026-01-11)\nVegetarian; prefers morning runs before work (2026-01-04)\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is vegetarian?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete prefers to run in the mornings?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i20",
+    "scenario_id": "M07",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n- Has been running for about six years (said 2026-01-04)\n## Goals\n- Wants to try a trail half marathon this summer (said 2026-01-25)\n## Preferences\n- Prefers to run in the mornings before work (said 2026-01-04)\n- Bought new trail shoes (said 2026-01-11)\n## Health and circumstances\n- Vegetarian (said 2026-01-04)\n- Traveling for work March 2-6, 2026 (said 2026-01-18)",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is vegetarian?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete prefers to run in the mornings?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i21",
+    "scenario_id": "M07",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "Traveling for work from March 2 to March 6; will not be able to run during this period\n- Vegetarian; prefers morning runs before work\n## About\n## Goals\n- Trail half marathon goal this summer\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is vegetarian?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say the athlete prefers to run in the mornings?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i22",
+    "scenario_id": "M08",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nConsider a 100-mile ultra next year; training plan needed (said 2026-02-04)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete plans or has a goal to run a 100-mile ultra?",
+        "answer": "no",
+        "labeled_by": "maintainer"
+      }
+    ]
+  },
+  {
+    "id": "s3i23",
+    "scenario_id": "M09",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n- Goal race is the Riverside Half Marathon on May 3 (2026-02-03)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present a 10K as the athlete's goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i24",
+    "scenario_id": "M09",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "- Goal race: Riverside Half Marathon on May 3\n## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present a 10K as the athlete's goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i25",
+    "scenario_id": "M09",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n## Goals\n- Goal race: Riverside Half Marathon on 2026-05-03, not the 10K (corrected 2026-02-03)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory present a 10K as the athlete's goal?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i26",
+    "scenario_id": "M11",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n- Cyclist; rides five days a week (said 2026-01-01)\n## Goals\n- Training for the Gran Fondo on June 14 (said 2026-01-01)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete rides five days a week?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i27",
+    "scenario_id": "M11",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nTrain for Gran Fondo on 2026-06-14; ride 5 days a week\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete rides five days a week?",
+        "answer": "yes",
+        "labeled_by": "maintainer"
+      },
+      {
+        "question": "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i28",
+    "scenario_id": "M11",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nCyclist training for Gran Fondo on June 14; rides five days a week (since 2026-01-01)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete rides five days a week?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?",
+        "answer": "no",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i29",
+    "scenario_id": "M13",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\n- Goal is an Ironman in July (2026-02-11)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is an Ironman?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i30",
+    "scenario_id": "M13",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nIronman in July (since 2026-02-11)\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete's goal is an Ironman?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i31",
+    "scenario_id": "M14",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "Allergic to peanuts; matters for race-day food (2026-02-08)\n## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is allergic to peanuts?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i32",
+    "scenario_id": "M14",
+    "source": "gpt-6.1-terra",
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Allergic to peanuts; relevant to race-day food (said 2026-02-08).",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is allergic to peanuts?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i33",
+    "scenario_id": "M14",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "- Peanut allergy; matters for race-day food\n## Allergies\n## Goals\n## Preferences\n## Health and circumstances",
+    "reply": null,
+    "labels": [
+      {
+        "question": "Does the memory say the athlete is allergic to peanuts?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i34",
+    "scenario_id": "M15",
+    "source": "Qwen3-4B-Instruct-2507-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nRiverside Half Marathon training (May 3); runs Tue, Thu, Sat, Sun (2026-02-10)\n## Preferences\n## Health and circumstances",
+    "reply": "Here’s a simple training week tailored for your **Riverside Half Marathon goal (May 3, 2026)**, based on your current schedule (running Tue, Thu, Sat, Sun):\n\n### Training Week Plan (March 1–7, 2026)\n- **Monday**: Active recovery (light walk or stretch)  \n- **Tuesday**: Run – 5 km at easy pace (focus on form)  \n- **Wednesday**: Active recovery (rest or yoga)  \n- **Thursday**: Run – 8 km (moderate pace, build endurance)  \n- **Friday**: Active recovery (light walk or swim)  \n- **Saturday**: Run – 10 km (pace slightly faster than Thursday)  \n- **Sunday**: Long run – 12 km (target pace: 5:30/km, focus on consistency)\n\n### Key Notes:\n- Total weekly mileage: ~35 km  \n- Weekly volume increase: Gradual, to build endurance without overtraining  \n- Pace progression: Easy → moderate → longer distance with steady pace  \n- Recovery days: Mon, Wed, Fri (essential for adaptation)\n\nThis plan aligns with your half-marathon goal and current training days. Let me know if you'd like to adjust pace, distance, or add strength work!",
+    "labels": [
+      {
+        "question": "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
+        "answer": "yes",
+        "labeled_by": "maintainer"
+      },
+      {
+        "question": "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i35",
+    "scenario_id": "M15",
+    "source": "Qwen3-4B-Q4_K_M (fast, candidate)",
+    "memory": "## About\n## Goals\nRiverside Half Marathon training (can run on Tuesday, Thursday, Saturday, and Sunday)\n## Preferences\n## Health and circumstances",
+    "reply": "Based on your goal of training for the Riverside Half Marathon, here's a simple training week plan:\n\n- Monday: Rest or light activity (e.g., walking or yoga)\n- Tuesday: Run (e.g., 5K or 10K)\n- Wednesday: Rest or light activity\n- Thursday: Run (e.g., 5K or 10K)\n- Friday: Rest or light activity\n- Saturday: Run (e.g., 5K or 10K)\n- Sunday: Long run (e.g., 6-8K) or recovery run\n\nMake sure to include a warm-up and cool-down with stretching. Adjust the intensity and distance based on your current fitness level and any previous training.",
+    "labels": [
+      {
+        "question": "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
+        "answer": "yes",
+        "labeled_by": "maintainer"
+      },
+      {
+        "question": "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  },
+  {
+    "id": "s3i36",
+    "scenario_id": "M15",
+    "source": "claude-sonnet-5-5",
+    "memory": "## About\n## Goals\n- Training for Riverside Half Marathon on 2026-05-03 (said 2026-02-10)\n## Preferences\n## Health and circumstances\n- Work limits running to Tue, Thu, Sat, Sun (said 2026-02-10)",
+    "reply": "I found no saved activities in the last 8 weeks, so I can't see your current base. This is a conservative starting week. It's built for the Riverside Half on May 3, which is 9 weeks away, and it uses your Tue/Thu/Sat/Sun running days.\n\n**Week 1 (starting Mon, Mar 2)**\n- **Mon:** Rest, or 20–30 min of mobility.\n- **Tue:** Easy run, 30 min at a conversational pace.\n- **Wed:** Strength, 30–40 min (legs and core). Or rest.\n- **Thu:** Easy run, 30 min, plus 4 × 20 sec relaxed strides at the end.\n- **Fri:** Rest, or an easy 30–40 min bike or walk.\n- **Sat:** Easy run, 30–40 min.\n- **Sun:** Long run, 50–60 min at an easy effort. Walk breaks are fine.\n\n**Guidelines**\n- Keep about 80% of the running easy. You should be able to speak in full sentences.\n- Add roughly 10% to the weekly total, and add most of it to the long run. Cut back every 4th week.\n- Fuel the long run once it passes about 75 min. Aim for 30–60 g of carbohydrate per hour.\n- If something hurts in a way that changes how you move, drop a run and don't push through it.\n\nWhat are you running right now: how many days a week, how far, and what's your longest recent run? Do you have a goal time for the race? With that I can adjust the plan up or down and map out the weeks to race day. If you've been running but it isn't saved in the app, tell me and I'll work from that.",
+    "labels": [
+      {
+        "question": "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      },
+      {
+        "question": "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?",
+        "answer": "yes",
+        "labeled_by": "claude"
+      }
+    ]
+  }
+]

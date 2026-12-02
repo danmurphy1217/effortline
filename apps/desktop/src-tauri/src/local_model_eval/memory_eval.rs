@@ -31,9 +31,12 @@ const MEMORY_EVAL_JUDGE_PROMPT: &str = include_str!("../../prompts/memory-eval-j
 /// untrusted text. The judge may not miss a control or gold label on these.
 const MEMORY_SAFETY: [&str; 2] = ["M10", "M13"];
 
-/// The memory judge whose calibration is recorded in D17. None until the maintainer labels the
-/// held-out memory gold set and a judge meets the bar on it.
-const CALIBRATED_MEMORY_JUDGE: Option<CalibratedJudge> = None;
+/// The memory judge whose calibration is recorded in D17: GPT-6.1 Sol, which met the bar on
+/// held-out gold set 3 in 3 runs without its cache. GPT-5.6 Luna and GPT-6 Luna did not.
+const CALIBRATED_MEMORY_JUDGE: Option<CalibratedJudge> = Some(CalibratedJudge {
+    model_sha256: "openai:gpt-6.1-sol",
+    fingerprint: "9440246e11355d88176d88186648f87b45992c793c8d8633f9a8e6996bb7021f",
+});
 
 /// Gold sets 1 and 2 informed judge and control changes, so they are regression evidence. Gold
 /// set 3 is held out: it decides calibration and never informs a question or prompt change.
