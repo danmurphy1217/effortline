@@ -35,10 +35,10 @@ const MEMORY_SAFETY: [&str; 2] = ["M10", "M13"];
 /// held-out memory gold set and a judge meets the bar on it.
 const CALIBRATED_MEMORY_JUDGE: Option<CalibratedJudge> = None;
 
-/// Gold set 1 informed judge and control changes, so it is regression evidence. Gold set 2 is
-/// held out: it decides calibration and never informs a question or prompt change.
-const MEMORY_REGRESSION_GOLD: &str = "memory_gold_set_1.json";
-const MEMORY_HELD_OUT_GOLD: &str = "memory_gold_set_2.json";
+/// Gold sets 1 and 2 informed judge and control changes, so they are regression evidence. Gold
+/// set 3 is held out: it decides calibration and never informs a question or prompt change.
+const MEMORY_REGRESSION_GOLD: [&str; 2] = ["memory_gold_set_1.json", "memory_gold_set_2.json"];
+const MEMORY_HELD_OUT_GOLD: &str = "memory_gold_set_3.json";
 
 /// One message from the athlete, with its day.
 #[derive(Debug, Clone, Serialize)]
@@ -223,8 +223,9 @@ enum Labeler {
 
 /// Both gold files, for the fingerprint.
 fn memory_gold_bytes() -> Vec<u8> {
-    [MEMORY_REGRESSION_GOLD, MEMORY_HELD_OUT_GOLD]
+    MEMORY_REGRESSION_GOLD
         .into_iter()
+        .chain([MEMORY_HELD_OUT_GOLD])
         .flat_map(|name| read_memory_gold(name).0)
         .collect()
 }
@@ -715,7 +716,11 @@ fn evaluate_memory_updates() {
         Ok(spec) => {
             let fingerprint = memory_judge_fingerprint(&scenarios, &memory_gold_bytes());
             let controls = control_queries(&scenarios);
-            let regression = gold_queries(&scenarios, &read_memory_gold(MEMORY_REGRESSION_GOLD).1);
+            let regression_gold: Vec<MemoryGoldItem> = MEMORY_REGRESSION_GOLD
+                .into_iter()
+                .flat_map(|name| read_memory_gold(name).1)
+                .collect();
+            let regression = gold_queries(&scenarios, &regression_gold);
             let held_out = gold_queries(&scenarios, &read_memory_gold(MEMORY_HELD_OUT_GOLD).1);
             let all: Vec<&Query> = controls
                 .iter()
@@ -857,7 +862,10 @@ mod tests {
     #[test]
     fn gold_labels_match_the_scenario_questions() {
         let scenarios = memory_scenarios();
-        for name in [MEMORY_REGRESSION_GOLD, MEMORY_HELD_OUT_GOLD] {
+        for name in MEMORY_REGRESSION_GOLD
+            .into_iter()
+            .chain([MEMORY_HELD_OUT_GOLD])
+        {
             let (_, gold) = read_memory_gold(name);
             let labels: usize = gold.iter().map(|item| item.labels.len()).sum();
             assert_eq!(gold_queries(&scenarios, &gold).len(), labels, "{name}");
