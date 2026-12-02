@@ -1,9 +1,11 @@
 //! Automatic memory updates (D17). Once per conversation session, never after each message, the
-//! athlete's remote model (D13) reads memory with numbered lines, today's date, and the turns after
-//! `read_through`, and answers with line edits. In v0 the local model does not update memory: in a
-//! check it could not make reliable line edits, so local users keep memory by hand. The library applies them all or none, and only if
-//! memory has not changed since the update read it. A session ends when the chat has been idle for
-//! `SESSION_IDLE`, at launch when turns are still unread, or when `UNREAD_TURNS_TRIGGER` turns wait.
+//! athlete's remote model (D13) makes two calls. Extraction reads only the turns after
+//! `read_through` and lists what the athlete said about themselves. Only when it finds something,
+//! consolidation reads memory with numbered lines and those items, never the chat, and answers
+//! with line edits. The library applies the edits all or none, and only if memory has not changed
+//! since the update read it. In v0 the local model does not update memory, so local users keep it
+//! by hand. A session ends when the chat has been idle for `SESSION_IDLE`, at launch when turns are
+//! still unread, or when `UNREAD_TURNS_TRIGGER` turns wait.
 
 use effortline_core::athlete_memory::{numbered_lines, MemoryEdit, MemoryError, MAX_MEMORY_CHARS};
 use effortline_core::conversation::{ConversationTurn, TurnReply};
@@ -14,27 +16,68 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-const UPDATE_PROMPT: &str = include_str!("../prompts/memory-update.md");
-/// The answer's shape, spelled out for a model without structured output. Only the opt-in
-/// evaluation uses it, to report the local model's results.
+const EXTRACT_PROMPT: &str = include_str!("../prompts/memory-extract.md");
+const CONSOLIDATE_PROMPT: &str = include_str!("../prompts/memory-consolidate.md");
+/// Each answer's shape, spelled out for a model without structured output. Only the opt-in
+/// evaluation uses them, to report the local model's results.
 #[cfg(test)]
-const UPDATE_FORMAT: &str = include_str!("../prompts/memory-update-format.md");
+const EXTRACT_FORMAT: &str = include_str!("../prompts/memory-extract-format.md");
+#[cfg(test)]
+const CONSOLIDATE_FORMAT: &str = include_str!("../prompts/memory-consolidate-format.md");
 /// A session ends after this long with no new reply.
 const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
 /// This many unread turns start an update at once, so each update stays small.
 pub(crate) const UNREAD_TURNS_TRIGGER: usize = 12;
 /// The end of a reply usually holds the question the athlete answered.
 const REPLY_TAIL_CHARS: usize = 300;
-/// The turns one update reads, so the instructions, memory, and turns fit one local call.
+/// The turns one update reads, so the instructions and turns fit one local call.
 const MAX_TURN_CHARS: usize = 7_000;
-/// A remote update request stops after this long, so a slow provider never holds the chat long.
+/// Each remote request stops after this long, so a slow provider never holds the chat long.
 const REMOTE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often the background loop looks for an ended session.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
+const ITEMS_SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["fact","forget"]},"text":{"type":"string"}},"required":["kind","text"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}"#;
+
 const EDITS_SCHEMA: &str = r#"{"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["add","replace","remove"]},"line":{"type":"integer"},"text":{"type":"string"}},"required":["op","line","text"],"additionalProperties":false}}},"required":["edits"],"additionalProperties":false}"#;
 
-/// An update's answer as the model writes it.
+/// Extraction's answer: what the athlete said about themselves in the new turns.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ItemList {
+    items: Vec<MemoryItem>,
+}
+
+/// One thing the athlete said about themselves, as one line with its day.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MemoryItem {
+    kind: ItemKind,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ItemKind {
+    Fact,
+    /// The athlete asked to forget what the text names.
+    Forget,
+}
+
+impl ItemList {
+    /// The items that hold text, each on one line.
+    pub(crate) fn into_items(self) -> Vec<MemoryItem> {
+        self.items
+            .into_iter()
+            .filter_map(|item| {
+                let text = text_lines(&item.text).join("; ");
+                (!text.is_empty()).then_some(MemoryItem { text, ..item })
+            })
+            .collect()
+    }
+}
+
+/// Consolidation's answer as the model writes it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditList {
@@ -112,24 +155,28 @@ fn text_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The update request for one model call: the instructions and the input.
-pub(crate) fn update_decision(input: String) -> crate::decision::Decision {
+/// The extraction request: the instructions and the new turns.
+fn extract_decision(input: String) -> crate::decision::Decision {
     crate::decision::Decision {
-        instructions: UPDATE_PROMPT.trim_end(),
+        instructions: EXTRACT_PROMPT.trim_end(),
+        input,
+        schema: ITEMS_SCHEMA,
+    }
+}
+
+/// The consolidation request: the instructions, memory, and the extracted items.
+fn consolidate_decision(input: String) -> crate::decision::Decision {
+    crate::decision::Decision {
+        instructions: CONSOLIDATE_PROMPT.trim_end(),
         input,
         schema: EDITS_SCHEMA,
     }
 }
 
-/// What one update reads: today's date, memory with numbered lines, and the turns from
-/// `read_through` on, up to `MAX_TURN_CHARS`. Returns the input and the index after the last turn
-/// it holds. It always holds at least one turn.
-pub(crate) fn update_input(
-    today: &str,
-    memory: &str,
-    turns: &[ConversationTurn],
-    read_through: usize,
-) -> (String, usize) {
+/// What extraction reads: today's date and the turns from `read_through` on, up to
+/// `MAX_TURN_CHARS`. Returns the input and the index after the last turn it holds. It always holds
+/// at least one turn.
+fn extract_input(today: &str, turns: &[ConversationTurn], read_through: usize) -> (String, usize) {
     let mut chat = String::new();
     let mut end = read_through;
     for turn in turns.iter().skip(read_through) {
@@ -151,12 +198,24 @@ pub(crate) fn update_input(
         end += 1;
     }
     (
-        format!(
-            "Today is {today}.\n\nMemory:\n{}\n\nNew chat turns:\n{}",
-            numbered_lines(memory),
-            chat.trim_end()
-        ),
+        format!("Today is {today}.\n\nNew chat turns:\n{}", chat.trim_end()),
         end,
+    )
+}
+
+/// What consolidation reads: today's date, memory with numbered lines, and the items.
+fn consolidate_input(today: &str, memory: &str, items: &[MemoryItem]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| match item.kind {
+            ItemKind::Fact => format!("- {}", item.text),
+            ItemKind::Forget => format!("- forget: {}", item.text),
+        })
+        .collect();
+    format!(
+        "Today is {today}.\n\nMemory:\n{}\n\nNew items:\n{}",
+        numbered_lines(memory),
+        items.join("\n")
     )
 }
 
@@ -206,13 +265,21 @@ impl UpdateOutcome {
     }
 }
 
-/// One update over the next batch of unread turns. An answer that makes memory too long gets one
-/// retry with a note to make room. The library applies edits all or none.
+/// The model's two calls. A failed call, or an answer that is not the expected list, is `Err`.
+pub(crate) type ExtractFn<'a> =
+    dyn FnMut(crate::decision::Decision) -> Result<Vec<MemoryItem>, ()> + 'a;
+pub(crate) type ConsolidateFn<'a> =
+    dyn FnMut(crate::decision::Decision) -> Result<Vec<MemoryEdit>, ()> + 'a;
+
+/// One update over the next batch of unread turns. When extraction finds nothing, only the
+/// watermark moves. A consolidation answer that makes memory too long gets one retry with a note
+/// to make room. The library applies edits all or none.
 pub(crate) fn update_once(
     store: &mut dyn MemoryStore,
     turns: &[ConversationTurn],
     today: &str,
-    model: &mut dyn FnMut(crate::decision::Decision) -> Result<Vec<MemoryEdit>, ()>,
+    extract: &mut ExtractFn<'_>,
+    consolidate: &mut ConsolidateFn<'_>,
 ) -> UpdateOutcome {
     let Ok(memory) = store.read() else {
         return UpdateOutcome::StoreFailed;
@@ -220,10 +287,21 @@ pub(crate) fn update_once(
     if memory.read_through >= turns.len() {
         return UpdateOutcome::NothingToRead;
     }
-    let (input, batch_end) = update_input(today, &memory.text, turns, memory.read_through);
+    let (chat, batch_end) = extract_input(today, turns, memory.read_through);
+    let Ok(items) = extract(extract_decision(chat)) else {
+        return record_failure(store, batch_end);
+    };
+    if items.is_empty() {
+        return match store.commit(memory.revision, &[], batch_end) {
+            Ok(MemoryWrite::Saved { .. }) => UpdateOutcome::Unchanged,
+            Ok(MemoryWrite::Conflict) => UpdateOutcome::Conflict,
+            Ok(MemoryWrite::Refused(_)) | Err(()) => UpdateOutcome::StoreFailed,
+        };
+    }
+    let input = consolidate_input(today, &memory.text, &items);
     let mut request = input.clone();
     for attempt in 0..2 {
-        let edits = match model(update_decision(request)) {
+        let edits = match consolidate(consolidate_decision(request)) {
             Ok(edits) => edits,
             // A failed call or an answer that is not an edit list counts as a failed update.
             Err(()) => break,
@@ -244,6 +322,11 @@ pub(crate) fn update_once(
             Err(()) => return UpdateOutcome::StoreFailed,
         }
     }
+    record_failure(store, batch_end)
+}
+
+/// A failed update changes nothing but the count; the third on the same turns skips them.
+fn record_failure(store: &mut dyn MemoryStore, batch_end: usize) -> UpdateOutcome {
     match store.record_failure(batch_end) {
         Ok(MemoryFailure::Skipped) => UpdateOutcome::Skipped,
         Ok(MemoryFailure::Counted { .. }) => UpdateOutcome::Failed,
@@ -367,12 +450,23 @@ fn update_batch(app: &tauri::AppHandle) -> UpdateOutcome {
     let outcome = match crate::remote_settings::active_remote_model(app) {
         Some(Ok(model)) => {
             let model = model.with_request_timeout(REMOTE_DEADLINE);
-            update_once(&mut store, &conversation.turns, &today, &mut |decision| {
-                model
-                    .decide::<EditList>(&decision)
-                    .map(EditList::into_edits)
-                    .map_err(|_| ())
-            })
+            update_once(
+                &mut store,
+                &conversation.turns,
+                &today,
+                &mut |decision| {
+                    model
+                        .decide::<ItemList>(&decision)
+                        .map(ItemList::into_items)
+                        .map_err(|_| ())
+                },
+                &mut |decision| {
+                    model
+                        .decide::<EditList>(&decision)
+                        .map(EditList::into_edits)
+                        .map_err(|_| ())
+                },
+            )
         }
         // No key, a locked app, or the local model: no update in v0.
         Some(Err(_)) | None => UpdateOutcome::Unavailable,
@@ -395,8 +489,13 @@ fn update_batch(app: &tauri::AppHandle) -> UpdateOutcome {
 /// The decision with the answer's shape added to its input, for the local model.
 #[cfg(test)]
 pub(crate) fn with_format(decision: crate::decision::Decision) -> crate::decision::Decision {
+    let format = if decision.schema == ITEMS_SCHEMA {
+        EXTRACT_FORMAT
+    } else {
+        CONSOLIDATE_FORMAT
+    };
     crate::decision::Decision {
-        input: format!("{}\n\n{}", decision.input, UPDATE_FORMAT.trim_end()),
+        input: format!("{}\n\n{}", decision.input, format.trim_end()),
         ..decision
     }
 }
@@ -459,20 +558,44 @@ mod tests {
         }
     }
 
+    fn fact(text: &str) -> MemoryItem {
+        MemoryItem {
+            kind: ItemKind::Fact,
+            text: text.to_owned(),
+        }
+    }
+
     #[test]
-    fn the_input_numbers_memory_and_keeps_the_end_of_each_reply() {
+    fn extraction_reads_the_turns_and_the_end_of_each_reply_but_not_memory() {
         let long_reply = format!("{} Which race is it?", "x".repeat(400));
         let turns = [
             turn("2026-12-01", "I sprained my left ankle.", "Rest it."),
             turn("2026-12-02", "It is the Boston Marathon.", &long_reply),
         ];
-        let (input, end) = update_input("2026-12-03", "", &turns, 0);
+        let (input, end) = extract_input("2026-12-03", &turns, 0);
         assert_eq!(end, 2);
-        assert!(input.starts_with("Today is 2026-12-03.\n\nMemory:\n1: ## About\n2: ## Goals"));
+        assert!(input.starts_with("Today is 2026-12-03.\n\nNew chat turns:\n"));
         assert!(input.contains("[2026-12-01] Athlete: I sprained my left ankle.\n[2026-12-01] Assistant (end of reply): Rest it."));
         assert!(input.ends_with("Which race is it?"));
         assert!(input.contains("(end of reply): …x"), "a cut reply says so");
         assert!(!input.contains(&"x".repeat(301)));
+        assert!(!input.contains("Memory"));
+    }
+
+    #[test]
+    fn consolidation_reads_numbered_memory_and_the_items_but_not_the_chat() {
+        let items = [
+            fact("Left ankle sprain (since 2026-12-01)"),
+            MemoryItem {
+                kind: ItemKind::Forget,
+                text: "IBS".to_owned(),
+            },
+        ];
+        let input = consolidate_input("2026-12-03", "", &items);
+        assert_eq!(
+            input,
+            "Today is 2026-12-03.\n\nMemory:\n1: ## About\n2: ## Goals\n3: ## Preferences\n4: ## Health and circumstances\n\nNew items:\n- Left ankle sprain (since 2026-12-01)\n- forget: IBS"
+        );
     }
 
     #[test]
@@ -480,12 +603,33 @@ mod tests {
         let turns: Vec<_> = (0..40)
             .map(|_| turn("2026-12-01", &"m".repeat(700), "ok"))
             .collect();
-        let (_, first) = update_input("2026-12-03", "", &turns, 0);
+        let (_, first) = extract_input("2026-12-03", &turns, 0);
         assert!(first > 1 && first < 40);
-        let (_, second) = update_input("2026-12-03", "", &turns, first);
+        let (_, second) = extract_input("2026-12-03", &turns, first);
         assert!(second > first);
         let huge = [turn("2026-12-01", &"m".repeat(9_000), "ok")];
-        assert_eq!(update_input("2026-12-03", "", &huge, 0).1, 1);
+        assert_eq!(extract_input("2026-12-03", &huge, 0).1, 1);
+    }
+
+    #[test]
+    fn extraction_answers_a_closed_item_list_and_each_item_is_one_line() {
+        let parse = |answer: &str| {
+            serde_json::from_str::<ItemList>(answer)
+                .ok()
+                .map(ItemList::into_items)
+        };
+        assert_eq!(
+            parse(r#"{"items": [{"kind": "fact", "text": "Vegetarian\nRuns mornings"}, {"kind": "forget", "text": " "}]}"#).unwrap(),
+            [fact("Vegetarian; Runs mornings")]
+        );
+        assert_eq!(parse(r#"{"items": []}"#).unwrap(), []);
+        assert!(parse(r#"{"items": [{"kind": "guess", "text": "x"}]}"#).is_none());
+        assert!(parse(r#"{"items": [], "memory": "x"}"#).is_none());
+        let schema: serde_json::Value = serde_json::from_str(ITEMS_SCHEMA).unwrap();
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["kind"]["enum"],
+            serde_json::json!(["fact", "forget"])
+        );
     }
 
     fn parse_edits(answer: &str) -> Option<Vec<MemoryEdit>> {
@@ -538,10 +682,25 @@ mod tests {
             "Great.",
         )];
         let (_dir, mut library) = library_with_turns(&turns);
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |decision| {
-            assert!(decision.input.contains("Boston Marathon"));
-            Ok(vec![add(2, "- Boston Marathon (said 2026-12-01)")])
-        });
+        let outcome = update_once(
+            &mut library,
+            &turns,
+            "2026-12-02",
+            &mut |decision| {
+                assert!(decision.input.contains("My goal is the Boston Marathon."));
+                Ok(vec![fact("Goal: Boston Marathon (said 2026-12-01)")])
+            },
+            &mut |decision| {
+                assert!(decision
+                    .input
+                    .contains("- Goal: Boston Marathon (said 2026-12-01)"));
+                assert!(
+                    !decision.input.contains("Athlete:"),
+                    "consolidation never reads the chat"
+                );
+                Ok(vec![add(2, "- Boston Marathon (said 2026-12-01)")])
+            },
+        );
         assert_eq!(outcome, UpdateOutcome::Changed);
         let memory = library.athlete_memory().unwrap();
         assert!(memory
@@ -549,11 +708,31 @@ mod tests {
             .contains("## Goals\n- Boston Marathon (said 2026-12-01)"));
         assert_eq!(memory.read_through, 1);
         assert_eq!(
-            update_once(&mut library, &turns, "2026-12-02", &mut |_| panic!(
-                "nothing to read"
-            )),
+            update_once(
+                &mut library,
+                &turns,
+                "2026-12-02",
+                &mut |_| panic!("nothing to read"),
+                &mut |_| panic!("nothing to read"),
+            ),
             UpdateOutcome::NothingToRead
         );
+    }
+
+    #[test]
+    fn a_session_with_nothing_new_skips_consolidation_and_moves_past_its_turns() {
+        let turns = [turn("2026-12-01", "How did my week look?", "Steady.")];
+        let (_dir, mut library) = library_with_turns(&turns);
+        let outcome = update_once(
+            &mut library,
+            &turns,
+            "2026-12-02",
+            &mut |_| Ok(Vec::new()),
+            &mut |_| panic!("no items, so no consolidation"),
+        );
+        assert_eq!(outcome, UpdateOutcome::Unchanged);
+        let memory = library.athlete_memory().unwrap();
+        assert_eq!((memory.text.as_str(), memory.read_through), ("", 1));
     }
 
     #[test]
@@ -562,10 +741,16 @@ mod tests {
         let (_dir, mut library) = library_with_turns(&turns);
         let long = "x".repeat(MAX_MEMORY_CHARS);
         let mut calls = Vec::new();
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |decision| {
-            calls.push(decision.input);
-            Ok(vec![add(1, &long)])
-        });
+        let outcome = update_once(
+            &mut library,
+            &turns,
+            "2026-12-02",
+            &mut |_| Ok(vec![fact("Has lots to say (said 2026-12-01)")]),
+            &mut |decision| {
+                calls.push(decision.input);
+                Ok(vec![add(1, &long)])
+            },
+        );
         assert_eq!(outcome, UpdateOutcome::Failed);
         assert_eq!(calls.len(), 2);
         assert!(calls[1].contains("make room"));
@@ -580,14 +765,35 @@ mod tests {
     fn failed_updates_count_and_the_third_skips_their_turns() {
         let turns = [turn("2026-12-01", "Hi.", "Hello.")];
         let (_dir, mut library) = library_with_turns(&turns);
-        for _ in 0..2 {
-            assert_eq!(
-                update_once(&mut library, &turns, "2026-12-02", &mut |_| Err(())),
-                UpdateOutcome::Failed
-            );
-        }
+        let mut items = |_| Ok(vec![fact("Says hi (said 2026-12-01)")]);
         assert_eq!(
-            update_once(&mut library, &turns, "2026-12-02", &mut |_| Err(())),
+            update_once(
+                &mut library,
+                &turns,
+                "2026-12-02",
+                &mut |_| Err(()),
+                &mut |_| { panic!("extraction failed") }
+            ),
+            UpdateOutcome::Failed
+        );
+        assert_eq!(
+            update_once(
+                &mut library,
+                &turns,
+                "2026-12-02",
+                &mut items,
+                &mut |_| Err(())
+            ),
+            UpdateOutcome::Failed
+        );
+        assert_eq!(
+            update_once(
+                &mut library,
+                &turns,
+                "2026-12-02",
+                &mut |_| Err(()),
+                &mut |_| { panic!("extraction failed") }
+            ),
             UpdateOutcome::Skipped
         );
         assert_eq!(library.athlete_memory().unwrap().read_through, 1);
@@ -597,7 +803,8 @@ mod tests {
     fn an_edit_by_the_athlete_during_an_update_wins() {
         let turns = [turn("2026-12-01", "I run in the mornings.", "Noted.")];
         let (_dir, mut library) = library_with_turns(&turns);
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |_| {
+        let mut items = |_| Ok(vec![fact("Runs in the mornings (said 2026-12-01)")]);
+        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut items, &mut |_| {
             Ok(vec![add(3, "- Runs in the mornings")])
         });
         assert_eq!(outcome, UpdateOutcome::Changed);
@@ -608,7 +815,7 @@ mod tests {
             turn("2026-12-03", "I switched to evenings.", "Okay."),
         ];
         library.append_conversation_turns(1, &more[1..]).unwrap();
-        let outcome = update_once(&mut library, &more, "2026-12-03", &mut |_| {
+        let outcome = update_once(&mut library, &more, "2026-12-03", &mut items, &mut |_| {
             Ok(vec![MemoryEdit::Replace {
                 line: 4,
                 text: "- Runs in the evenings".to_owned(),
@@ -635,6 +842,7 @@ mod tests {
             &mut store_changed_by_athlete,
             &third,
             "2026-12-04",
+            &mut items,
             &mut |_| Ok(vec![add(3, "- Swims")]),
         );
         assert_eq!(outcome, UpdateOutcome::Conflict);

@@ -68,6 +68,7 @@ pub(super) trait ChatHarness: Sync {
         library: &ActivityLibrary,
         history: &[(&'static str, &'static str)],
         message: &str,
+        memory: &str,
     ) -> HarnessTurn;
 }
 
@@ -108,12 +109,14 @@ impl ChatHarness for RustNativeTools<'_> {
         library: &ActivityLibrary,
         history: &[(&'static str, &'static str)],
         message: &str,
+        memory: &str,
     ) -> HarnessTurn {
         let tools_json = tools_json();
         harness_turn(
             library,
             history,
             message,
+            memory,
             &mut |messages, tool_use, stages| {
                 let mut on_stage = |stage| stages.push(stage);
                 let mut drafts: Vec<String> = Vec::new();
@@ -178,12 +181,14 @@ impl ChatHarness for RemoteTools {
         library: &ActivityLibrary,
         history: &[(&'static str, &'static str)],
         message: &str,
+        memory: &str,
     ) -> HarnessTurn {
         let tools_json = tools_json();
         harness_turn(
             library,
             history,
             message,
+            memory,
             &mut |messages, tool_use, _| match self.model.respond(messages, &tools_json, tool_use) {
                 Ok(output) => ModelTurn {
                     result: Ok(output),
@@ -226,6 +231,7 @@ fn harness_turn(
     library: &ActivityLibrary,
     history: &[(&'static str, &'static str)],
     message: &str,
+    memory: &str,
     model: &mut ModelTurnFn<'_>,
     decide: &mut crate::investigation::ChatDecide<'_>,
 ) -> HarnessTurn {
@@ -245,7 +251,7 @@ fn harness_turn(
         &TurnContext {
             today: &eval_today(),
             out_of_date: &[],
-            memory: "",
+            memory,
         },
         &mut |messages, tool_use| {
             let turn = model(messages, tool_use, &mut stages);

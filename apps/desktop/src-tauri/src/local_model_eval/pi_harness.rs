@@ -256,7 +256,12 @@ impl ChatHarness for PiHarness {
         library: &ActivityLibrary,
         history: &[(&'static str, &'static str)],
         message: &str,
+        memory: &str,
     ) -> HarnessTurn {
+        assert!(
+            memory.is_empty(),
+            "the pi trial runs without athlete memory"
+        );
         let mut decisions = Vec::new();
         let mut tool_calls = Vec::new();
         let mut tool_results = Vec::new();

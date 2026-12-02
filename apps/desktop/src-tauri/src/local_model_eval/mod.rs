@@ -9,6 +9,8 @@ mod checks;
 mod evidence;
 mod fixtures;
 mod harness;
+mod memory_cases;
+mod memory_eval;
 mod pi_harness;
 mod reply_gate;
 mod scoreboard;
@@ -280,7 +282,7 @@ fn run_case(harness: &dyn ChatHarness, fixture: &AthleteFixture, case: &Case) ->
         tool_results,
         stages,
         error,
-    } = harness.turn(&library, case.history, case.message);
+    } = harness.turn(&library, case.history, case.message, "");
     // Progress as each scenario finishes, so a slow one shows up while the run is going.
     eprintln!(
         "progress case={} elapsed_ms={} model_calls={} tool_calls={} result_chars={:?}",
@@ -405,14 +407,14 @@ fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// Runs per scenario from `EFFORTLINE_EVAL_RUNS`, from 1 to 10. The app samples greedily, so one
-/// run is the default; repeated runs show whether results are stable.
+/// Runs per scenario from `EFFORTLINE_EVAL_RUNS`, from 1 to 20. The app samples greedily, so one
+/// run is the default; the release bar is 20 of 20 runs.
 fn eval_runs_per_case() -> usize {
     std::env::var("EFFORTLINE_EVAL_RUNS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(1)
-        .clamp(1, 10)
+        .clamp(1, 20)
 }
 
 fn fixture_for<'a>(fixtures: &'a [(Athlete, AthleteFixture)], case: &Case) -> &'a AthleteFixture {
@@ -1617,99 +1619,6 @@ mod tests {
         assert_eq!(bounded_worker_count(4, 4), 2);
         assert_eq!(bounded_worker_count(4, 1), 1);
         assert_eq!(bounded_worker_count(4, 0), 0);
-    }
-}
-
-#[test]
-#[ignore = "opt-in: set EFFORTLINE_EVAL_HARNESS=remote and EFFORTLINE_EVAL_REMOTE_MODEL, or EFFORTLINE_LOCAL_MODEL_PATH to report the local model"]
-fn update_memory_across_synthetic_sessions() {
-    use crate::memory_update::{update_once, EditList};
-    use effortline_core::conversation::{ConversationTurn, TurnReply};
-    use effortline_core::library::ActivityLibrary;
-
-    let remote = (std::env::var("EFFORTLINE_EVAL_HARNESS").as_deref() == Ok("remote")).then(|| {
-        let id = std::env::var("EFFORTLINE_EVAL_REMOTE_MODEL")
-            .expect("set EFFORTLINE_EVAL_REMOTE_MODEL to an offered model");
-        let model = crate::remote_model::RemoteModelId::ALL
-            .into_iter()
-            .find(|model| model.api_id() == id)
-            .unwrap_or_else(|| panic!("{id} is not a model the app offers"));
-        let variable = match model.provider() {
-            crate::remote_model::Provider::OpenAi => "OPENAI_API_KEY",
-            crate::remote_model::Provider::Anthropic => "ANTHROPIC_API_KEY",
-        };
-        crate::remote_model::RemoteChatModel::new(
-            std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}")),
-            model,
-        )
-    });
-    let local = remote.is_none().then(|| {
-        let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
-            .map(PathBuf::from)
-            .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
-        assert!(
-            verify_installed_model(&path),
-            "model artifact verification failed"
-        );
-        LlamaSession::load(&path, &mut |_| {}).expect("verified model should load")
-    });
-    let mut model = |decision: crate::decision::Decision| {
-        let started = Instant::now();
-        let edits = match (&remote, &local) {
-            (Some(remote), _) => remote
-                .decide::<EditList>(&decision)
-                .map(EditList::into_edits)
-                .map_err(|_| ()),
-            (None, Some(local)) => local
-                .decide::<EditList>(&crate::memory_update::with_format(decision))
-                .map(EditList::into_edits)
-                .map_err(|_| ()),
-            (None, None) => Err(()),
-        };
-        eprintln!(
-            "update elapsed_ms={} edits={edits:?}",
-            started.elapsed().as_millis()
-        );
-        edits
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut library = ActivityLibrary::open(directory.path(), &fixtures::TestSecret).unwrap();
-    let turns: Vec<ConversationTurn> = COMPACTION_CHAT
-        .iter()
-        .map(|(day, user, reply)| ConversationTurn {
-            day: (*day).to_owned(),
-            user: (*user).to_owned(),
-            reply: if reply.is_empty() {
-                TurnReply::Quiet
-            } else {
-                TurnReply::Text {
-                    text: (*reply).to_owned(),
-                    citations: Vec::new(),
-                }
-            },
-        })
-        .collect();
-    // Four sessions, each updated once when it ends, as the app does.
-    for end in [6, 10, 14, 16] {
-        let saved = library.conversation().unwrap().turns.len();
-        library
-            .append_conversation_turns(saved, &turns[saved..end])
-            .unwrap();
-        let session = &turns[..end];
-        let today = session[end - 1].day.clone();
-        let outcome = update_once(&mut library, session, &today, &mut model);
-        let memory = library.athlete_memory().unwrap();
-        eprintln!(
-            "after turn {end} ({today}): {outcome:?}, {} characters\n{}\n",
-            memory.text.chars().count(),
-            memory.text
-        );
-        assert!(matches!(
-            outcome,
-            crate::memory_update::UpdateOutcome::Changed
-                | crate::memory_update::UpdateOutcome::Unchanged
-        ));
     }
 }
 

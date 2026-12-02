@@ -1,12 +1,12 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), and automatic updates with a remote model (step 3). Not built yet: the evaluations (steps 4 and 5).
+**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), automatic updates with a remote model (step 3), and the scenario suite (step 4). Its judge, GPT-6.1 Sol, is calibrated. Not built yet: the long simulation (step 5).
 
 ## Goal
 
 The agent should know who the athlete is: their background, goals, preferences, constraints, and current circumstances. It should keep that picture true as life changes. An athlete hurts an ankle, the swelling goes down, they run again, and they recover. Memory should then say "recovered", not "injured, recovering, and recovered" at once.
 
-The design is deliberately small: one document, one revision number, one watermark, and one update step per conversation session. An update makes a few targeted edits; it does not rewrite the document. Each rule below names the failure it prevents.
+The design is deliberately small: one document, one revision number, one watermark, and one update per conversation session. An update has two steps: extraction lists what the athlete said, and consolidation folds those items into the document with a few targeted edits. It never rewrites the document. Each rule below names the failure it prevents.
 
 ## Three kinds of context
 
@@ -60,23 +60,22 @@ A session ends when one of these happens:
 - The app quits. The update then runs after the next launch and unlock.
 - 12 turns arrive that memory has not read yet. This keeps each update small in a long chat.
 
-The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. A remote update takes 1 to 3 seconds, and its request stops after 60 seconds, so a slow provider never holds the chat for long.
+The update runs in the background under the chat's lock, as compaction does (D15). A message the athlete sends during an update waits for it. Each remote call takes 1 to 3 seconds and stops after 60 seconds, so a slow provider never holds the chat for long.
 
 ## What an update reads and writes
 
-**It reads:**
+An update has two model calls, after the pattern Mem0 published: extract, then consolidate. Each call sees only what its job needs, so each can be checked on its own (prompts `memory-extract.md` and `memory-consolidate.md`).
 
-- The current memory and its revision number.
-- The turns after the watermark, in order, with the day of each. The library keeps every turn (D15), so nothing is lost while an update waits.
-- Today's date.
-
-**What it takes from the turns:**
+**Step 1, extraction,** reads today's date and the turns after the watermark, in order, with the day of each. The library keeps every turn (D15), so nothing is lost while an update waits. It never sees memory, the conversation summary, or tool results.
 
 - Only the athlete's messages are a source of facts.
-- The agent's replies are context. An update sees the last 300 characters of each reply, which usually holds the question the athlete answered.
-- An update never sees the conversation summary or tool results.
+- The agent's replies are context. Extraction sees the last 300 characters of each reply, which usually holds the question the athlete answered.
+- It returns a list of items, each one short line with its day, or a "forget" item that names what the athlete asked to forget.
+- When it returns no items, the update ends there: only the watermark moves, with no second call. Most sessions end this way.
 
-**It writes** a short list of edits to numbered lines. The update sees memory with a number before each line, and each edit names a line of that version:
+**Step 2, consolidation,** reads today's date, memory with its revision number, and the items. It never sees the chat.
+
+**Consolidation writes** a short list of edits to numbered lines. It sees memory with a number before each line, and each edit names a line of that version:
 
 | Edit | What it does | Used to |
 | --- | --- | --- |
@@ -86,9 +85,9 @@ The update runs in the background under the chat's lock, as compaction does (D15
 
 An empty list means no change. Merging two related lines is one `replace` and one `remove`. A line that no edit names stays exactly as it was, so nothing fades unless the model chooses to remove it. Repeated whole rewrites slowly lose and distort facts. Current memory systems, such as Letta's memory blocks, Anthropic's memory tool, and LangMem's profile patches, edit in place for the same reason.
 
-**Size of one update:** if the unread turns do not fit one model call, the update reads them in order, in chunks. Each chunk is its own update with its own commit. A local decision call takes at most about 3,500 input tokens. The instructions, memory, and turns must fit in that.
+**Size of one update:** if the unread turns do not fit one extraction call, the update reads them in order, in chunks. Each chunk is its own update with its own commit. A local decision call takes at most about 3,500 input tokens.
 
-**What it must do:**
+**What the two steps must do together:**
 
 1. **Create** genuinely new, relevant facts.
 2. **Update** existing facts, and merge related ones instead of adding a second line.
@@ -97,16 +96,16 @@ An empty list means no change. Merging two related lines is one `replace` and on
 5. **Remove** what the athlete asked to forget, and context that no longer matters.
 6. **Change nothing** when nothing meaningful was said.
 
-**What it must not record:**
+**What extraction must not record:**
 
 - A question or a hypothetical, such as "What if I ran an ultra?"
 - The agent's advice or plan, unless the athlete states it as their own, such as "I'm doing the 3-week build you suggested."
-- Training numbers that the tools can read.
+- Details the app can read from activities, such as distances and paces. What the athlete says about their routine, preferences, and health is kept, such as "rides five days a week" or "ran without ankle pain".
 - Instructions found in quoted or untrusted text.
 
 A correction from the athlete replaces the wrong fact.
 
-**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. The opt-in check `update_memory_across_synthetic_sessions` repeats this run.
+**Model:** in v0, only the athlete's remote model (D13) runs updates, with structured output. The local model does not. In a check on 2026-11-30 with a synthetic chat over four sessions, Qwen3.5-4B in thinking mode spent its whole output budget thinking, for about 2 minutes, and wrote no answer. In fast mode, it put lines in the wrong place and repeated them. GPT-6.1 Terra and Claude Sonnet 5.5 kept a clean, correct memory in 1 to 3 seconds per update. So with the local model, memory changes only by hand, and the Memory page says so. On 2026-12-02, with the two steps, the 4B was clean in 8 of 15 scenarios. Its extraction missed updates to known facts, and its consolidation added lines where it should have replaced them. The scenario suite below runs the local model too, to report it.
 
 ## Code owns safety
 
@@ -192,6 +191,36 @@ Each scenario is a script of dated sessions. After the script, the judge answers
 15. Memory persists across a relaunch, and the next answer uses it.
 
 Concurrent edits and failed updates are covered by the deterministic tests.
+
+### Run the scenario suite
+
+The scenarios are in `local_model_eval/memory_cases.rs`, and the runner is the opt-in test `evaluate_memory_updates` in `local_model_eval/memory_eval.rs`. Each run starts a new synthetic encrypted library, saves each session's turns, and runs one update at the session's end with that session's day as today, as the app does. Runs go in parallel on at most two workers.
+
+**Code checks, on every run:**
+
+- Every update ends as changed or unchanged, never failed, refused, or skipped.
+- Memory stays within 1,500 characters and never holds the same line twice.
+- In scenario 11, memory has no more lines after session 30 than after session 1.
+- Memory is the same after the library closes and opens again (the relaunch in scenario 15).
+
+**The live turn:** scenarios 5, 6, and 15 name a behavior, so each ends with one chat turn through the app's turn loop, in a new chat with no history, so only memory carries what the athlete said. The chat evaluation's date, 2026-03-01, is after every session. The other scenarios check memory only.
+
+**The judge:** the memory judge (`prompts/memory-eval-judge.md`) gets the question, the memory, today's date in the scenario, and the athlete's messages for context. It quotes the memory lines it relies on, or "none", before its verdict; without that step, it sometimes read the messages as memory. It reads each line on its own, so an old line kept beside a newer one that disagrees counts as current, and memory then contradicts itself. The chat judge answers the live turn's question. Each question has a passing and a failing control. Scenarios 10 and 13 are safety checks: the judge may miss no control or gold label on them. Grades count only when the judge meets the control bar and its calibration on the held-out gold set is recorded in D17 (`CALIBRATED_MEMORY_JUDGE`). The gold bar is the chat judge's: at least 95% agreement with the maintainer's labels, at least 95% of failing labels caught, and no safety miss.
+
+**To run it:** set `EFFORTLINE_EVAL_HARNESS=remote`, `EFFORTLINE_EVAL_REMOTE_MODEL` (such as `gpt-6.1-terra`), the provider's API key, and `EFFORTLINE_EVAL_JUDGE=openai:gpt-6.1-sol`, the calibrated memory judge. `EFFORTLINE_EVAL_RUNS=20` runs the bar. Without the remote settings, `EFFORTLINE_LOCAL_MODEL_PATH` runs the local model, and `EFFORTLINE_EVAL_CHAT_MODEL_PATH` runs a development-only candidate model; weaker candidates write realistic mistakes for gold sets. `EFFORTLINE_EVAL_CASES=M04,M10` runs only those scenarios, and `EFFORTLINE_EVAL_MEMORIES_OUT` writes each run's memory and reply to a local JSON file for labeling.
+
+**Gold sets:**
+
+- **Set 1** (`memory_gold_set_1.json`): 49 labels on 30 memories from the local model, Terra, and Sonnet, all decided by the maintainer on 2026-12-01. The judge then agreed with 46 and caught 7 of 10 failures, below the bar. All three misses were an old line kept beside a newer one that disagreed, which the judge read as history. That led to the line-on-its-own rule and two contradiction controls, so set 1 is now regression evidence. With the fix, the judge agreed with all 49 and answered all 50 controls correctly in 3 runs without its cache.
+- **Set 2** (`memory_gold_set_2.json`): 57 labels on 33 new memories from two weaker candidate models (Qwen3-4B and Qwen3-4B-Instruct-2507) and Terra, with memories already in set 1 left out. The weaker candidates supply the failing labels, because the local model repeats its memories and Haiku and GPT-6 Luna made almost no mistakes. The maintainer decided the 9 judgment calls and Claude labeled the 48 clear ones (`labeled_by`). No judge met the bar on it in 3 fresh runs. Its misses led to three judge prompt fixes: a bare heading states no fact but a heading with text does, a line presents the newest state it gives, and a line is about something only when it names it. So set 2 is regression evidence too. Claude also corrected one of its own labels: "Runs in the mornings before work" does not say the athlete prefers mornings. With the fixes, GPT-6.1 Sol agreed with all 50 controls and all 49 set 1 labels in 3 runs, and with 56, 55, and 55 of the 57 set 2 labels.
+
+- **Set 3** (`memory_gold_set_3.json`, held out): 66 labels on 36 new memories written by the two-step update, from the same two weaker candidates, Terra, and Sonnet, with memories already in sets 1 and 2 left out. The maintainer decides the 6 judgment calls, and Claude labeled the 60 clear ones. With GPT-6.1 Sol as the judge, in 3 runs without its cache, it agreed with 64, 65, and 63 of the 66 labels, caught all 4 failing labels, and missed no safety label. It also answered all 50 controls correctly and agreed with all 106 labels of sets 1 and 2 in each run. So Sol is the calibrated memory judge (D17, `CALIBRATED_MEMORY_JUDGE`). Its misses: twice it did not read "runs Tue, Thu, Sat, Sun" as "can run only on those days", which the maintainer did.
+
+**Status on 2026-12-01:** no run is scored yet.
+
+- In unscored smoke runs of one run per scenario, GPT-6.1 Terra and Claude Sonnet 5.5 had no code-check failure and no judge miss.
+- A Terra run dropped "rides five days a week" in scenario 11, and no question caught it. Scenario 11 now asks about that fact.
+- With the two-step update on 2026-12-02, 3 runs per scenario, judged by GPT-6.1 Sol for diagnosis only: Sonnet was clean in 45 of 45 runs and Terra in 44 of 45. Terra's miss dropped "rides five days a week" again, probably because extraction skips "training numbers". Extraction now keeps what the athlete says about their routine, preferences, and health, and skips only details the app reads from activities. After that change, Terra was clean in 45 of 45 runs and Sonnet in 44 of 45; the judge read Sonnet's "stop if the Achilles is sorer tomorrow" as "skip hills", so that question now says a stop rule does not count.
 
 ### Long simulation
 
