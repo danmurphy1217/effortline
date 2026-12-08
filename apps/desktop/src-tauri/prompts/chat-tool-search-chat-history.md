@@ -1,0 +1,1 @@
+Searches the athlete's earlier saved chat messages and returns exact dated excerpts with source IDs. Use this only when the athlete asks about an earlier reason, specific past detail, or possible update that is not already clear from the current profile or recent messages. Do not call this for routine questions already answered by the current profile or general health knowledge.

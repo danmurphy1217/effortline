@@ -7,6 +7,10 @@ use crate::fit_import::{
     ActivitySummary, FitProvenance, ImportError, ImportedActivity, SourceIdentity, Sport,
     MAX_FIT_BYTES,
 };
+use crate::memory_layers::{
+    self, FactDelta, FactSlot, HistoryEvent, HistorySearchHit, HistorySearchRequest,
+    MaterializedFact, MemoryLayerState,
+};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
@@ -970,6 +974,88 @@ impl ActivityLibrary {
         };
         transaction.commit()?;
         Ok(outcome)
+    }
+
+    /// Opt-in three-layer memory experiment (PR #75): idempotently initializes encrypted suppression,
+    /// external-content FTS5 (L1), and materialized hot-cache (L0) tables inside the existing
+    /// SQLCipher library without changing `SCHEMA_VERSION` or production defaults.
+    pub fn ensure_memory_layers(&mut self) -> Result<(), LibraryError> {
+        memory_layers::ensure_schema(&mut self.database)
+    }
+
+    /// Persisted cursor and eligibility watermark for the three-layer memory experiment.
+    pub fn memory_layer_state(&self) -> Result<MemoryLayerState, LibraryError> {
+        memory_layers::read_state(&self.database)
+    }
+
+    /// Rebuild the encrypted FTS5 index (L1) strictly from currently eligible L2 turns.
+    pub fn rebuild_memory_search_index(&mut self) -> Result<usize, LibraryError> {
+        memory_layers::rebuild_l1_index(&mut self.database)
+    }
+
+    /// Return the model-safe view of the conversation, with cleared/suppressed turns and any
+    /// summary covering them excluded in code.
+    pub fn eligible_conversation_for_model(&self) -> Result<Conversation, LibraryError> {
+        let full = self.conversation()?;
+        memory_layers::eligible_conversation_for_model(&self.database, &full)
+    }
+
+    /// Return all eligible L2 turns in chronological order without duplicating the transcript.
+    pub fn eligible_history_turns(&self) -> Result<Vec<(usize, ConversationTurn)>, LibraryError> {
+        memory_layers::eligible_l2_turns(&self.database)
+    }
+
+    /// Bounded read-only L1 search over encrypted FTS5 returning verbatim L2 excerpts with dates
+    /// and stable source IDs.
+    pub fn search_conversation_history(
+        &self,
+        request: &HistorySearchRequest,
+    ) -> Result<Vec<HistorySearchHit>, LibraryError> {
+        memory_layers::search_history(&self.database, request)
+    }
+
+    /// Bounded verbatim L2 window around `center_turn_index`, omitting cleared/suppressed turns.
+    pub fn read_history_window(
+        &self,
+        center_turn_index: usize,
+        radius: usize,
+    ) -> Result<Vec<HistoryEvent>, LibraryError> {
+        memory_layers::read_history_window(&self.database, center_turn_index, radius)
+    }
+
+    /// Clear all three memory layers for model use atomically while retaining visible L2 chat.
+    pub fn clear_memory_layers(&mut self) -> Result<(), LibraryError> {
+        memory_layers::clear_all_layers(&mut self.database)
+    }
+
+    /// Suppress specific L2 turns in code across search, windows, summaries, and L0 rebuilds.
+    pub fn forget_history_turns(&mut self, turn_indices: &[usize]) -> Result<(), LibraryError> {
+        memory_layers::forget_turns(&mut self.database, turn_indices)
+    }
+
+    /// Persist an explicit athlete edit in L0. Outranks derived facts and survives rebuilds.
+    pub fn save_l0_user_edit(
+        &mut self,
+        slot: FactSlot,
+        fact_key: &str,
+        value: &str,
+        effective_date: &str,
+    ) -> Result<i64, LibraryError> {
+        memory_layers::save_l0_user_edit(&mut self.database, slot, fact_key, value, effective_date)
+    }
+
+    /// Atomically rebuild the L0 hot cache from chronological deltas plus persisted user edits.
+    pub fn rebuild_l0_cache(
+        &mut self,
+        deltas: &[FactDelta],
+        projected_through: usize,
+    ) -> Result<Vec<MaterializedFact>, LibraryError> {
+        memory_layers::rebuild_l0_cache(&mut self.database, deltas, projected_through)
+    }
+
+    /// Read all persisted L0 facts directly (O(1), no search).
+    pub fn l0_facts(&self) -> Result<Vec<MaterializedFact>, LibraryError> {
+        memory_layers::read_l0_facts(&self.database)
     }
 
     fn recover_orphans(&self) -> Result<(), LibraryError> {

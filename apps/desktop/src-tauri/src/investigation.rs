@@ -253,6 +253,19 @@ impl TrainingChatSession {
         });
     }
 
+    /// A chat built from an explicit dated conversation and optional summary, for tests and
+    /// evaluations.
+    #[cfg(test)]
+    pub(super) fn from_conversation(conversation: Conversation) -> Self {
+        let saved_turns = conversation.turns.len();
+        Self {
+            conversation,
+            loaded: true,
+            saved_turns,
+            summary_changed: false,
+        }
+    }
+
     /// A chat that already holds `history`, as (message, reply) pairs, for tests and evaluations.
     /// An empty reply is a quiet turn.
     #[cfg(test)]
@@ -1765,8 +1778,7 @@ mod tests {
     fn text_reply(text: &str) -> NativeAssistantOutput {
         NativeAssistantOutput {
             content: Some(text.into()),
-            tool_calls: Vec::new(),
-            cut_short: false,
+            ..NativeAssistantOutput::default()
         }
     }
 
@@ -1781,7 +1793,7 @@ mod tests {
                     arguments: "{}".into(),
                 },
             }],
-            cut_short: false,
+            ..NativeAssistantOutput::default()
         }
     }
 
