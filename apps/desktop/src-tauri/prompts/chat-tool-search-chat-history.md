@@ -1,0 +1,1 @@
+Searches earlier saved chat messages and returns dated excerpts with source IDs. Use for past reasons, details, or updates not in current facts; omit `from_date`/`to_date` unless a date or month was named, and if results are off-topic, retry once with 2-3 broader or alternative keywords.

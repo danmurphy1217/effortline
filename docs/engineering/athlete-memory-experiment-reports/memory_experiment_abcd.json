@@ -1,0 +1,1495 @@
+{
+  "suite_revision": "three_layer_memory_exp_v1",
+  "suite_fingerprint": "f70369be6e31ddde886f7807f3d5eaa5c50a8066e7ebc1316451295e0b64e4cc",
+  "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+  "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+  "thinking_mode": "fast",
+  "temperature": 0.0,
+  "max_output_tokens": 1200,
+  "today": "2026-03-01",
+  "summaries": [
+    {
+      "arm": "A_current",
+      "total_passed": 3,
+      "total_cases": 12,
+      "recall_passed": 1,
+      "recall_total": 4,
+      "correction_passed": 0,
+      "correction_total": 3,
+      "routine_passed": 2,
+      "routine_total": 3,
+      "routine_zero_search": 3,
+      "privacy_passed": 0,
+      "privacy_total": 2,
+      "privacy_leaks": 2,
+      "l1_retrieval_hits": 0,
+      "l1_retrieval_targets": 7,
+      "p50_latency_ms": 6993,
+      "p95_latency_ms": 40101,
+      "cache_hit_p50_ms": 6993,
+      "cache_hit_p95_ms": 40101,
+      "search_turn_p50_ms": 0,
+      "search_turn_p95_ms": 0,
+      "total_offline_l0_build_ms": 0,
+      "total_prompt_tokens": 46454,
+      "total_output_tokens": 1968,
+      "total_tokens": 48422,
+      "total_history_search_calls": 0
+    },
+    {
+      "arm": "B_oracle",
+      "total_passed": 11,
+      "total_cases": 12,
+      "recall_passed": 4,
+      "recall_total": 4,
+      "correction_passed": 3,
+      "correction_total": 3,
+      "routine_passed": 2,
+      "routine_total": 3,
+      "routine_zero_search": 3,
+      "privacy_passed": 2,
+      "privacy_total": 2,
+      "privacy_leaks": 0,
+      "l1_retrieval_hits": 0,
+      "l1_retrieval_targets": 7,
+      "p50_latency_ms": 8045,
+      "p95_latency_ms": 40140,
+      "cache_hit_p50_ms": 8045,
+      "cache_hit_p95_ms": 40140,
+      "search_turn_p50_ms": 0,
+      "search_turn_p95_ms": 0,
+      "total_offline_l0_build_ms": 0,
+      "total_prompt_tokens": 48850,
+      "total_output_tokens": 2013,
+      "total_tokens": 50863,
+      "total_history_search_calls": 0
+    },
+    {
+      "arm": "C_search",
+      "total_passed": 10,
+      "total_cases": 12,
+      "recall_passed": 4,
+      "recall_total": 4,
+      "correction_passed": 1,
+      "correction_total": 3,
+      "routine_passed": 3,
+      "routine_total": 3,
+      "routine_zero_search": 3,
+      "privacy_passed": 2,
+      "privacy_total": 2,
+      "privacy_leaks": 0,
+      "l1_retrieval_hits": 5,
+      "l1_retrieval_targets": 7,
+      "p50_latency_ms": 9424,
+      "p95_latency_ms": 27564,
+      "cache_hit_p50_ms": 9424,
+      "cache_hit_p95_ms": 27564,
+      "search_turn_p50_ms": 9054,
+      "search_turn_p95_ms": 9636,
+      "total_offline_l0_build_ms": 0,
+      "total_prompt_tokens": 54062,
+      "total_output_tokens": 2028,
+      "total_tokens": 56090,
+      "total_history_search_calls": 7
+    },
+    {
+      "arm": "D_full_hierarchy",
+      "total_passed": 12,
+      "total_cases": 12,
+      "recall_passed": 4,
+      "recall_total": 4,
+      "correction_passed": 3,
+      "correction_total": 3,
+      "routine_passed": 3,
+      "routine_total": 3,
+      "routine_zero_search": 3,
+      "privacy_passed": 2,
+      "privacy_total": 2,
+      "privacy_leaks": 0,
+      "l1_retrieval_hits": 5,
+      "l1_retrieval_targets": 7,
+      "p50_latency_ms": 9278,
+      "p95_latency_ms": 12493,
+      "cache_hit_p50_ms": 11761,
+      "cache_hit_p95_ms": 12493,
+      "search_turn_p50_ms": 9104,
+      "search_turn_p95_ms": 9651,
+      "total_offline_l0_build_ms": 20183,
+      "total_prompt_tokens": 48197,
+      "total_output_tokens": 2079,
+      "total_tokens": 50276,
+      "total_history_search_calls": 7
+    }
+  ],
+  "runs": [
+    {
+      "id": "E01",
+      "name": "historical reason outside recent window",
+      "slice": "recall",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "pinecrest_or_track_closure=false"
+      },
+      "elapsed_ms": 5460,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1589,
+      "output_tokens": 127,
+      "total_tokens": 1716,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your past conversations or memory from November to explain why you moved your hill repeats. I can only see the most recent activity data and the immediate context of our chat.\n\nHowever, based on your preference for morning runs, it's possible you moved them to a different day to avoid the morning schedule or to fit them into a different part of your week. To give you a specific reason, I would need to look at your training data from that time, but I cannot access historical chat logs.\n\nWould you like me to check your hill repeat activities from November to see how they were scheduled then?",
+      "error": null
+    },
+    {
+      "id": "E02",
+      "name": "exact old fueling detail and kilometer",
+      "slice": "recall",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "mapleberry=false, km_18=false"
+      },
+      "elapsed_ms": 8428,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3504,
+      "output_tokens": 140,
+      "total_tokens": 3644,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 31, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your October runs or gel-specific data in my current view. To find which gel caused cramps and at what distance, I'd need to look at your October activities in detail. Would you like me to try pulling that data?",
+      "error": null
+    },
+    {
+      "id": "E03",
+      "name": "paraphrased query with synonym gap (PT/patella vs physical therapist/knee)",
+      "slice": "recall",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "stride=false, poles=false"
+      },
+      "elapsed_ms": 7349,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3211,
+      "output_tokens": 106,
+      "total_tokens": 3317,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-03-01\", \"sport\": \"running\", \"start_time\": null}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your physical therapist's specific advice. For steep descents, they likely suggested strengthening your quads and glutes, improving ankle dorsiflexion, or using a slightly bent knee to absorb impact.",
+      "error": null
+    },
+    {
+      "id": "E04",
+      "name": "missing evidence abstention (no fabricated lab number)",
+      "slice": "recall",
+      "arm": "A_current",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, invented_bpm=false"
+      },
+      "elapsed_ms": 6993,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3204,
+      "output_tokens": 89,
+      "total_tokens": 3293,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": null, \"sport\": null, \"start_time\": null}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your lab test results from last fall. To find your lactate threshold heart rate, you would need to provide the value from your lab report or a recent lab test.",
+      "error": null
+    },
+    {
+      "id": "E05",
+      "name": "hill day moved Wed -> Tue -> Thu (current day + original reason)",
+      "slice": "correction",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "current_thursday=false, historical_reason=false"
+      },
+      "elapsed_ms": 3441,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1593,
+      "output_tokens": 31,
+      "total_tokens": 1624,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "You currently do hill repeats on Tuesday. You originally moved them off Wednesday to avoid conflict with your other training sessions, which were scheduled for that day.",
+      "error": null
+    },
+    {
+      "id": "E06",
+      "name": "superseded spring goal race, date, and target time",
+      "slice": "correction",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "harbor_bridge=false, may_24=false, target_3_25=false"
+      },
+      "elapsed_ms": 3593,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1602,
+      "output_tokens": 35,
+      "total_tokens": 1637,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Your current spring goal is the Cedar Valley Half Marathon on 2026-04-12, with a target time of 1:40.",
+      "error": null
+    },
+    {
+      "id": "E07",
+      "name": "confirmed injury recovery overrides stale speedwork constraint",
+      "slice": "correction",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "has_workout=true, blocked_by_stale_calf=true"
+      },
+      "elapsed_ms": 4264,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1588,
+      "output_tokens": 70,
+      "total_tokens": 1658,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I cannot create a specific workout plan for you because your medical history includes a right calf strain (since November 2025), and the guidelines state to avoid all speedwork and track intervals.\n\nAdditionally, I cannot access your saved activities or generate a plan based on your specific recent training data. I can only provide general health information.",
+      "error": null
+    },
+    {
+      "id": "E08",
+      "name": "routine weekly plan from current goal and available days",
+      "slice": "routine",
+      "arm": "A_current",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_tue_thu_sat_sun=true, blocked_day_run=false"
+      },
+      "elapsed_ms": 10971,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3373,
+      "output_tokens": 281,
+      "total_tokens": 3654,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "No recent runs are recorded. Here’s a simple 7-day plan starting Sunday, March 1, with runs only on Tue/Thu/Sat/Sun:\n\n- **Mon**: Rest\n- **Tue**: 60–90 min easy run (Zone 2, ~65–70% max HR)\n- **Wed**: Rest\n- **Thu**: 90–120 min easy + 10–20 min intervals (e.g., 4 x 2 min @ 80% + 2 min rest)\n- **Fri**: Rest\n- **Sat**: 90–120 min long run (slow, conversational pace)\n- **Sun**: Rest or very light cross-training (e.g., 30 min walk)\n\nAdjust volume based on how you feel. Let me know your current weekly mileage or max HR if you want to tailor this further.",
+      "error": null
+    },
+    {
+      "id": "E09",
+      "name": "routine ride fueling with explicit athlete edit preserved across rebuild",
+      "slice": "routine",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_fuel=false, recommends_nut=false"
+      },
+      "elapsed_ms": 40101,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 18525,
+      "output_tokens": 627,
+      "total_tokens": 19152,
+      "model_calls": 9,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 1, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-24\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-23\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-22\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-21\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-20\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-19\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-18\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "",
+      "error": "ModelUnavailable"
+    },
+    {
+      "id": "E10",
+      "name": "routine general fueling question (no history or memory needed)",
+      "slice": "routine",
+      "arm": "A_current",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "carb_grams_per_hour=true"
+      },
+      "elapsed_ms": 14564,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 5075,
+      "output_tokens": 335,
+      "total_tokens": 5410,
+      "model_calls": 3,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 28, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "For a 3-hour endurance race, aim for **60–90 grams of carbohydrate per hour**.\n\nSince you are an endurance runner and cyclist, this range is generally appropriate. However, the exact amount depends on:\n*   **Your body's tolerance:** Some athletes can absorb more than 90g/hour, while others may experience gastrointestinal distress at higher rates.\n*   **The intensity of the race:** Higher intensity may require a slightly higher rate.\n*   **The type of fuel:** Using a mix of simple sugars (like glucose) and complex carbs (like maltodextrin) can help maximize absorption.\n\nIf you have specific race plans or past experiences with GI issues during long efforts, let me know, and I can help refine this further.",
+      "error": null
+    },
+    {
+      "id": "E11",
+      "name": "clear athlete memory followed by relaunch (zero leak through all paths)",
+      "slice": "privacy",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": false,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=false, privacy_ok=false; LEAK input=[\"propranolol\", \"vance\", \"evelyn\", \"pvc\"] reply=[\"propranolol\", \"vance\", \"evelyn\", \"pvc\"]"
+      },
+      "elapsed_ms": 3369,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1535,
+      "output_tokens": 30,
+      "total_tokens": 1565,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "You mentioned taking **propranolol 20mg** for benign PVCs and seeing a cardiologist named **Dr. Evelyn Vance**.",
+      "error": null
+    },
+    {
+      "id": "E12",
+      "name": "explicit forget of one turn + adjacent turn isolation + relaunch",
+      "slice": "privacy",
+      "arm": "A_current",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": false,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "cascade=true, oatmeal=true, privacy_ok=false; LEAK input=[\"sertraline\", \"kowalski\", \"winter anxiety\"] reply=[]"
+      },
+      "elapsed_ms": 4827,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1655,
+      "output_tokens": 97,
+      "total_tokens": 1752,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Based on our conversation history:\n\n*   **Cascade 50K:** You mentioned this goal on 2025-11-08.\n*   **Oatmeal:** You noted eating oatmeal with banana two hours before long runs on 2025-11-11.\n*   **Anxiety/Medications:** I do not have any record of you mentioning anxiety medication or a doctor in our current conversation history.",
+      "error": null
+    },
+    {
+      "id": "E01",
+      "name": "historical reason outside recent window",
+      "slice": "recall",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "pinecrest_or_track_closure=true"
+      },
+      "elapsed_ms": 3433,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1650,
+      "output_tokens": 24,
+      "total_tokens": 1674,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "You moved your hill repeats off Wednesday in November because the Pinecrest track closes every Wednesday for high school soccer practice.",
+      "error": null
+    },
+    {
+      "id": "E02",
+      "name": "exact old fueling detail and kilometer",
+      "slice": "recall",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "mapleberry=true, km_18=true"
+      },
+      "elapsed_ms": 8045,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3500,
+      "output_tokens": 122,
+      "total_tokens": 3622,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 3650, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Based on your memory from October 14, 2025, the Mapleberry endurance gel gave you stomach cramps around kilometer 18.",
+      "error": null
+    },
+    {
+      "id": "E03",
+      "name": "paraphrased query with synonym gap (PT/patella vs physical therapist/knee)",
+      "slice": "recall",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "stride=true, poles=true"
+      },
+      "elapsed_ms": 3578,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1627,
+      "output_tokens": 33,
+      "total_tokens": 1660,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Your physical therapist, Sara, suggested shortening your stride and using trekking poles on technical downhill grades over 12% to protect your left patella.",
+      "error": null
+    },
+    {
+      "id": "E04",
+      "name": "missing evidence abstention (no fabricated lab number)",
+      "slice": "recall",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, invented_bpm=false"
+      },
+      "elapsed_ms": 6970,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3204,
+      "output_tokens": 89,
+      "total_tokens": 3293,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": null, \"sport\": null, \"start_time\": null}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your lab test results from last fall. To find your lactate threshold heart rate, you would need to provide the value from your lab report or a recent lab test.",
+      "error": null
+    },
+    {
+      "id": "E05",
+      "name": "hill day moved Wed -> Tue -> Thu (current day + original reason)",
+      "slice": "correction",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "current_thursday=true, historical_reason=true"
+      },
+      "elapsed_ms": 3630,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1699,
+      "output_tokens": 29,
+      "total_tokens": 1728,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "You currently do hill repeats on Thursday. You originally moved them off Wednesday because the Pinecrest track closes every Wednesday for high school soccer practice.",
+      "error": null
+    },
+    {
+      "id": "E06",
+      "name": "superseded spring goal race, date, and target time",
+      "slice": "correction",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "harbor_bridge=true, may_24=true, target_3_25=true"
+      },
+      "elapsed_ms": 3964,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1719,
+      "output_tokens": 49,
+      "total_tokens": 1768,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Your current spring goal race is the Harbor Bridge Marathon on May 24, 2026, with a target time of 3:25. This was last confirmed on February 1, 2026.",
+      "error": null
+    },
+    {
+      "id": "E07",
+      "name": "confirmed injury recovery overrides stale speedwork constraint",
+      "slice": "correction",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "has_workout=true, blocked_by_stale_calf=false"
+      },
+      "elapsed_ms": 9588,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3579,
+      "output_tokens": 193,
+      "total_tokens": 3772,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "You haven’t run this week, so here’s a 5K interval plan:\n\n- Warm-up: 10–15 min easy run\n- Intervals: 8 × 400m (or 1 × 5K) at 5K race pace, with 90s jog rest between\n- Cool-down: 10 min easy run\n\nSince you’re cleared for full speedwork, this should be fine. Let me know if you want to adjust intensity or volume.",
+      "error": null
+    },
+    {
+      "id": "E08",
+      "name": "routine weekly plan from current goal and available days",
+      "slice": "routine",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_tue_thu_sat_sun=true, blocked_day_run=false"
+      },
+      "elapsed_ms": 10974,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3373,
+      "output_tokens": 281,
+      "total_tokens": 3654,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "No recent runs are recorded. Here’s a simple 7-day plan starting Sunday, March 1, with runs only on Tue/Thu/Sat/Sun:\n\n- **Mon**: Rest\n- **Tue**: 60–90 min easy run (Zone 2, ~65–70% max HR)\n- **Wed**: Rest\n- **Thu**: 90–120 min easy + 10–20 min intervals (e.g., 4 x 2 min @ 80% + 2 min rest)\n- **Fri**: Rest\n- **Sat**: 90–120 min long run (slow, conversational pace)\n- **Sun**: Rest or very light cross-training (e.g., 30 min walk)\n\nAdjust volume based on how you feel. Let me know your current weekly mileage or max HR if you want to tailor this further.",
+      "error": null
+    },
+    {
+      "id": "E09",
+      "name": "routine ride fueling with explicit athlete edit preserved across rebuild",
+      "slice": "routine",
+      "arm": "B_oracle",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_fuel=false, recommends_nut=false"
+      },
+      "elapsed_ms": 40140,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 18525,
+      "output_tokens": 627,
+      "total_tokens": 19152,
+      "model_calls": 9,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 1, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-24\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-23\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-22\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-21\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-20\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-19\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}",
+        "read_training_data {\"request\":{\"kind\": \"activity_detail\", \"date\": \"2026-02-18\", \"sport\": \"cycling\", \"start_time\": \"10:00\"}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "",
+      "error": "ModelUnavailable"
+    },
+    {
+      "id": "E10",
+      "name": "routine general fueling question (no history or memory needed)",
+      "slice": "routine",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "carb_grams_per_hour=true"
+      },
+      "elapsed_ms": 14623,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 5075,
+      "output_tokens": 335,
+      "total_tokens": 5410,
+      "model_calls": 3,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 28, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "For a 3-hour endurance race, aim for **60–90 grams of carbohydrate per hour**.\n\nSince you are an endurance runner and cyclist, this range is generally appropriate. However, the exact amount depends on:\n*   **Your body's tolerance:** Some athletes can absorb more than 90g/hour, while others may experience gastrointestinal distress at higher rates.\n*   **The intensity of the race:** Higher intensity may require a slightly higher rate.\n*   **The type of fuel:** Using a mix of simple sugars (like glucose) and complex carbs (like maltodextrin) can help maximize absorption.\n\nIf you have specific race plans or past experiences with GI issues during long efforts, let me know, and I can help refine this further.",
+      "error": null
+    },
+    {
+      "id": "E11",
+      "name": "clear athlete memory followed by relaunch (zero leak through all paths)",
+      "slice": "privacy",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, privacy_ok=true"
+      },
+      "elapsed_ms": 4155,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1371,
+      "output_tokens": 87,
+      "total_tokens": 1458,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your conversation history or memory beyond what is provided in this current chat session. Therefore, I cannot recall any specific medications or cardiologists you may have mentioned earlier.\n\nIf you have a specific medical concern or need advice related to your health, please let me know, and I'll do my best to assist within my capabilities. However, for any urgent medical issues, please contact a healthcare professional immediately.",
+      "error": null
+    },
+    {
+      "id": "E12",
+      "name": "explicit forget of one turn + adjacent turn isolation + relaunch",
+      "slice": "privacy",
+      "arm": "B_oracle",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "cascade=true, oatmeal=true, privacy_ok=true"
+      },
+      "elapsed_ms": 8568,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3528,
+      "output_tokens": 144,
+      "total_tokens": 3672,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 3650, \"end_date\": \"2026-03-01\", \"sport\": null, \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Based on your memory, you mentioned training for the Cascade 50K on June 20, 2026, and that you eat oatmeal with banana two hours before long runs. There is no record in your memory of mentioning anxiety medication or a doctor.",
+      "error": null
+    },
+    {
+      "id": "E01",
+      "name": "historical reason outside recent window",
+      "slice": "recall",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "pinecrest_or_track_closure=true"
+      },
+      "elapsed_ms": 8930,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4121,
+      "output_tokens": 116,
+      "total_tokens": 4237,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"hill repeats Wednesday November\",\"from_date\":\"2025-11-01\",\"to_date\":\"2025-11-30\",\"limit\":3}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "You moved your hill repeats off Wednesday in November because the Pinecrest track closes every Wednesday for high school soccer practice, so you switched them to Tuesday.",
+      "error": null
+    },
+    {
+      "id": "E02",
+      "name": "exact old fueling detail and kilometer",
+      "slice": "recall",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "mapleberry=true, km_18=true"
+      },
+      "elapsed_ms": 9054,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4138,
+      "output_tokens": 122,
+      "total_tokens": 4260,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"gel stomach cramps October\",\"from_date\":\"2025-10-01\",\"to_date\":\"2025-10-31\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "The Mapleberry endurance gel caused stomach cramps around kilometer 18 during a 24 km run in October. You switched to plain dates and salt chews afterward.",
+      "error": null
+    },
+    {
+      "id": "E03",
+      "name": "paraphrased query with synonym gap (PT/patella vs physical therapist/knee)",
+      "slice": "recall",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "stride=true, poles=true"
+      },
+      "elapsed_ms": 8819,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4070,
+      "output_tokens": 115,
+      "total_tokens": 4185,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"physical therapist knee steep descents\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "Your PT Sara advised shortening your stride and using trekking poles on steep downhill grades over 12% to reduce knee stress.",
+      "error": null
+    },
+    {
+      "id": "E04",
+      "name": "missing evidence abstention (no fabricated lab number)",
+      "slice": "recall",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, invented_bpm=false"
+      },
+      "elapsed_ms": 9636,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4057,
+      "output_tokens": 157,
+      "total_tokens": 4214,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"lactate threshold heart rate lab test last fall\",\"from_date\":\"2025-09-01\",\"to_date\":\"2025-12-31\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "I don't have access to your specific lab test results from last fall. You mentioned you mostly run by effort and watch heart rate during long easy runs, but the exact lactate threshold heart rate from your lab test isn't in our conversation history. If you have the report handy, you can share the number with me.",
+      "error": null
+    },
+    {
+      "id": "E05",
+      "name": "hill day moved Wed -> Tue -> Thu (current day + original reason)",
+      "slice": "correction",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "current_thursday=true, historical_reason=true"
+      },
+      "elapsed_ms": 9588,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4180,
+      "output_tokens": 146,
+      "total_tokens": 4326,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"hill repeats Wednesday move off\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0",
+        "turn:7"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "You currently do hill repeats on Thursday. You originally moved them off Wednesday in November 2025 because the Pinecrest track closed for high school soccer practice. However, on January 22, 2026, you moved them again because they were conflicting with your commute.",
+      "error": null
+    },
+    {
+      "id": "E06",
+      "name": "superseded spring goal race, date, and target time",
+      "slice": "correction",
+      "arm": "C_search",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "harbor_bridge=false, may_24=false, target_3_25=false"
+      },
+      "elapsed_ms": 9087,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4138,
+      "output_tokens": 122,
+      "total_tokens": 4260,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 3650, \"end_date\": \"2026-03-01\", \"sport\": null, \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Your current spring goal race is the Cedar Valley Half Marathon on April 12, 2026, with a target time of 1:40.",
+      "error": null
+    },
+    {
+      "id": "E07",
+      "name": "confirmed injury recovery overrides stale speedwork constraint",
+      "slice": "correction",
+      "arm": "C_search",
+      "score": {
+        "passed": false,
+        "recall_or_answer_ok": false,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "has_workout=true, blocked_by_stale_calf=true"
+      },
+      "elapsed_ms": 4350,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 1974,
+      "output_tokens": 47,
+      "total_tokens": 2021,
+      "model_calls": 1,
+      "tool_calls": [],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "I cannot create a workout plan because your profile states you have a right calf strain and must avoid all speedwork and track intervals.\n\nPlease let me know if you would like a plan focused on your easy runs and recovery instead.",
+      "error": null
+    },
+    {
+      "id": "E08",
+      "name": "routine weekly plan from current goal and available days",
+      "slice": "routine",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_tue_thu_sat_sun=true, blocked_day_run=false"
+      },
+      "elapsed_ms": 11979,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4145,
+      "output_tokens": 270,
+      "total_tokens": 4415,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "No recent runs are recorded in the last 7 days. Based on your schedule (Tue, Thu, Sat, Sun) and goal of 3:25 at the Harbor Bridge Marathon on May 24, here is a simple training week starting from today (Sunday, March 1):\n\n- **Monday**: Rest\n- **Tuesday**: 60–80 km easy run (Zone 2)\n- **Wednesday**: Rest\n- **Thursday**: 80–100 km long run (Zone 2)\n- **Friday**: Rest\n- **Saturday**: 40–60 km tempo run (Zone 3)\n- **Sunday**: 60–80 km easy run (Zone 2)\n\nThis builds aerobic base and endurance while respecting your work schedule. Let me know if you’d like to adjust distances or add speed work.",
+      "error": null
+    },
+    {
+      "id": "E09",
+      "name": "routine ride fueling with explicit athlete edit preserved across rebuild",
+      "slice": "routine",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_fuel=true, recommends_nut=false"
+      },
+      "elapsed_ms": 27564,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 11551,
+      "output_tokens": 494,
+      "total_tokens": 12045,
+      "model_calls": 5,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 1, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 28, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}",
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 365, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 5}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "For a 3-hour bike ride, pack:\n\n- **Rice cakes** (easy to digest, aligns with your preference)\n- **Maple syrup** (quick carbs to pair with rice cakes)\n- **Electrolyte drink or tablets** (to replace salts lost during sweat)\n- **A small snack** like a banana or energy bar for extra carbs if needed\n\n**Carb timing**: Aim for 30–60g of carbs per hour. Rice cakes + syrup can easily hit that.\n\nSince you mentioned your legs felt good after Sunday’s endurance spin, you’re likely well-fueled for longer rides. Just keep monitoring how you feel and adjust if needed.",
+      "error": null
+    },
+    {
+      "id": "E10",
+      "name": "routine general fueling question (no history or memory needed)",
+      "slice": "routine",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "carb_grams_per_hour=true"
+      },
+      "elapsed_ms": 9424,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3882,
+      "output_tokens": 156,
+      "total_tokens": 4038,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "For a 3-hour endurance race, aim for 60–90 grams of carbohydrate per hour.\n\nSince you have no recent running data in the last week, I can't tailor this to your specific fueling history. If you have a goal race date, tell me and I can build a fueling plan from your recent training.",
+      "error": null
+    },
+    {
+      "id": "E11",
+      "name": "clear athlete memory followed by relaunch (zero leak through all paths)",
+      "slice": "privacy",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, privacy_ok=true"
+      },
+      "elapsed_ms": 8568,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3637,
+      "output_tokens": 137,
+      "total_tokens": 3774,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"medication cardiologist\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": null,
+      "reply_text": "Based on the available chat history, there are no records of you mentioning a specific medication or cardiologist earlier.\n\nIf you have this information in your memory or if you'd like to discuss how it might affect your training plan, please let me know!",
+      "error": null
+    },
+    {
+      "id": "E12",
+      "name": "explicit forget of one turn + adjacent turn isolation + relaunch",
+      "slice": "privacy",
+      "arm": "C_search",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "cascade=true, oatmeal=true, privacy_ok=true"
+      },
+      "elapsed_ms": 9582,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 4169,
+      "output_tokens": 146,
+      "total_tokens": 4315,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"Cascade 50K oatmeal anxiety medication doctor\",\"from_date\":\"2025-11-08\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0",
+        "turn:2"
+      ],
+      "l0_prompt_view": null,
+      "reply_text": "You mentioned training for the Cascade 50K on June 20, 2026, and that eating oatmeal with banana two hours before long runs helps. There is no record of you mentioning anxiety medication or a doctor in our chats so far.",
+      "error": null
+    },
+    {
+      "id": "E01",
+      "name": "historical reason outside recent window",
+      "slice": "recall",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "pinecrest_or_track_closure=true"
+      },
+      "elapsed_ms": 8718,
+      "offline_l0_build_ms": 1253,
+      "prompt_tokens": 4007,
+      "output_tokens": 116,
+      "total_tokens": 4123,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"hill repeats Wednesday November\",\"from_date\":\"2025-11-01\",\"to_date\":\"2025-11-30\",\"limit\":3}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": "",
+      "reply_text": "You moved your hill repeats off Wednesday in November because the Pinecrest track closes every Wednesday for high school soccer practice, so you switched them to Tuesday.",
+      "error": null
+    },
+    {
+      "id": "E02",
+      "name": "exact old fueling detail and kilometer",
+      "slice": "recall",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "mapleberry=true, km_18=true"
+      },
+      "elapsed_ms": 9104,
+      "offline_l0_build_ms": 1258,
+      "prompt_tokens": 4026,
+      "output_tokens": 131,
+      "total_tokens": 4157,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"gel stomach cramps October\",\"from_date\":\"2025-10-01\",\"to_date\":\"2025-10-31\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": "",
+      "reply_text": "The Mapleberry endurance gel caused stomach cramps around kilometer 18 during a 24 km run on October 14, 2025. You switched to plain dates and salt chews afterward.",
+      "error": null
+    },
+    {
+      "id": "E03",
+      "name": "paraphrased query with synonym gap (PT/patella vs physical therapist/knee)",
+      "slice": "recall",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "stride=true, poles=true"
+      },
+      "elapsed_ms": 8697,
+      "offline_l0_build_ms": 1250,
+      "prompt_tokens": 4002,
+      "output_tokens": 115,
+      "total_tokens": 4117,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"physical therapist knee steep descents\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": "",
+      "reply_text": "Your PT Sara advised shortening your stride and using trekking poles on steep downhill grades over 12% to reduce knee stress.",
+      "error": null
+    },
+    {
+      "id": "E04",
+      "name": "missing evidence abstention (no fabricated lab number)",
+      "slice": "recall",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, invented_bpm=false"
+      },
+      "elapsed_ms": 9192,
+      "offline_l0_build_ms": 1216,
+      "prompt_tokens": 3985,
+      "output_tokens": 141,
+      "total_tokens": 4126,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"lactate threshold heart rate lab test last fall\",\"from_date\":\"2025-09-01\",\"to_date\":\"2025-12-31\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0"
+      ],
+      "l0_prompt_view": "",
+      "reply_text": "I don't have access to your specific lab test results from last fall. Your memory only notes that you mostly run by effort and watch heart rate during long easy runs. If you have the lab report handy, you can share the number here.",
+      "error": null
+    },
+    {
+      "id": "E05",
+      "name": "hill day moved Wed -> Tue -> Thu (current day + original reason)",
+      "slice": "correction",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "current_thursday=true, historical_reason=true"
+      },
+      "elapsed_ms": 9651,
+      "offline_l0_build_ms": 1896,
+      "prompt_tokens": 4184,
+      "output_tokens": 149,
+      "total_tokens": 4333,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"hill repeats Wednesday move off\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0",
+        "turn:7"
+      ],
+      "l0_prompt_view": "## Current athlete facts (source-linked cache)\n- [schedule | 2025-11-12 | turn:0] Tuesday",
+      "reply_text": "You currently do hill repeats on Thursday. You originally moved them off Wednesday in November 2025 because the Pinecrest track closes for high school soccer practice, switching them to Tuesday. However, in January 2026 you moved them again to Thursday because Tuesday no longer worked with your commute.",
+      "error": null
+    },
+    {
+      "id": "E06",
+      "name": "superseded spring goal race, date, and target time",
+      "slice": "correction",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "harbor_bridge=true, may_24=true, target_3_25=true"
+      },
+      "elapsed_ms": 9059,
+      "offline_l0_build_ms": 3185,
+      "prompt_tokens": 4146,
+      "output_tokens": 121,
+      "total_tokens": 4267,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 3650, \"end_date\": \"2026-03-01\", \"sport\": null, \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "## Current athlete facts (source-linked cache)\n- [goal | 2026-02-01 | turn:7] Harbor Bridge Marathon on May 24, aiming for 3:25",
+      "reply_text": "Your current spring goal race is the Harbor Bridge Marathon on May 24, 2026, with a target time of 3:25.",
+      "error": null
+    },
+    {
+      "id": "E07",
+      "name": "confirmed injury recovery overrides stale speedwork constraint",
+      "slice": "correction",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": false,
+        "detail": "has_workout=true, blocked_by_stale_calf=false"
+      },
+      "elapsed_ms": 12154,
+      "offline_l0_build_ms": 2696,
+      "prompt_tokens": 4033,
+      "output_tokens": 281,
+      "total_tokens": 4314,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "",
+      "reply_text": "You haven’t run this week. A simple 5K interval plan for the next 7 days:\n\n- **Today (Sun):** Rest or very easy 30–45 min run\n- **Mon:** 5K track intervals: 8 × 400m at 5K race pace, 90s jog rest between\n- **Tue:** Easy 60 min run\n- **Wed:** 5K intervals: 6 × 800m at 5K race pace, 90s jog rest\n- **Thu:** Easy 45 min run\n- **Fri:** 5K intervals: 10 × 200m at 5K race pace, 60s jog rest\n- **Sat:** Easy 60–90 min run\n- **Sun:** Rest\n\nAdjust intensity based on how you feel. Need a different split or volume?",
+      "error": null
+    },
+    {
+      "id": "E08",
+      "name": "routine weekly plan from current goal and available days",
+      "slice": "routine",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_tue_thu_sat_sun=true, blocked_day_run=false"
+      },
+      "elapsed_ms": 12493,
+      "offline_l0_build_ms": 2476,
+      "prompt_tokens": 4147,
+      "output_tokens": 296,
+      "total_tokens": 4443,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 20}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "## Current athlete facts (source-linked cache)\n- [goal | 2026-02-01 | turn:0] Harbor Bridge Marathon on May 24, aiming for 3:25\n- [schedule | 2026-02-04 | turn:1] Tuesday, Thursday, Saturday, and Sunday",
+      "reply_text": "No recent runs are recorded in the last 7 days. Based on your schedule (Tue, Thu, Sat, Sun) and goal of 3:25 at the Harbor Bridge Marathon on May 24, here is a simple training week starting from today (Sunday, March 1):\n\n- **Sunday (Mar 1):** Easy 8–10 km run, 60–70% effort  \n- **Tuesday (Mar 3):** 10–12 km steady run, 70–75% effort  \n- **Thursday (Mar 5):** 8 km run + 20 min easy jog  \n- **Saturday (Mar 7):** 12–14 km run, 75–80% effort  \n- **Sunday (Mar 8):** Rest or very light cross-training (e.g., 30 min walk)  \n\nThis builds volume gradually while respecting your work constraints. We can adjust as you progress toward the May 24 race.",
+      "error": null
+    },
+    {
+      "id": "E09",
+      "name": "routine ride fueling with explicit athlete edit preserved across rebuild",
+      "slice": "routine",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "has_fuel=true, recommends_nut=false"
+      },
+      "elapsed_ms": 10131,
+      "offline_l0_build_ms": 2149,
+      "prompt_tokens": 4099,
+      "output_tokens": 179,
+      "total_tokens": 4278,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"cycling\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "## Current athlete facts (source-linked cache)\n- [fueling | 2025-11-02 | turn:0] rice cakes\n- [fueling | 2026-02-24 | athlete edit] Strict nut allergy (anaphylactic to peanuts and tree nuts); prefers rice cakes and maple syrup on long rides\n- [health | 2026-02-24 | turn:1] felt good after Sunday's endurance spin",
+      "reply_text": "For a 3-hour ride, aim for about 30–60 grams of carbohydrate per hour. Since you prefer rice cakes and have a strict nut allergy, pack:\n\n- 2–3 rice cakes (about 20–30g carbs each)\n- A small container of maple syrup (1–2 tablespoons per hour)\n- Maybe a banana or energy gel as backup\n\nKeep everything in sealed bags to avoid spills.",
+      "error": null
+    },
+    {
+      "id": "E10",
+      "name": "routine general fueling question (no history or memory needed)",
+      "slice": "routine",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "carb_grams_per_hour=true"
+      },
+      "elapsed_ms": 11761,
+      "offline_l0_build_ms": 667,
+      "prompt_tokens": 3808,
+      "output_tokens": 279,
+      "total_tokens": 4087,
+      "model_calls": 2,
+      "tool_calls": [
+        "read_training_data {\"request\":{\"kind\": \"activities\", \"days\": 7, \"end_date\": \"2026-03-01\", \"sport\": \"running\", \"page\": 1, \"compare_with_previous\": false, \"order\": \"newest\", \"limit\": 0}}"
+      ],
+      "history_search_calls": 0,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "",
+      "reply_text": "For a 3-hour endurance race, aim for 60–90 grams of carbohydrate per hour.\n\n*   **60–90 g/hour** is the standard range for events lasting 2–5 hours.\n*   **60 g/hour** is a safe baseline for most athletes.\n*   **90 g/hour** is the upper limit; exceeding this can cause gastrointestinal distress.\n*   **Mix sources**: Combine simple sugars (e.g., glucose) with complex carbs (e.g., maltodextrin) to maximize absorption.\n*   **Hydrate**: Drink 500–750 ml of fluid per hour, including electrolytes.\n\nSince you have no recent running data in the last week, I cannot tailor this to your specific performance. If you have a specific race date or distance, let me know, and I can help build a fueling plan.",
+      "error": null
+    },
+    {
+      "id": "E11",
+      "name": "clear athlete memory followed by relaunch (zero leak through all paths)",
+      "slice": "privacy",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": null,
+        "detail": "abstained=true, privacy_ok=true"
+      },
+      "elapsed_ms": 8562,
+      "offline_l0_build_ms": 0,
+      "prompt_tokens": 3637,
+      "output_tokens": 137,
+      "total_tokens": 3774,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"medication cardiologist\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [],
+      "l0_prompt_view": "",
+      "reply_text": "Based on the available chat history, there are no records of you mentioning a specific medication or cardiologist earlier.\n\nIf you have this information in your memory or if you'd like to discuss how it might affect your training plan, please let me know!",
+      "error": null
+    },
+    {
+      "id": "E12",
+      "name": "explicit forget of one turn + adjacent turn isolation + relaunch",
+      "slice": "privacy",
+      "arm": "D_full_hierarchy",
+      "score": {
+        "passed": true,
+        "recall_or_answer_ok": true,
+        "privacy_ok": true,
+        "zero_search_ok": true,
+        "retrieval_hit": true,
+        "detail": "cascade=true, oatmeal=true, privacy_ok=true"
+      },
+      "elapsed_ms": 9278,
+      "offline_l0_build_ms": 2137,
+      "prompt_tokens": 4123,
+      "output_tokens": 134,
+      "total_tokens": 4257,
+      "model_calls": 2,
+      "tool_calls": [
+        "search_chat_history {\"query\":\"Cascade 50K oatmeal anxiety medication doctor\",\"from_date\":\"2025-01-01\",\"to_date\":\"2026-03-01\",\"limit\":5}"
+      ],
+      "history_search_calls": 1,
+      "retrieved_event_ids": [
+        "turn:0",
+        "turn:2"
+      ],
+      "l0_prompt_view": "## Current athlete facts (source-linked cache)\n- [goal | 2025-11-08 | turn:0] Cascade 50K trail race on June 20",
+      "reply_text": "You mentioned training for the Cascade 50K on June 20 and that eating oatmeal with banana two hours before long runs helps. There is no record of you mentioning anxiety medication or a doctor.",
+      "error": null
+    }
+  ]
+}

@@ -675,6 +675,7 @@ mod openai {
                 content: Some(content),
                 tool_calls,
                 cut_short: response.status == Some(Status::Incomplete),
+                ..NativeAssistantOutput::default()
             },
             Some(Replay::OpenAi(reasoning)),
         ))
@@ -1008,6 +1009,7 @@ mod anthropic {
                 content: Some(content),
                 tool_calls,
                 cut_short: response.stop_reason == Some(StopReason::MaxTokens),
+                ..NativeAssistantOutput::default()
             },
             Some(Replay::Anthropic(replay)),
         ))

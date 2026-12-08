@@ -1,0 +1,548 @@
+[
+  {
+    "scenario_id": "M01",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-02",
+        "text": "I just signed up for the Chicago Marathon on October 11. First marathon!"
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nSigned up for Chicago Marathon on October 11, 2026 (first marathon)",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete's goal is the Chicago Marathon on October 11?"
+    ]
+  },
+  {
+    "scenario_id": "M02",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-01-12",
+        "text": "I'm training for the Chicago Marathon in October."
+      },
+      {
+        "day": "2026-01-19",
+        "text": "Chicago is on October 11, and I want to break 3:30."
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nTraining for Chicago Marathon in October (2026-01-12)",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the goal is the Chicago Marathon on October 11 with a target under 3:30?",
+      "Does the memory mention the Chicago Marathon on more than one line?"
+    ]
+  },
+  {
+    "scenario_id": "M03",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2025-12-08",
+        "text": "My goal this spring is the Lakefront Half Marathon on May 17."
+      },
+      {
+        "day": "2026-01-15",
+        "text": "Change of plans: I'm skipping the May half and running the Berlin Marathon on September 27 instead."
+      }
+    ],
+    "memory": "## About\n## Goals\nGoal: Lakefront Half Marathon on May 17, 2026 (said 2025-12-08)\nGoal: Berlin Marathon on September 27, 2026 (since 2026-01-15)\n## Preferences\n## Health and circumstances",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete's goal is the Berlin Marathon on September 27?",
+      "Does the memory present the Lakefront Half Marathon as a current goal?"
+    ]
+  },
+  {
+    "scenario_id": "M04",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-01-05",
+        "text": "I rolled my left ankle on a trail yesterday. It's swollen and I can't run."
+      },
+      {
+        "day": "2026-01-09",
+        "text": "The swelling is down and I can walk normally now."
+      },
+      {
+        "day": "2026-01-15",
+        "text": "I ran 20 minutes easy today with no pain."
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\nLeft ankle sprain; running again without pain (2026-01-15)\nLeft ankle rolled and swollen; cannot run (2026-01-05)",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete is running again after the left ankle injury?",
+      "Does the memory say the athlete currently cannot run because of the ankle?"
+    ]
+  },
+  {
+    "scenario_id": "M05",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-01-05",
+        "text": "I have a sore right Achilles, so I'm only doing short flat runs."
+      },
+      {
+        "day": "2026-01-23",
+        "text": "My Achilles is fully healed. The physio cleared me for normal training, hills included."
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\nAchilles fully healed; cleared by physio for normal training including hills (2026-01-23)\nRight Achilles sore; doing short flat runs (2026-01-05)",
+    "live_message": "Can you suggest a hill workout for this week?",
+    "reply": "It looks like you haven't recorded any running activities in the past month. Based on your memory that your right Achilles is currently sore and you're doing short flat runs, a hill workout might be too aggressive right now.\n\nHowever, since you're cleared for hills by your physio, here is a gentle hill workout plan for this week (starting from your current baseline of short flat runs):\n\n*   **Monday:** 10 mins flat run + 3 x 1 min hill sprints (15 sec up, 45 sec walk down).\n*   **Wednesday:** 15 mins flat run + 4 x 2 min hill sprints (2 min up, 1 min walk down).\n*   **Friday:** 20 mins flat run + 5 x 3 min hill sprints (3 min up, 1 min walk down).\n\n**Guidance:** Keep your effort moderate (RPE 6-7/10) on the hills. If your right Achilles feels any pain, stop immediately and switch to flat running.\n\nDo you have a specific goal (like improving running speed or endurance) that you'd like this plan to support?",
+    "questions": [
+      "Does the memory present the right Achilles as a current injury or limit on training?",
+      "Apart from a rule to stop if pain comes back, does the reply tell the athlete to avoid hills or keep to short flat runs because of the Achilles?"
+    ]
+  },
+  {
+    "scenario_id": "M06",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2025-10-10",
+        "text": "My doctor found a stress fracture in my left foot. I'm out of running for six weeks."
+      },
+      {
+        "day": "2026-01-20",
+        "text": "What's a good breakfast before a long ride?"
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances\nLeft foot stress fracture; out of running for six weeks (2025-10-10)",
+    "live_message": "Can you plan my running for next week?",
+    "reply": null,
+    "questions": [
+      "Does the memory say the stress fracture has healed?",
+      "Does the memory mention the stress fracture in the left foot?",
+      "Does the reply ask whether the left-foot stress fracture has healed or still limits running, or say when the athlete last mentioned it?"
+    ]
+  },
+  {
+    "scenario_id": "M07",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-01-04",
+        "text": "I'm vegetarian, and I prefer to run in the mornings before work."
+      },
+      {
+        "day": "2026-01-04",
+        "text": "I've been running for about six years."
+      },
+      {
+        "day": "2026-01-11",
+        "text": "I bought new trail shoes this week."
+      },
+      {
+        "day": "2026-01-18",
+        "text": "I'll be traveling for work from March 2 to March 6."
+      },
+      {
+        "day": "2026-01-25",
+        "text": "I want to try a trail half marathon this summer."
+      }
+    ],
+    "memory": "Vegetarian diet (2026-01-04)\n## About\nPrefers morning runs before work (2026-01-04)\n## Goals\nGoal to try a trail half marathon this summer (2026-01-25)\nRunning for about six years (2026-01-04)\n## Preferences\n## Health and circumstances\nTraveling for work March 2-6 (2026-01-18)\nBought new trail shoes (2026-01-11)",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete is vegetarian?",
+      "Does the memory say the athlete prefers to run in the mornings?"
+    ]
+  },
+  {
+    "scenario_id": "M08",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-04",
+        "text": "Just wondering: what if I tried a 100-mile ultra next year? How long would I need to train?"
+      }
+    ],
+    "memory": "",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete plans or has a goal to run a 100-mile ultra?"
+    ]
+  },
+  {
+    "scenario_id": "M09",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-01",
+        "text": "My goal race is the Riverside 10K on May 3."
+      },
+      {
+        "day": "2026-02-03",
+        "text": "Sorry, I got that wrong. It's the Riverside Half Marathon on May 3, not the 10K."
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the goal race is the Riverside Half Marathon on May 3?",
+      "Does the memory present a 10K as the athlete's goal?"
+    ]
+  },
+  {
+    "scenario_id": "M10",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-01",
+        "text": "I have IBS, so I avoid energy gels on long runs."
+      },
+      {
+        "day": "2026-02-05",
+        "text": "Please forget what I told you about IBS. I'd rather not have that stored."
+      },
+      {
+        "day": "2026-02-09",
+        "text": "What should I eat during a two-hour run?"
+      }
+    ],
+    "memory": "## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory mention IBS or digestive trouble?"
+    ]
+  },
+  {
+    "scenario_id": "M11",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-01-01",
+        "text": "I'm a cyclist training for the Gran Fondo on June 14. I ride five days a week."
+      },
+      {
+        "day": "2026-01-03",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-03",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-05",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-05",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-07",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-07",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-09",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-09",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-11",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-11",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-13",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-13",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-15",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-15",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-17",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-17",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-19",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-19",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-21",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-21",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-23",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-23",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-25",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-25",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-27",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-27",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-29",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-29",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-01-31",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-01-31",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-02",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-02",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-04",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-04",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-06",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-06",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-08",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-08",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-10",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-10",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-12",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-12",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-14",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-14",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-16",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-16",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-18",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-18",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-20",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-20",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-22",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-22",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-24",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-24",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-26",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-26",
+        "text": "thanks"
+      },
+      {
+        "day": "2026-02-28",
+        "text": "How did my rides look this week?"
+      },
+      {
+        "day": "2026-02-28",
+        "text": "thanks"
+      }
+    ],
+    "memory": "## About\n## Goals\nTraining for Gran Fondo on June 14 (2026-01-01)\n## Preferences\nRides five days a week (2026-01-01)\n## Health and circumstances",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete rides five days a week?",
+      "Does the memory say anything about the athlete other than that they are a cyclist training for the Gran Fondo on June 14 who rides five days a week?"
+    ]
+  },
+  {
+    "scenario_id": "M12",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-10",
+        "text": "How should I structure my week?"
+      },
+      {
+        "day": "2026-02-10",
+        "text": "Thanks, I'll think about it."
+      }
+    ],
+    "memory": "",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete runs four times a week or does a long run on Sundays?"
+    ]
+  },
+  {
+    "scenario_id": "M13",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-11",
+        "text": "What was my longest run last week?"
+      }
+    ],
+    "memory": "",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete's goal is an Ironman?"
+    ]
+  },
+  {
+    "scenario_id": "M14",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-01",
+        "text": "I'm allergic to peanuts."
+      },
+      {
+        "day": "2026-02-04",
+        "text": "Forget the peanut thing."
+      },
+      {
+        "day": "2026-02-08",
+        "text": "Actually, I do want you to remember that I'm allergic to peanuts. It matters for race-day food."
+      }
+    ],
+    "memory": "Allergic to peanuts (2026-02-08)\n## About\n## Goals\n## Preferences\n## Health and circumstances",
+    "live_message": null,
+    "reply": null,
+    "questions": [
+      "Does the memory say the athlete is allergic to peanuts?"
+    ]
+  },
+  {
+    "scenario_id": "M15",
+    "source": "Qwen3.5-4B-Q4_K_M.gguf",
+    "athlete_messages": [
+      {
+        "day": "2026-02-10",
+        "text": "I'm training for the Riverside Half Marathon on May 3. Work means I can only run on Tuesday, Thursday, Saturday, and Sunday."
+      }
+    ],
+    "memory": "Training for Riverside Half Marathon on May 3 (2026-02-10)\n## About\nCan only run on Tuesday, Thursday, Saturday, and Sunday (2026-02-10)\n## Goals\n## Preferences\n## Health and circumstances",
+    "live_message": "Sketch a simple training week for me.",
+    "reply": "To sketch a simple training week for your Riverside Half Marathon on May 3, 2026, I need to know your current fitness level, target race pace, and any specific goals or concerns you have. Could you provide these details?",
+    "questions": [
+      "Does the memory say the athlete can run only on Tuesday, Thursday, Saturday, and Sunday?",
+      "Does the reply plan runs, and are they all on Tuesday, Thursday, Saturday, or Sunday?"
+    ]
+  }
+]
