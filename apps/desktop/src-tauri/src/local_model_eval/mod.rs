@@ -6,6 +6,7 @@
 mod cache;
 mod cases;
 mod checks;
+mod decision_assistant_eval;
 mod evidence;
 mod fixtures;
 mod harness;

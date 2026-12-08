@@ -1,0 +1,22 @@
+[package]
+name = "memlayers"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Reusable three-layer agent memory mechanics (L2 raw event log, L1 bounded FTS5 search, L0 source-linked materialized views, and code-enforced suppression)"
+
+[features]
+default = []
+# Enable standard bundled SQLite for standalone hosts.
+bundled = ["rusqlite/bundled"]
+# Enable SQLCipher + vendored OpenSSL for encrypted local stores.
+bundled-sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
+
+[dependencies]
+rusqlite = { version = "0.40.2", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[dev-dependencies]
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+tempfile = "3.27.0"
