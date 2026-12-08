@@ -110,3 +110,12 @@ Passing by inspection: M01 (wrong heading, fact kept), M07 (wrong headings, fact
 
 - **Not yet verified:** `n=1` greedy run per arm on 12 synthetic cases (PR #75's full bar calls for 15–30 runs on a larger held-out set and calibrated semantic judge grading once `OPENAI_API_KEY` is supplied); no desktop UI or signed-app verification; no remote-model history exposure.
 - **Production defaults untouched:** `SCHEMA_VERSION` stays `7`, production chat (`chat_tools.rs`, `investigation.rs`, `memory_page.rs`) is unchanged, and `memory_layers` tables/FTS5 are strictly opt-in.
+
+## Raw synthetic JSON reports
+
+Committed on this draft experiment branch at maintainer request (100% synthetic scenarios and model outputs, zero personal data or local paths):
+
+- [baseline_pr74_3a95c47_memories.json](athlete-memory-experiment-reports/baseline_pr74_3a95c47_memories.json)
+- [memory_experiment_ab.json](athlete-memory-experiment-reports/memory_experiment_ab.json)
+- [memory_experiment_abcd.json](athlete-memory-experiment-reports/memory_experiment_abcd.json)
+
