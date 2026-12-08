@@ -715,9 +715,10 @@ pub(super) type ChatDecide<'a> = dyn FnMut(&crate::decision::Decision) -> Result
     + 'a;
 
 /// Run one chat turn. First the model classifies the message; one that only acknowledges the last
-/// reply gets no answer. Otherwise the model sees the conversation and the tools in its own chat format, may call tools up to
-/// `MAX_TOOL_CALLS` times, and then replies in free text; after the last allowed call, the model
-/// must reply. Rust runs the tools and attaches the citations (D11).
+/// reply gets no answer. Otherwise the model sees the conversation and the tools in its own chat
+/// format, may call tools up to `MAX_TOOL_CALLS` times, and then replies in free text; after the
+/// last allowed call or a repeated identical tool call, the model must reply. Rust runs the tools
+/// and attaches the citations (D11).
 pub(super) fn run_training_chat_turn(
     session: &mut TrainingChatSession,
     message: String,
@@ -744,11 +745,12 @@ pub(super) fn run_training_chat_turn(
     let mut listed_citations = Vec::new();
     let mut tool_calls = 0;
     let mut calls_made = std::collections::HashSet::new();
+    let mut force_reply_only = false;
     loop {
-        let tool_use = if tool_calls < MAX_TOOL_CALLS {
-            ToolUse::Allowed
-        } else {
+        let tool_use = if force_reply_only || tool_calls >= MAX_TOOL_CALLS {
             ToolUse::ReplyOnly
+        } else {
+            ToolUse::Allowed
         };
         let output = match model(&messages, tool_use) {
             Ok(output) => output,
@@ -834,10 +836,11 @@ pub(super) fn run_training_chat_turn(
                 call.function.arguments.trim().to_owned(),
             );
             if !calls_made.insert(key) {
+                force_reply_only = true;
                 messages.push(NativeChatMessage::Tool {
                     tool_call_id: call.id,
                     content: format!(
-                        "Error: {} was already called with these arguments; its result is above.",
+                        "Error: {} was already called with these arguments; its result is above. Reply directly now without calling more tools.",
                         call.function.name
                     ),
                 });
@@ -1808,6 +1811,24 @@ mod tests {
             .collect()
     }
 
+    /// `count` distinct read_training_data calls, then `last`.
+    fn distinct_find_calls(
+        count: usize,
+        last: Result<NativeAssistantOutput, ChatModelFailure>,
+    ) -> Vec<Result<NativeAssistantOutput, ChatModelFailure>> {
+        (1..=count)
+            .map(|days| {
+                Ok(tool_call_with(
+                    crate::chat_tools::READ_TRAINING_DATA,
+                    &format!(
+                        r#"{{"request":{{"kind":"activities","days":{days},"end_date":"2026-03-01","sport":"running","page":1,"compare_with_previous":false,"order":"recent","limit":1}}}}"#
+                    ),
+                ))
+            })
+            .chain(std::iter::once(last))
+            .collect()
+    }
+
     /// Run one turn with scripted model outputs and return what the model saw on each call.
     fn scripted_turn(
         session: &mut TrainingChatSession,
@@ -2110,17 +2131,56 @@ mod tests {
             &mut session,
             &library,
             "Compare my runs.",
-            repeated_find_calls(MAX_TOOL_CALLS, Ok(text_reply("Here is what I found."))),
+            repeated_find_calls(2, Ok(text_reply("Here is what I found."))),
         );
-        assert_eq!(seen.len(), MAX_TOOL_CALLS + 1);
+        assert_eq!(seen.len(), 3, "a duplicate call ends tool use immediately");
         let Some(NativeChatMessage::Tool { content, .. }) = seen[2].last() else {
             panic!("the model should see the repeat check");
         };
         assert_eq!(
             content,
-            "Error: read_training_data was already called with these arguments; its result is above.",
+            "Error: read_training_data was already called with these arguments; its result is above. Reply directly now without calling more tools.",
             "a repeated call is not run again"
         );
+        assert_eq!(
+            tool_uses,
+            vec![ToolUse::Allowed, ToolUse::Allowed, ToolUse::ReplyOnly],
+            "after a duplicate call the very next pass must be reply-only"
+        );
+        let TrainingChatResponse::Turn { reply, .. } = response else {
+            panic!("after a duplicate call the model's text is the reply");
+        };
+        assert_eq!(reply.text, "Here is what I found.");
+
+        let (response, seen, tool_uses) = scripted_turn(
+            &mut session,
+            &library,
+            "Compare my walks.",
+            repeated_find_calls(2, Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA))),
+        );
+        assert_eq!(seen.len(), 3);
+        assert_eq!(
+            tool_uses,
+            vec![ToolUse::Allowed, ToolUse::Allowed, ToolUse::ReplyOnly]
+        );
+        assert!(
+            matches!(
+                response,
+                TrainingChatResponse::Error {
+                    code: TrainingChatError::ModelUnavailable,
+                    ..
+                }
+            ),
+            "a tool call on the reply-only pass after a duplicate is never shown as the reply"
+        );
+
+        let (response, seen, tool_uses) = scripted_turn(
+            &mut session,
+            &library,
+            "Compare my swims.",
+            distinct_find_calls(MAX_TOOL_CALLS, Ok(text_reply("Here is what I found."))),
+        );
+        assert_eq!(seen.len(), MAX_TOOL_CALLS + 1);
         assert_eq!(
             tool_uses.last(),
             Some(&ToolUse::ReplyOnly),
@@ -2138,7 +2198,7 @@ mod tests {
             &mut session,
             &library,
             "Compare my rides.",
-            repeated_find_calls(
+            distinct_find_calls(
                 MAX_TOOL_CALLS,
                 Ok(tool_call(crate::chat_tools::READ_TRAINING_DATA)),
             ),

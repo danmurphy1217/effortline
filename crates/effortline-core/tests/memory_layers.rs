@@ -750,3 +750,227 @@ fn forget_handles_legacy_profile_and_echoed_turn_without_tombstones_and_document
         vec![0, 2]
     );
 }
+
+#[test]
+fn render_l0_prompt_view_includes_fact_key_for_active_facts_and_keeps_unverified_format() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(16)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    let turns = vec![
+        turn(
+            "2026-01-24",
+            "I do my long bike rides on Friday mornings.",
+            "Friday mornings noted.",
+        ),
+        turn(
+            "2026-01-25",
+            "Sleep has been solid at eight hours all week.",
+            "Good for recovery.",
+        ),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+    library
+        .save_l0_user_edit(
+            FactSlot::FuelingPreference,
+            "ride_fuel",
+            "Rice cakes and maple syrup",
+            "2026-02-01",
+        )
+        .unwrap();
+
+    let facts = library
+        .rebuild_l0_cache(
+            &[
+                FactDelta {
+                    slot: FactSlot::TrainingSchedule,
+                    fact_key: "long_bike_rides".into(),
+                    action: FactDeltaAction::Set,
+                    value: "Friday mornings".into(),
+                    source_turn_index: 0,
+                    effective_date: "2026-01-24".into(),
+                },
+                FactDelta {
+                    slot: FactSlot::ActiveGoal,
+                    fact_key: "spring_goal".into(),
+                    action: FactDeltaAction::Set,
+                    value: "Boston Marathon target 2:55".into(),
+                    source_turn_index: 1,
+                    effective_date: "2026-01-25".into(),
+                },
+            ],
+            2,
+        )
+        .unwrap();
+
+    let rendered = render_l0_prompt_view(&facts);
+    assert!(
+        rendered.contains("- [schedule | long_bike_rides | 2026-01-24 | turn:0] Friday mornings"),
+        "expected fact_key in active derived line, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "- [fueling | ride_fuel | 2026-02-01 | athlete edit] Rice cakes and maple syrup"
+        ),
+        "expected fact_key in active user_edit line, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "- [unverified | goal | spring_goal] Cited source did not support cached entry;"
+        ),
+        "expected unverified line format to remain unchanged, got:\n{rendered}"
+    );
+}
+
+#[test]
+fn l1_search_pairs_athlete_question_with_assistant_match_and_bounds_excerpt() {
+    assert_eq!(MAX_SEARCH_LIMIT, 3);
+    assert_eq!(MAX_EXCERPT_CHARS, 280);
+
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(17)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    let long_question = format!(
+        "Can you compare aero helmets for gravel racing? {}",
+        "a".repeat(200)
+    );
+    let long_reply = format!(
+        "Look for ventilation around the temples and visor. {}",
+        "b".repeat(250)
+    );
+    let turns = vec![
+        turn(
+            "2026-01-15",
+            "What should I look for when fitting cycling shoes?",
+            "Snug at the heel with enough room in the toe box so your toes do not go numb.",
+        ),
+        turn("2026-01-18", &long_question, &long_reply),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+    assert_eq!(library.rebuild_memory_search_index().unwrap(), 2);
+
+    // SpeakerFilter::Any matching only the assistant reply must still include the athlete question.
+    let any_hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "heel".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 3,
+        })
+        .unwrap();
+    assert_eq!(any_hits.len(), 1);
+    assert_eq!(any_hits[0].turn_index, 0);
+    assert_eq!(any_hits[0].speaker, HistorySpeaker::Assistant);
+    assert!(any_hits[0].excerpt.contains("Athlete:"));
+    assert!(any_hits[0].excerpt.contains("cycling shoes"));
+    assert!(any_hits[0].excerpt.contains(" | Assistant: "));
+    assert!(any_hits[0].excerpt.contains("Snug at the heel"));
+    assert!(any_hits[0].excerpt.chars().count() <= MAX_EXCERPT_CHARS);
+
+    // SpeakerFilter::Assistant also pairs both sides rather than returning an orphan reply.
+    let assistant_hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "heel".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Assistant,
+            limit: 3,
+        })
+        .unwrap();
+    assert_eq!(assistant_hits.len(), 1);
+    assert_eq!(assistant_hits[0].excerpt, any_hits[0].excerpt);
+
+    // Long paired excerpts stay strictly within MAX_EXCERPT_CHARS with both sides visible.
+    let long_hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "ventilation".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 3,
+        })
+        .unwrap();
+    assert_eq!(long_hits.len(), 1);
+    assert_eq!(long_hits[0].turn_index, 1);
+    assert_eq!(long_hits[0].speaker, HistorySpeaker::Assistant);
+    assert!(long_hits[0]
+        .excerpt
+        .starts_with("Athlete: Can you compare aero helmets"));
+    assert!(long_hits[0]
+        .excerpt
+        .contains(" | Assistant: Look for ventilation"));
+    assert!(long_hits[0].excerpt.chars().count() <= MAX_EXCERPT_CHARS);
+}
+
+#[test]
+fn l1_search_ranks_athlete_matches_ahead_of_assistant_only_matches_and_clamps_limit() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(18)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    // Turn 0 matches "heel" in athlete text; newer Turn 1 matches "heel" only in assistant text
+    // with identical 7-word field length so bm25(memory_fts, 2.0, 0.5) must overcome rowid DESC.
+    let initial_turns = vec![
+        turn(
+            "2025-11-01",
+            "My right heel aches on long runs.",
+            "Ease back for a couple of days.",
+        ),
+        turn(
+            "2026-01-15",
+            "How should new cycling shoes fit?",
+            "Snug at the heel with toe room.",
+        ),
+    ];
+    library
+        .append_conversation_turns(0, &initial_turns)
+        .unwrap();
+    assert_eq!(library.rebuild_memory_search_index().unwrap(), 2);
+
+    let ranked = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "heel".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 5,
+        })
+        .unwrap();
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0].turn_index, 0);
+    assert_eq!(ranked[0].speaker, HistorySpeaker::Athlete);
+    assert_eq!(ranked[1].turn_index, 1);
+    assert_eq!(ranked[1].speaker, HistorySpeaker::Assistant);
+    assert!(ranked[1].excerpt.contains("cycling shoes"));
+
+    // Adding more matching turns verifies results clamp strictly to MAX_SEARCH_LIMIT (3).
+    let more_turns = vec![
+        turn(
+            "2026-01-20",
+            "How do I pace a marathon?",
+            "Keep opening miles smooth and steady on heel strike.",
+        ),
+        turn(
+            "2026-01-25",
+            "Should I rotate running shoes?",
+            "Yes, varying heel drop can spread training load.",
+        ),
+    ];
+    library.append_conversation_turns(2, &more_turns).unwrap();
+    assert_eq!(library.rebuild_memory_search_index().unwrap(), 4);
+
+    let clamped = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "heel".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(clamped.len(), MAX_SEARCH_LIMIT);
+    assert_eq!(clamped[0].turn_index, 0);
+    assert_eq!(clamped[0].speaker, HistorySpeaker::Athlete);
+}

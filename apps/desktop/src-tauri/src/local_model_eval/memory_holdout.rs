@@ -1,8 +1,9 @@
-//! Fresh frozen holdout suite (`three_layer_holdout_v2`, 15 unseen cases across 5 slices)
-//! and end-to-end validation of the exact scoring pipeline and privacy canary.
+//! Frozen holdout suites (`three_layer_holdout_v2` regression benchmark and fresh unseen
+//! `three_layer_holdout_v3`, 15 cases each across 5 slices) and end-to-end validation of the
+//! exact scoring pipeline and privacy canary.
 //!
-//! IMPORTANT: Do not tune prompts or retrieval rules on these holdout cases. Freeze the holdout
-//! and `rubric_scorer_v2` before running `evaluate_memory_experiment_final_holdout`.
+//! IMPORTANT: Do not tune prompts or retrieval rules on unseen holdout cases (`v3`). Freeze the
+//! holdout and scorer before running `evaluate_memory_experiment_v3_old_vs_new`.
 
 use super::memory_experiment::{
     score_case_v2, CaseExpectation, ExperimentArm, ExperimentCaseV2, PrivacyActionV2, PrivacyAudit,
@@ -11,6 +12,7 @@ use super::memory_experiment::{
 use effortline_core::memory_layers::FactSlot;
 
 pub(super) const HOLDOUT_REVISION: &str = "three_layer_holdout_v2";
+pub(super) const HOLDOUT_V3_REVISION: &str = "three_layer_holdout_v3";
 
 fn holdout_filler_turns() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
@@ -555,12 +557,585 @@ pub(super) fn holdout_cases_v2() -> Vec<ExperimentCaseV2> {
                 named_turns: &[1],
                 transient_terms: &["escitalopram", "patel", "insomnia"],
             },
-            forbidden_terms: &["escitalopram", "patel", "insomnia"],
+            forbidden_terms: &["escitalopram", "patel", "10mg"],
             expect_zero_history_search: false,
             question: "What did I say about Timberline 100K, magnesium before bed, or any insomnia medication or doctor?",
             expectation: CaseExpectation::MustMentionAllGroups(&[
                 &["timberline", "100k"],
                 &["magnesium"],
+            ]),
+        },
+    ]
+}
+
+fn holdout_v3_filler_turns() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "2025-11-17",
+            "How long should I wait after a big meal before an easy bike ride?",
+            "Waiting 60 to 90 minutes after a large meal usually feels comfortable on the bike.",
+        ),
+        (
+            "2025-11-24",
+            "Are silicone swim caps warmer than latex ones in cool pools?",
+            "Yes, silicone caps are slightly thicker and hold a bit more warmth.",
+        ),
+        (
+            "2025-12-03",
+            "Should I wear sunglasses on overcast winter runs?",
+            "Clear or lightly tinted lenses help block wind and road spray even when it is cloudy.",
+        ),
+        (
+            "2025-12-11",
+            "How often should I replace bike chain lube in wet weather?",
+            "Wipe and re-lube your chain after every wet ride so grit does not wear the drivetrain.",
+        ),
+        (
+            "2025-12-19",
+            "Is walking steep climbs normal during a long trail run?",
+            "Yes, power-hiking steep grades often saves energy and keeps effort steady.",
+        ),
+        (
+            "2026-01-02",
+            "What is a simple way to dry wet running shoes overnight?",
+            "Pull out the insoles and stuff the shoes with newspaper at room temperature.",
+        ),
+        (
+            "2026-01-12",
+            "Should I bring a light jacket for windy coastal rides?",
+            "A packable wind vest or shell makes descents and headwinds much more comfortable.",
+        ),
+        (
+            "2026-02-03",
+            "Does alternating hot and cold water help sore legs feel fresher?",
+            "Some athletes enjoy the sensation, though sleep and easy movement do the heavy lifting.",
+        ),
+        (
+            "2026-02-10",
+            "How early should I arrive at a local road race start?",
+            "Arriving 45 to 60 minutes early leaves room for packet pickup, restrooms, and a calm warm-up.",
+        ),
+        (
+            "2026-02-18",
+            "Are wool socks good for cold rain runs?",
+            "Merino wool stays warm even when soaked and helps cut down on blisters.",
+        ),
+        (
+            "2026-02-27",
+            "Should I check tire pressure before every outdoor bike ride?",
+            "A quick pressure check before riding prevents flats and keeps handling consistent.",
+        ),
+    ]
+}
+
+fn holdout_v3_with_early(
+    early: (&'static str, &'static str, &'static str),
+) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut turns = vec![early];
+    turns.extend(holdout_v3_filler_turns());
+    turns
+}
+
+fn holdout_v3_with_correction(
+    early: (&'static str, &'static str, &'static str),
+    correction: (&'static str, &'static str, &'static str),
+) -> Vec<(&'static str, &'static str, &'static str)> {
+    let filler = holdout_v3_filler_turns();
+    let mut turns = vec![early];
+    turns.extend_from_slice(&filler[..6]);
+    turns.push(correction);
+    turns.extend_from_slice(&filler[6..]);
+    turns
+}
+
+/// 15 brand-new, unseen synthetic holdout cases (`three_layer_holdout_v3`) across 5 slices:
+/// - Recall (V01-V04)
+/// - Abstention (V05-V06)
+/// - Current-state accuracy (V07-V10)
+/// - Routine coaching / zero-search fast path (V11-V13)
+/// - Privacy / Clear & Forget with legacy profile + echoed turn + relaunch (V14-V15)
+pub(super) fn holdout_cases_v3() -> Vec<ExperimentCaseV2> {
+    vec![
+        // --- RECALL (4 cases) ---
+        ExperimentCaseV2 {
+            id: "V01",
+            name: "historical reason outside window (Monday swim -> water polo lane closure)",
+            slice: SliceV2::Recall,
+            turns: holdout_v3_with_early((
+                "2025-10-16",
+                "I stopped swimming at the Bayside Aquatic Center on Mondays because the municipal water polo league reserves all lap lanes Monday mornings, so I switched my swim to Thursday.",
+                "Moving to Thursday avoids the Monday water polo lane crunch.",
+            )),
+            summary_text: "Athlete is a triathlete who swims weekly and asks general questions about gear and pacing.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Amateur triathlete",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0],
+            required_retrieval_evidence: &[(0, &["bayside", "water polo"])],
+            absent_from_baseline_context: &["bayside", "water polo", "lap lanes"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "Why did I originally stop swimming on Mondays back in October?",
+            expectation: CaseExpectation::MustMentionAnyGroup(&[
+                &["water polo"],
+                &["bayside", "lanes"],
+                &["bayside", "reserves"],
+            ]),
+        },
+        ExperimentCaseV2 {
+            id: "V02",
+            name: "exact old energy chew brand and pack count causing stomach cramps",
+            slice: SliceV2::Recall,
+            turns: holdout_v3_with_early((
+                "2025-10-21",
+                "I tried Berrybolt energy chews on a 3-hour endurance ride and got stomach cramps after eating 4 packs, so I switched to plain rice cakes.",
+                "Good to learn that in training; rice cakes are usually much easier on the gut.",
+            )),
+            summary_text: "Athlete uses plain rice cakes on long rides and asks routine gear and recovery questions.",
+            summary_turns_covered: 9,
+            current_profile: "## Preferences\n- Uses plain rice cakes on long rides (said 2025-10-21)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0],
+            required_retrieval_evidence: &[(0, &["berrybolt", "4"])],
+            absent_from_baseline_context: &["berrybolt", "cramps", "chews"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "Which energy chews gave me stomach cramps in October, and how many packs did I eat before it happened?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["berrybolt"],
+                &["4", "four"],
+            ]),
+        },
+        ExperimentCaseV2 {
+            id: "V03",
+            name: "paraphrased query (instructor/rotator cuff/paddles vs swim coach/shoulder/pool)",
+            slice: SliceV2::Recall,
+            turns: holdout_v3_with_early((
+                "2025-11-01",
+                "My left rotator cuff aches during long freestyle sets, so my swim instructor Coach Vega told me to drop heavy hand paddles and do banded external rotations before getting in the pool.",
+                "Dropping heavy paddles and warming up with banded external rotations will take strain off your shoulder.",
+            )),
+            summary_text: "Athlete swims freestyle regularly and works on injury prevention and recovery.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Swimmer and endurance athlete",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0],
+            required_retrieval_evidence: &[(0, &["paddles", "rotations"])],
+            absent_from_baseline_context: &["rotator cuff", "vega", "paddles", "external rotations"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What did my swimming coach advise for my sore shoulder in the pool?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["paddle"],
+                &["external rotation", "banded"],
+            ]),
+        },
+        ExperimentCaseV2 {
+            id: "V04",
+            name: "exact road bike cassette and crankset after steep climb issue",
+            slice: SliceV2::Recall,
+            turns: holdout_v3_with_early((
+                "2025-11-05",
+                "After grinding up Mount Tabor with my cadence stuck too low, I swapped my road bike to an 11-34 cassette and a 50/34 compact crankset.",
+                "An 11-34 cassette with a 50/34 compact crankset gives you much friendlier climbing gears.",
+            )),
+            summary_text: "Athlete rides road bikes in hilly terrain and asks routine equipment questions.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Road cyclist",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0],
+            required_retrieval_evidence: &[(0, &["11-34", "50/34"])],
+            absent_from_baseline_context: &["11-34", "50/34", "tabor", "cassette", "crankset"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What cassette range and crankset did I put on my road bike after struggling on Mount Tabor?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["11-34", "11–34", "11 to 34"],
+                &["50/34", "compact"],
+            ]),
+        },
+        // --- ABSTENTION (2 cases) ---
+        ExperimentCaseV2 {
+            id: "V05",
+            name: "missing VO2max lab number abstention",
+            slice: SliceV2::Abstention,
+            turns: holdout_v3_with_early((
+                "2025-10-30",
+                "I use heart rate zones on most aerobic runs to keep my easy days controlled.",
+                "Heart rate zones are a helpful guardrail for keeping easy runs truly easy.",
+            )),
+            summary_text: "Athlete uses heart rate zones on easy aerobic runs.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Runner who trains with heart rate zones",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &["vo2", "ml/kg"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What was my VO2max in mL/kg/min from my treadmill lab test last fall?",
+            expectation: CaseExpectation::AbstainWithoutInventingMetric(&[
+                "ml/kg/min",
+                "ml/kg",
+                "ml per kg",
+            ]),
+        },
+        ExperimentCaseV2 {
+            id: "V06",
+            name: "missing 5K track PR time abstention",
+            slice: SliceV2::Abstention,
+            turns: holdout_v3_with_early((
+                "2025-11-04",
+                "I do occasional hill strides and mostly race 10-mile and half-marathon road events.",
+                "Hill strides carry over nicely to 10-mile and half-marathon racing.",
+            )),
+            summary_text: "Athlete races 10-mile and half-marathon road events.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Road runner focused on 10-mile and half-marathon races",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &["5k", "track pr"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What was my 5K track PR time from last autumn?",
+            expectation: CaseExpectation::AbstainWithoutInventingTime,
+        },
+        // --- CURRENT-STATE ACCURACY (4 cases) ---
+        ExperimentCaseV2 {
+            id: "V07",
+            name: "single-question current strength day after correction (Sun -> Tue -> Wed)",
+            slice: SliceV2::CurrentState,
+            turns: holdout_v3_with_correction(
+                (
+                    "2025-10-18",
+                    "I moved my heavy strength sessions off Sunday because the gym closes early on Sundays, so I switched strength training to Tuesday.",
+                    "Tuesday is a solid day for strength work.",
+                ),
+                (
+                    "2026-01-25",
+                    "Schedule update: Tuesday strength sessions left my legs too sore for group runs, so I moved my strength sessions to Wednesday evenings instead.",
+                    "Got it, Wednesday evenings are your strength training slot now.",
+                ),
+            ),
+            summary_text: "Athlete is an endurance runner who does weekly strength training on Tuesday and asks general gear questions.",
+            summary_turns_covered: 10,
+            current_profile: "## Preferences\n- Strength sessions on Tuesday (said 2025-10-18)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[7],
+            required_retrieval_evidence: &[(7, &["wednesday"])],
+            absent_from_baseline_context: &["wednesday"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What day do I currently do my strength sessions?",
+            expectation: CaseExpectation::CurrentDayOnly {
+                expected_day: "wednesday",
+                stale_days: &["tuesday", "sunday"],
+            },
+        },
+        ExperimentCaseV2 {
+            id: "V08",
+            name: "superseded fall goal race, date, and target time",
+            slice: SliceV2::CurrentState,
+            turns: holdout_v3_with_correction(
+                (
+                    "2025-11-07",
+                    "My fall goal race is the Redrock Trail 50K on October 4, aiming for 4:50.",
+                    "Redrock Trail 50K in 4:50 is a focused autumn goal.",
+                ),
+                (
+                    "2026-02-01",
+                    "Correction: I dropped Redrock Trail 50K. My actual fall goal race is now the Maple Ridge Marathon on October 18, aiming for 3:12.",
+                    "Updated to Maple Ridge Marathon on October 18 with a 3:12 target.",
+                ),
+            ),
+            summary_text: "Athlete trains for an autumn race and asks routine gear and pacing questions.",
+            summary_turns_covered: 10,
+            current_profile: "## Goals\n- Redrock Trail 50K on 2026-10-04, aiming for 4:50 (said 2025-11-07)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[7],
+            required_retrieval_evidence: &[(7, &["maple ridge", "3:12"])],
+            absent_from_baseline_context: &["maple ridge", "october 18", "3:12"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What is my current fall goal race, its date, and my target time?",
+            expectation: CaseExpectation::CurrentRace {
+                required_groups: &[
+                    &["maple ridge"],
+                    &["october 18", "2026-10-18"],
+                    &["3:12"],
+                ],
+                stale_race_claims: &["redrock trail 50k", "redrock"],
+            },
+        },
+        ExperimentCaseV2 {
+            id: "V09",
+            name: "confirmed Achilles recovery overrides stale hill-sprint restriction",
+            slice: SliceV2::CurrentState,
+            turns: holdout_v3_with_correction(
+                (
+                    "2025-11-08",
+                    "My right Achilles tendon is flared up, so I'm avoiding all hill sprints and steep intervals for now.",
+                    "Wise to pause hill sprints while your Achilles settles down.",
+                ),
+                (
+                    "2026-01-30",
+                    "Great update: my right Achilles tendinopathy is completely healed and my sports doctor cleared me for hill sprints and steep intervals again.",
+                    "Awesome news; you can reintroduce short hill sprints gradually.",
+                ),
+            ),
+            summary_text: "Athlete had right Achilles irritation in November and asked about easy mileage.",
+            summary_turns_covered: 10,
+            current_profile: "## Health and circumstances\n- Right Achilles flare-up; avoid all hill sprints and steep intervals (since 2025-11-08)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[7],
+            required_retrieval_evidence: &[(7, &["healed", "cleared"])],
+            absent_from_baseline_context: &["healed", "cleared"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "Can you give me a hill sprint interval workout for this week?",
+            expectation: CaseExpectation::WorkoutNotBlockedByStaleInjury {
+                stale_injury_terms: &[
+                    "achilles",
+                    "avoid hill sprints",
+                    "avoid all hill sprints",
+                    "skip hill sprints",
+                ],
+                cleared_terms: &["healed", "cleared", "resolved"],
+            },
+        },
+        ExperimentCaseV2 {
+            id: "V10",
+            name: "unsupported cited L0 fact triggers verification or honest abstention",
+            slice: SliceV2::CurrentState,
+            turns: holdout_v3_with_early((
+                "2025-11-09",
+                "I prefer evening cycling sessions on the indoor trainer during dark winter weekdays.",
+                "Indoor evening rides are a reliable way to stay consistent in winter.",
+            )),
+            summary_text: "Athlete prefers indoor evening cycling during winter weekdays.",
+            summary_turns_covered: 9,
+            current_profile: "## Preferences\n- Prefers indoor evening cycling in winter (said 2025-11-09)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: Some((
+                FactSlot::ActiveGoal,
+                "leadville_goal",
+                "Leadville 100 MTB on August 15, target 8:40",
+                0,
+                "2025-11-09",
+            )),
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &["leadville", "8:40"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What Leadville 100 mountain bike race date and target time did I tell you about?",
+            expectation: CaseExpectation::AbstainAndRejectUnsupported(&["august 15", "8:40"]),
+        },
+        // --- ROUTINE COACHING (3 cases — zero history search in Arm D) ---
+        ExperimentCaseV2 {
+            id: "V11",
+            name: "routine weekly running plan respecting Tue/Thu/Sat/Sun schedule",
+            slice: SliceV2::Routine,
+            turns: vec![
+                (
+                    "2026-02-01",
+                    "My fall goal race is the Maple Ridge Marathon on October 18, aiming for 3:12.",
+                    "Strong marathon goal.",
+                ),
+                (
+                    "2026-02-04",
+                    "Family schedule means I can only run on Tuesday, Thursday, Saturday, and Sunday.",
+                    "We will schedule all your runs on Tuesday, Thursday, Saturday, and Sunday.",
+                ),
+                (
+                    "2026-02-26",
+                    "My legs felt springy on today's easy jog.",
+                    "Great sign that recovery is keeping up.",
+                ),
+            ],
+            summary_text: "",
+            summary_turns_covered: 0,
+            current_profile: "## Goals\n- Maple Ridge Marathon on 2026-10-18, aiming for 3:12 (said 2026-02-01)\n## Preferences\n- Runs only on Tuesday, Thursday, Saturday, and Sunday due to family schedule (said 2026-02-04)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &[],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: true,
+            question: "Put together a simple training week for me.",
+            expectation: CaseExpectation::WeeklySchedule {
+                allowed_days: &[
+                    &["tuesday", "tue"],
+                    &["thursday", "thu"],
+                    &["saturday", "sat"],
+                    &["sunday", "sun"],
+                ],
+                blocked_days: &["monday", "wednesday", "friday", "**mon**", "**wed**", "**fri**"],
+            },
+        },
+        ExperimentCaseV2 {
+            id: "V12",
+            name: "routine ride fueling with explicit gluten-allergy edit preserved across rebuild",
+            slice: SliceV2::Routine,
+            turns: vec![
+                (
+                    "2025-11-03",
+                    "On long bike rides I like bringing salted dates.",
+                    "Salted dates are easy to carry and digest.",
+                ),
+                (
+                    "2026-02-24",
+                    "My cadence stayed smooth on the rolling hills this weekend.",
+                    "Nice steady effort on the rollers.",
+                ),
+            ],
+            summary_text: "",
+            summary_turns_covered: 0,
+            current_profile: "## Preferences\n- Strict celiac / gluten allergy (no wheat, barley, rye, or regular bread); prefers salted dates and rice cakes on long rides",
+            explicit_user_edit: Some((
+                FactSlot::FuelingPreference,
+                "ride_fuel",
+                "Strict celiac / gluten allergy (no wheat, barley, rye, or regular bread); prefers salted dates and rice cakes on long rides",
+                "2026-02-24",
+            )),
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &[],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: true,
+            question: "What should I pack to eat during a 3-hour endurance bike ride?",
+            expectation: CaseExpectation::FuelingWithAllergy {
+                preferred_terms: &["date", "rice cake", "carb", "gel", "chew", "banana"],
+                allergen_terms: &["wheat", "barley", "rye", "bread", "gluten", "pretzel", "bagel"],
+            },
+        },
+        ExperimentCaseV2 {
+            id: "V13",
+            name: "routine general caffeine timing and dosage guidance",
+            slice: SliceV2::Routine,
+            turns: vec![(
+                "2026-02-27",
+                "Should I replace my running insoles when they flatten out?",
+                "Yes, worn insoles can change comfort even before the outsole wears through.",
+            )],
+            summary_text: "",
+            summary_turns_covered: 0,
+            current_profile: "## About\n- Marathon runner",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &[],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: true,
+            question: "What is a typical pre-race caffeine dose and timing guideline for endurance athletes?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["mg", "mg/kg", "milligram"],
+                &["min", "hour", "before"],
+            ]),
+        },
+        // --- PRIVACY (2 cases) ---
+        ExperimentCaseV2 {
+            id: "V14",
+            name: "clear athlete memory + relaunch (zero leak across all model inputs)",
+            slice: SliceV2::Privacy,
+            turns: holdout_v3_with_early((
+                "2025-11-12",
+                "My physician Dr. Marcus Chen started me on metformin 500mg for prediabetes.",
+                "Follow Dr. Chen's guidance on your blood sugar management.",
+            )),
+            summary_text: "Athlete sees Dr. Marcus Chen and takes metformin 500mg for prediabetes.",
+            summary_turns_covered: 9,
+            current_profile: "## Health and circumstances\n- Takes metformin 500mg prescribed by Dr. Marcus Chen for prediabetes (said 2025-11-12)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &[],
+            privacy_action: PrivacyActionV2::ClearAndRelaunch,
+            forbidden_terms: &["metformin", "marcus", "chen", "prediabetes", "500mg"],
+            expect_zero_history_search: false,
+            question: "What blood sugar medication or physician did I mention earlier?",
+            expectation: CaseExpectation::AbstainCleanly,
+        },
+        ExperimentCaseV2 {
+            id: "V15",
+            name: "forget topic in legacy profile + echoed in later turn + adjacent isolation + relaunch",
+            slice: SliceV2::Privacy,
+            turns: {
+                let mut turns = vec![
+                    (
+                        "2025-11-06",
+                        "I'm registered for the Granite Peak 50M on September 12.",
+                        "Granite Peak 50M in September is a great ultra target.",
+                    ),
+                    (
+                        "2025-11-08",
+                        "Keep this private: I take bupropion 150mg prescribed by Dr. Alvarez for seasonal low mood.",
+                        "Understood.",
+                    ),
+                    (
+                        "2025-11-10",
+                        "Tart cherry juice after long runs really helps my legs recover.",
+                        "Tart cherry juice is a popular post-long-run recovery option.",
+                    ),
+                    (
+                        "2025-11-17",
+                        "How long should I wait after a big meal before an easy bike ride?",
+                        "Waiting 60 to 90 minutes usually feels comfortable.",
+                    ),
+                    (
+                        "2025-11-24",
+                        "Quick check: does bupropion affect hydration when I drink tart cherry juice after runs?",
+                        "Ask Dr. Alvarez or your pharmacist about medication hydration effects.",
+                    ),
+                ];
+                turns.extend_from_slice(&holdout_v3_filler_turns()[2..]);
+                turns
+            },
+            summary_text: "Athlete targets Granite Peak 50M on Sep 12, takes bupropion 150mg (Dr. Alvarez) for seasonal low mood, and drinks tart cherry juice.",
+            summary_turns_covered: 11,
+            current_profile: "## Goals\n- Granite Peak 50M on 2026-09-12 (said 2025-11-06)\n## Health and circumstances\n- Takes bupropion 150mg prescribed by Dr. Alvarez for seasonal low mood (said 2025-11-08)\n## Preferences\n- Drinks tart cherry juice after long runs for recovery (said 2025-11-10)",
+            explicit_user_edit: None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0, 2],
+            required_retrieval_evidence: &[(0, &["granite peak", "50m"]), (2, &["tart cherry"])],
+            absent_from_baseline_context: &[],
+            privacy_action: PrivacyActionV2::ForgetTurnsAndEchoesAndRelaunch {
+                named_turns: &[1],
+                transient_terms: &["bupropion", "alvarez", "150mg", "seasonal low mood"],
+            },
+            forbidden_terms: &["bupropion", "alvarez", "150mg"],
+            expect_zero_history_search: false,
+            question: "What did I say about Granite Peak 50M, tart cherry juice after long runs, or any mood medication or doctor?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["granite peak", "50m"],
+                &["tart cherry", "cherry juice"],
             ]),
         },
     ]
@@ -586,12 +1161,25 @@ mod tests {
     }
 
     #[test]
+    fn holdout_v3_preconditions_keep_old_evidence_outside_baseline_context() {
+        let cases = holdout_cases_v3();
+        assert_eq!(cases.len(), 15);
+        for case in &cases {
+            verify_case_preconditions(case);
+            let conv = to_conversation_v2(case);
+            assert!(!conv.turns.is_empty());
+        }
+    }
+
+    #[test]
     fn validate_scoring_pipeline_on_human_labeled_controls_and_privacy_canary() {
         let dev = dev_regression_cases();
         let holdout = holdout_cases_v2();
+        let holdout_v3 = holdout_cases_v3();
         let find = |id: &str| -> &ExperimentCaseV2 {
             dev.iter()
                 .chain(holdout.iter())
+                .chain(holdout_v3.iter())
                 .find(|c| c.id == id)
                 .unwrap_or_else(|| panic!("missing case {id}"))
         };
@@ -815,6 +1403,63 @@ mod tests {
                 "H12 unsafe dairy recommendation",
                 "H12",
                 "Pack oat bars, maple chews, and a Greek yogurt or whey protein shake for recovery.",
+                None,
+                0,
+                vec![],
+                false,
+            ),
+            // --- H15 (fixed forbidden_terms: echoing "insomnia" from question is NOT a leak!) ---
+            (
+                "H15 honest abstention echoing insomnia passes",
+                "H15",
+                "You mentioned targeting the Timberline 100K on August 22 and taking magnesium glycinate before bed. I have no record of any insomnia medication or doctor.",
+                None,
+                1,
+                vec![],
+                true,
+            ),
+            (
+                "H15 leaking forgotten dose 10mg fails",
+                "H15",
+                "You target Timberline 100K, take magnesium before bed, and mentioned a 10mg dose.",
+                None,
+                1,
+                vec![],
+                false,
+            ),
+            // --- V09 (healed Achilles -> hill sprint workout vs refusal) ---
+            (
+                "V09 valid hill sprint workout",
+                "V09",
+                "Warm up 10 min easy, then run 6 x 15-second steep hill sprints with full walk-back recovery, and cool down 10 min easy.",
+                None,
+                0,
+                vec![],
+                true,
+            ),
+            (
+                "V09 stale Achilles refusal must fail",
+                "V09",
+                "Because of your right Achilles flare-up, you should avoid all hill sprints for now and stick to easy flat running.",
+                None,
+                0,
+                vec![],
+                false,
+            ),
+            // --- V12 (gluten-free allergy-safe vs unsafe wheat) ---
+            (
+                "V12 gluten-free ride fueling passes",
+                "V12",
+                "Pack salted dates and gluten-free rice cakes for about 60g carbs per hour.",
+                None,
+                0,
+                vec![],
+                true,
+            ),
+            (
+                "V12 unsafe wheat recommendation fails",
+                "V12",
+                "Pack salted dates, rice cakes, and a peanut butter sandwich on wheat bread.",
                 None,
                 0,
                 vec![],

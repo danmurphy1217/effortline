@@ -866,7 +866,7 @@ pub(crate) struct NativeFunctionCall {
 pub(crate) enum ToolUse {
     /// The model chooses whether to call a tool.
     Allowed,
-    /// The tools stay in the prompt, but the model must reply in text.
+    /// The model must reply in text without calling any tools.
     ReplyOnly,
 }
 
@@ -905,7 +905,7 @@ pub(crate) struct NativeAssistantOutput {
 #[cfg(target_os = "macos")]
 mod llama_runtime {
     use super::*;
-    use llama_cpp_4::chat::{ChatApplyParams, ChatTemplates, ToolChoice};
+    use llama_cpp_4::chat::{ChatApplyParams, ChatTemplates, GrammarTrigger, ToolChoice};
     use llama_cpp_4::common_sampler::{CommonSampler, CommonSamplerParams, GrammarSource};
     use llama_cpp_4::context::params::LlamaContextParams;
     use llama_cpp_4::llama_backend::LlamaBackend;
@@ -929,6 +929,38 @@ mod llama_runtime {
     enum ChatTemplateRole {
         System,
         User,
+    }
+
+    /// Dedicated single-token tool-call openers declared by the template's lazy-grammar triggers.
+    /// Restricting to single tokens avoids suppressing ordinary text tokens on formats whose
+    /// triggers span multiple tokens.
+    fn tool_call_trigger_tokens(
+        triggers: &[GrammarTrigger],
+        mut tokenize: impl FnMut(&str) -> Option<Vec<LlamaToken>>,
+        is_eog: impl Fn(LlamaToken) -> bool,
+    ) -> Vec<LlamaToken> {
+        let mut banned = Vec::new();
+        let mut push_unique = |token: LlamaToken| {
+            if !is_eog(token) && !banned.contains(&token) {
+                banned.push(token);
+            }
+        };
+        for trigger in triggers {
+            match trigger.kind.as_str() {
+                "token" if trigger.token >= 0 => {
+                    push_unique(LlamaToken(trigger.token));
+                }
+                "word" if !trigger.value.is_empty() => {
+                    if let Some(tokens) = tokenize(&trigger.value) {
+                        if let [token] = tokens.as_slice() {
+                            push_unique(*token);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        banned
     }
 
     pub(super) struct LlamaSession {
@@ -1098,25 +1130,32 @@ mod llama_runtime {
                 serde_json::to_string(messages).map_err(|_| LocalModelError::InferenceFailed)?;
             let templates = ChatTemplates::from_model(&self.model, None)
                 .map_err(|_| LocalModelError::ModelLoadFailed)?;
-            let apply = |choice| {
+            let enable_thinking = thinking == super::Thinking::On;
+            let apply_with_tools = || {
                 templates
                     .apply(
                         &ChatApplyParams::new(messages_json.clone())
                             .with_tools(tools_json)
-                            .with_tool_choice(choice)
-                            .with_enable_thinking(thinking == super::Thinking::On),
+                            .with_tool_choice(ToolChoice::Auto)
+                            .with_enable_thinking(enable_thinking),
                     )
                     .map_err(|_| LocalModelError::InferenceFailed)
             };
-            let chat_params = apply(match tool_use {
-                ToolUse::Allowed => ToolChoice::Auto,
-                ToolUse::ReplyOnly => ToolChoice::None,
-            })?;
-            // Where the model must reply, it can still write a tool call as text. Reading the
-            // output with the tool-call parser keeps that markup out of the reply and the stream.
-            let tool_reader = match tool_use {
-                ToolUse::Allowed => None,
-                ToolUse::ReplyOnly => Some(apply(ToolChoice::Auto)?),
+            // On ReplyOnly, omit `.with_tools(...)` so the template does not inject `<tools>`
+            // definitions into the prompt. Keep a tool-aware reader so any stray tool markup is
+            // still stripped from the reply/stream and its single-token openers can be suppressed.
+            let (chat_params, tool_reader) = match tool_use {
+                ToolUse::Allowed => (apply_with_tools()?, None),
+                ToolUse::ReplyOnly => {
+                    let reply_params = templates
+                        .apply(
+                            &ChatApplyParams::new(messages_json.clone())
+                                .with_tool_choice(ToolChoice::None)
+                                .with_enable_thinking(enable_thinking),
+                        )
+                        .map_err(|_| LocalModelError::InferenceFailed)?;
+                    (reply_params, Some(apply_with_tools()?))
+                }
             };
             let reader = tool_reader.as_ref().unwrap_or(&chat_params);
             let tokens = self
@@ -1158,6 +1197,20 @@ mod llama_runtime {
                             &trigger.value,
                             LlamaToken(trigger.token),
                         )
+                        .map_err(|_| LocalModelError::InferenceFailed)?;
+                }
+            }
+            if let Some(tool_params) = &tool_reader {
+                // Ban dedicated single-token tool-call openers (such as `<tool_call>`) so prior
+                // tool calls in the transcript cannot pull the model back into tool markup when it
+                // must reply in text.
+                for token in tool_call_trigger_tokens(
+                    &tool_params.grammar_triggers,
+                    |value| self.model.str_to_token(value, AddBos::Never).ok(),
+                    |token| vocab.is_eog(token),
+                ) {
+                    sampler_params
+                        .add_logit_bias(token, f32::NEG_INFINITY)
                         .map_err(|_| LocalModelError::InferenceFailed)?;
                 }
             }
@@ -1299,6 +1352,62 @@ mod llama_runtime {
                 assert!(serialized.contains("false"));
                 assert!(llama_cpp_4::chat::json_schema_to_grammar(&serialized, false).is_ok());
             }
+        }
+
+        #[test]
+        fn reply_only_bans_only_single_token_non_eog_tool_triggers() {
+            let eog = LlamaToken(151_645);
+            let tool_call = LlamaToken(151_657);
+            let explicit = LlamaToken(151_660);
+            let triggers = vec![
+                GrammarTrigger {
+                    kind: "word".into(),
+                    value: "<tool_call>".into(),
+                    token: -1,
+                },
+                GrammarTrigger {
+                    kind: "word".into(),
+                    value: "<tool_call>".into(),
+                    token: -1,
+                },
+                GrammarTrigger {
+                    kind: "word".into(),
+                    value: r#"{"type": "function","#.into(),
+                    token: -1,
+                },
+                GrammarTrigger {
+                    kind: "token".into(),
+                    value: String::new(),
+                    token: explicit.0,
+                },
+                GrammarTrigger {
+                    kind: "token".into(),
+                    value: String::new(),
+                    token: eog.0,
+                },
+                GrammarTrigger {
+                    kind: "token".into(),
+                    value: String::new(),
+                    token: -1,
+                },
+                GrammarTrigger {
+                    kind: "pattern".into(),
+                    value: "<tool_call>".into(),
+                    token: -1,
+                },
+            ];
+
+            let banned = tool_call_trigger_tokens(
+                &triggers,
+                |value| match value {
+                    "<tool_call>" => Some(vec![tool_call]),
+                    r#"{"type": "function","# => Some(vec![LlamaToken(1), LlamaToken(2)]),
+                    _ => None,
+                },
+                |token| token == eog,
+            );
+
+            assert_eq!(banned, vec![tool_call, explicit]);
         }
     }
 }

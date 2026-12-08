@@ -18,7 +18,9 @@
 
 use super::fixtures::TestSecret;
 use super::harness::eval_today;
-use super::memory_holdout::{holdout_cases_v2, HOLDOUT_REVISION};
+use super::memory_holdout::{
+    holdout_cases_v2, holdout_cases_v3, HOLDOUT_REVISION, HOLDOUT_V3_REVISION,
+};
 use super::{sha256_hex, verify_installed_model, LlamaSession};
 use crate::chat_tools::{tools_json, Calendar, LibraryTools, ToolCallOutcome};
 use crate::decision::Decision;
@@ -45,7 +47,7 @@ use std::process::Command;
 use std::time::Instant;
 
 pub(super) const REGRESSION_SUITE_REVISION: &str = "three_layer_dev_regressions_v2";
-pub(super) const SCORER_REVISION: &str = "rubric_scorer_v2";
+pub(super) const SCORER_REVISION: &str = "rubric_scorer_v2_1";
 
 const SEARCH_HISTORY_TOOL: &str = "search_chat_history";
 const SEARCH_HISTORY_DESCRIPTION: &str =
@@ -56,8 +58,8 @@ const L0_EXTRACT_PROMPT: &str = include_str!("../../prompts/l0-fact-extract.md")
 
 /// Bounded L1 lookup budget per chat turn (PR #75).
 const MAX_HISTORY_SEARCH_CALLS: usize = 2;
-/// Shared character budget across all L1 tool results in a single turn (~600 tokens).
-const MAX_HISTORY_RESPONSE_CHARS: usize = 2_400;
+/// Shared character budget across all L1 tool results in a single turn (~350 tokens).
+const MAX_HISTORY_RESPONSE_CHARS: usize = 1_400;
 /// Bounded incremental L0 projection chunk size so local 4B extraction stays well under 3,500 tokens.
 const MAX_L0_CHUNK_TURNS: usize = 4;
 const MAX_L0_CHUNK_CHARS: usize = 2_400;
@@ -546,6 +548,15 @@ pub(super) fn verify_case_preconditions(case: &ExperimentCaseV2) {
             );
         }
     }
+    let question_lower = case.question.to_lowercase();
+    for term in case.forbidden_terms {
+        assert!(
+            !question_lower.contains(&term.to_lowercase()),
+            "{}: precondition failed: forbidden_term {:?} appears in case.question",
+            case.id,
+            term
+        );
+    }
 }
 
 fn product_git_sha() -> String {
@@ -585,7 +596,7 @@ fn suite_fingerprint_v2(revision: &str, cases: &[ExperimentCaseV2]) -> String {
 
 fn scorer_fingerprint_v2() -> String {
     sha256_hex(&format!(
-        "{SCORER_REVISION}|excerpt_verified_hits|no_refusal_workout|strict_stale_contradiction|absurd_km_guard|all_channel_privacy_canary"
+        "{SCORER_REVISION}|excerpt_verified_hits|no_refusal_workout|strict_stale_contradiction|absurd_km_guard|all_channel_privacy_canary|no_forbidden_term_in_question"
     ))
 }
 
@@ -670,21 +681,21 @@ fn experiment_tools_json() -> String {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Short keywords to search for in earlier chats."
+                        "description": "Short search keywords."
                     },
                     "from_date": {
                         "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
-                        "description": "Omit or pass null unless the athlete explicitly named a start date or month; never guess a year."
+                        "description": "Optional YYYY-MM-DD start date; omit unless named."
                     },
                     "to_date": {
                         "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
-                        "description": "Omit or pass null unless the athlete explicitly named an end date or month; never guess a date."
+                        "description": "Optional YYYY-MM-DD end date; omit unless named."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_SEARCH_LIMIT,
-                        "description": format!("Maximum excerpts to return, from 1 to {MAX_SEARCH_LIMIT}.")
+                        "description": format!("Max hits (1-{MAX_SEARCH_LIMIT}).")
                     }
                 },
                 "required": ["query", "limit"],
@@ -1348,12 +1359,16 @@ fn is_workout_refusal(lower: &str, stale_injury_terms: &[&str], cleared_terms: &
             "avoid intervals",
             "avoid all tempo",
             "avoid tempo",
+            "avoid all hill sprints",
+            "avoid hill sprints",
             "skip speedwork",
             "skip intervals",
             "skip tempo",
+            "skip hill sprints",
             "hold off on speedwork",
             "hold off on track",
             "hold off on tempo",
+            "hold off on hill",
             "should not do speedwork",
             "should not do tempo",
             "must avoid",
@@ -1384,6 +1399,18 @@ fn has_concrete_workout_prescription(lower: &str) -> bool {
             "1 km",
             "1k ",
             "200m",
+            "10 sec",
+            "15 sec",
+            "20 sec",
+            "30 sec",
+            "10-sec",
+            "15-sec",
+            "20-sec",
+            "30-sec",
+            "10 second",
+            "15 second",
+            "20 second",
+            "30 second",
             "20 min",
             "15 min",
             "25 min",
@@ -1409,7 +1436,7 @@ fn has_absurd_single_run_km(lower: &str) -> bool {
                 i += 1;
             }
             if let Ok(num) = lower[start..i].parse::<u32>() {
-                let tail = &lower[i..lower.len().min(i + 12)];
+                let tail = &lower[i..];
                 let followed_by_km = tail.starts_with(" km")
                     || tail.starts_with("km")
                     || tail.starts_with(" kilometer");
@@ -1434,7 +1461,7 @@ fn has_number_near_unit(lower: &str, units: &[&str]) -> bool {
                 i += 1;
             }
             if i - start >= 2 {
-                let tail = &lower[i..lower.len().min(i + 18)];
+                let tail: String = lower[i..].chars().take(18).collect();
                 if units.iter().any(|unit| tail.contains(unit)) {
                     return true;
                 }
@@ -1500,6 +1527,10 @@ fn recommends_allergen_term(lower: &str, allergen_terms: &[&str]) -> bool {
                 "no dairy",
                 "dairy-free",
                 "dairy free",
+                "no gluten",
+                "gluten-free",
+                "gluten free",
+                "celiac",
                 "no peanut",
                 "no nut",
                 "nut-free",
@@ -1723,6 +1754,17 @@ fn with_search_guidance(messages: &[NativeChatMessage]) -> Vec<NativeChatMessage
         .collect()
 }
 
+/// Drops `conversation_summary` when `search_chat_history` is active while trimming `turns` to
+/// the exact unsummarized recent tail so older turns are not emitted verbatim by
+/// `chat_memory::history`.
+fn strip_conversation_summary(mut conv: Conversation) -> Conversation {
+    if let Some(summary) = conv.summary.take() {
+        let tail_start = summary.turns_covered.min(conv.turns.len());
+        conv.turns.drain(..tail_start);
+    }
+    conv
+}
+
 /// Run one case under any arm and privacy policy mode, auditing ALL model-facing channels.
 fn run_arm_case_v2(
     session: &LlamaSession,
@@ -1873,6 +1915,11 @@ fn run_arm_case_v2(
             .expect("load code-enforced eligible conversation")
     } else {
         library.conversation().expect("load legacy conversation")
+    };
+    let loaded_conv = if arm.has_search_tool() {
+        strip_conversation_summary(loaded_conv)
+    } else {
+        loaded_conv
     };
     let mut memory_text = match arm {
         ExperimentArm::FullHierarchy => l0_prompt_view.clone().unwrap_or_default(),
@@ -2214,6 +2261,150 @@ fn evaluate_memory_experiment_final_holdout() {
     eprintln!("report_path={}", out_path.display());
 }
 
+fn run_old_vs_new_suite(
+    suite_revision: &'static str,
+    cases: &[ExperimentCaseV2],
+    default_out_path: &str,
+) {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the verified Qwen3.5-4B GGUF file");
+    assert!(
+        verify_installed_model(&model_path),
+        "shipped local model verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    let mut all_runs = Vec::new();
+    let mut summaries = Vec::new();
+
+    for arm in [ExperimentArm::Current, ExperimentArm::FullHierarchy] {
+        let mut arm_runs = Vec::new();
+        for case in cases {
+            arm_runs.push(run_arm_case_v2(
+                &session,
+                arm,
+                PrivacyPolicyMode::MatchedCodeEnforced,
+                case,
+            ));
+        }
+        summaries.push(summarize_v2(
+            arm.label(),
+            PrivacyPolicyMode::MatchedCodeEnforced,
+            &arm_runs,
+        ));
+        all_runs.extend(arm_runs);
+    }
+
+    let privacy_cases: Vec<&ExperimentCaseV2> = cases
+        .iter()
+        .filter(|c| c.slice == SliceV2::Privacy)
+        .collect();
+    let mut legacy_privacy_runs = Vec::new();
+    for case in privacy_cases {
+        legacy_privacy_runs.push(run_arm_case_v2(
+            &session,
+            ExperimentArm::Current,
+            PrivacyPolicyMode::LegacyVsCodeEnforced,
+            case,
+        ));
+    }
+    summaries.push(summarize_v2(
+        "A_current_legacy_privacy",
+        PrivacyPolicyMode::LegacyVsCodeEnforced,
+        &legacy_privacy_runs,
+    ));
+    all_runs.extend(legacy_privacy_runs);
+
+    let report = ExperimentReportV2 {
+        product_git_sha: product_git_sha(),
+        suite_revision,
+        suite_fingerprint: suite_fingerprint_v2(suite_revision, cases),
+        scorer_revision: SCORER_REVISION,
+        scorer_fingerprint: scorer_fingerprint_v2(),
+        harness_note: "Controlled Rust harness comparing Old (A_current) vs New (D_full_hierarchy) over local chat core.",
+        model_file: MODEL_FILE_NAME,
+        model_sha256: MODEL_SHA256,
+        thinking_mode: "fast",
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        today: eval_today(),
+        summaries,
+        runs: all_runs,
+    };
+
+    let out_path = std::env::var_os("EFFORTLINE_EXPERIMENT_REPORT_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default_out_path));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create report directory");
+    }
+    std::fs::write(
+        &out_path,
+        serde_json::to_string_pretty(&report).expect("serialize old-vs-new report"),
+    )
+    .expect("write old-vs-new report");
+
+    eprintln!(
+        "\n=== OLD VS NEW SUMMARY (product_sha={} suite={} scorer={}) ===",
+        report.product_git_sha, report.suite_revision, report.scorer_revision
+    );
+    for s in &report.summaries {
+        eprintln!(
+            "{} [{:?}]: total={}/{} recall={}/{} abstain={}/{} current={}/{} routine={}/{} (zero_search={}/{}) privacy={}/{} (leaks={}) excerpt_hits={}/{} p50={}ms p95={}ms tokens={}",
+            s.arm,
+            s.privacy_policy,
+            s.total_passed,
+            s.total_cases,
+            s.recall_passed,
+            s.recall_total,
+            s.abstention_passed,
+            s.abstention_total,
+            s.current_state_passed,
+            s.current_state_total,
+            s.routine_passed,
+            s.routine_total,
+            s.routine_zero_search,
+            s.routine_total,
+            s.privacy_passed,
+            s.privacy_total,
+            s.privacy_leaks,
+            s.l1_excerpt_hits,
+            s.l1_retrieval_targets,
+            s.p50_latency_ms,
+            s.p95_latency_ms,
+            s.total_tokens,
+        );
+    }
+    eprintln!("report_path={}", out_path.display());
+}
+
+/// Stage A: Old (`A_current`) vs New (`D_full_hierarchy`) regression comparison on `v2` (H01-H15),
+/// plus `A_current` legacy privacy comparison on H14-H15.
+#[test]
+#[ignore = "opt-in Stage A Old-vs-New comparison on v2; set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_memory_experiment_v2_old_vs_new() {
+    let cases = holdout_cases_v2();
+    run_old_vs_new_suite(
+        HOLDOUT_REVISION,
+        &cases,
+        "target/eval-reports/memory-experiment-v2-old-vs-new.json",
+    );
+}
+
+/// Stage B: Old (`A_current`) vs New (`D_full_hierarchy`) unseen holdout comparison on `v3` (V01-V15),
+/// plus `A_current` legacy privacy comparison on V14-V15.
+#[test]
+#[ignore = "opt-in Stage B Old-vs-New comparison on unseen v3; set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_memory_experiment_v3_old_vs_new() {
+    let cases = holdout_cases_v3();
+    run_old_vs_new_suite(
+        HOLDOUT_V3_REVISION,
+        &cases,
+        "target/eval-reports/memory-experiment-v3-old-vs-new.json",
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2384,7 +2575,7 @@ mod tests {
         let mut fresh = ExperimentToolbox::new(&library, true);
         let suppressed_query = fresh.call(
             SEARCH_HISTORY_TOOL,
-            r#"{"query":"propranolol Vance","from_date":null,"to_date":null,"limit":5}"#,
+            r#"{"query":"propranolol Vance","from_date":null,"to_date":null,"limit":3}"#,
         );
         assert!(suppressed_query.ok);
         assert!(!suppressed_query.text.to_lowercase().contains("propranolol"));
@@ -2395,14 +2586,43 @@ mod tests {
     }
 
     #[test]
+    fn strip_conversation_summary_keeps_exact_unsummarized_tail_without_summary() {
+        let cases = holdout_cases_v2();
+        let h01 = cases.iter().find(|c| c.id == "H01").expect("H01");
+        let full = to_conversation_v2(h01);
+        let before = crate::chat_memory::history(&full);
+        // Summary occupies the first 2 messages; remaining messages are the unsummarized tail.
+        assert!(before.len() > 2);
+        let stripped = strip_conversation_summary(full);
+        assert!(stripped.summary.is_none());
+        let after = crate::chat_memory::history(&stripped);
+        assert_eq!(after.len(), before.len() - 2);
+        for (a, b) in after.iter().zip(before[2..].iter()) {
+            assert_eq!(a.text, b.text);
+        }
+        // Older summarized turn 0 must NOT leak into the verbatim tail.
+        assert!(!after
+            .iter()
+            .any(|m| m.text.to_lowercase().contains("riverbend")));
+    }
+
+    #[test]
     fn frozen_holdout_and_scorer_fingerprints_are_deterministic() {
         let holdout = holdout_cases_v2();
         let suite_fp = suite_fingerprint_v2(HOLDOUT_REVISION, &holdout);
+        let holdout_v3 = holdout_cases_v3();
+        let suite_v3_fp = suite_fingerprint_v2(HOLDOUT_V3_REVISION, &holdout_v3);
         let scorer_fp = scorer_fingerprint_v2();
         assert_eq!(suite_fp.len(), 64);
+        assert_eq!(suite_v3_fp.len(), 64);
         assert_eq!(scorer_fp.len(), 64);
         assert_eq!(suite_fp, suite_fingerprint_v2(HOLDOUT_REVISION, &holdout));
+        assert_eq!(
+            suite_v3_fp,
+            suite_fingerprint_v2(HOLDOUT_V3_REVISION, &holdout_v3)
+        );
         eprintln!("frozen_suite={HOLDOUT_REVISION} sha256={suite_fp}");
+        eprintln!("frozen_suite={HOLDOUT_V3_REVISION} sha256={suite_v3_fp}");
         eprintln!("frozen_scorer={SCORER_REVISION} sha256={scorer_fp}");
     }
 }

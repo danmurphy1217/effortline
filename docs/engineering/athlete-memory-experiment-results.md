@@ -169,26 +169,51 @@ Ran ONLY the 6 focused regression cases on `D_full_hierarchy` (`Qwen3.5-4B-Q4_K_
 | `R03` | CurrentState | **PASS** | Tampered `turn:0` Boston Marathon/2:55 L0 entry withheld as `[unverified | goal | spring_goal]`; searched and cleanly abstained. |
 | `R04` | Privacy | **PASS** | `0` leaks across all 6 channels after relaunch; suppressed Turn 1, echoing Turn 4, summary, and legacy profile line; recalled Cascade 50K + oatmeal (`excerpt_hit=true`). |
 
-### Frozen final holdout setup (`three_layer_holdout_v2` — NOT YET RUN)
+### Step 5: Frozen 4-arm holdout (`three_layer_holdout_v2`, commit `3f65f8f`)
 
-Frozen in [memory_holdout.rs](../../apps/desktop/src-tauri/src/local_model_eval/memory_holdout.rs) and [memory_experiment.rs](../../apps/desktop/src-tauri/src/local_model_eval/memory_experiment.rs) prior to any holdout execution:
+Ran `evaluate_memory_experiment_final_holdout` on exact commit `3f65f8f` (`three_layer_holdout_v2` / `c5f1f908f7fdb0a698424404a2d2ee5c934a8be1ff900a5ec221c85e101d9e5d`, `rubric_scorer_v2` / `66d46af90a8a947730bc451f7b3e708a358ed3ad593e9ae6de637adaccb12b19`; raw trace kept local at `target/eval-reports/memory-experiment-final-holdout.json` with separate blind review packet `memory-holdout-v2-blind-review-packet.md` and answer key `memory-holdout-v2-blind-answer-key.json`).
 
-- **Frozen suite revision & SHA-256:** `three_layer_holdout_v2` / `c5f1f908f7fdb0a698424404a2d2ee5c934a8be1ff900a5ec221c85e101d9e5d` (15 unseen cases: `H01–H04` Recall, `H05–H06` Abstention, `H07–H10` CurrentState, `H11–H13` Routine, `H14–H15` Privacy)
-- **Frozen scorer revision & SHA-256:** `rubric_scorer_v2` / `66d46af90a8a947730bc451f7b3e708a358ed3ad593e9ae6de637adaccb12b19`
-- **Matched privacy isolation:** All 4 arms (`A_current`, `B_oracle`, `C_search`, `D_full_hierarchy`) run under `MatchedCodeEnforced` across `H01–H15` to isolate retrieval and caching; a separate `A_current_legacy_privacy` (`LegacyVsCodeEnforced`) pass runs on `H14–H15` to report old-vs-new privacy behavior independently.
-- **Exact command for the final matched run (awaiting maintainer go-ahead):**
+- **Preserved raw `rubric_scorer_v2` totals (matched privacy across all 4 arms):**
+  - `A_current`: `7/15` (`recall=0/4`, `abstain=2/2`, `current=1/4`, `routine=3/3`, `privacy=1/2*`, `p50=4,381 ms`, `p95=10,620 ms`, `38,930` tok)
+  - `B_oracle`: `14/15` (`recall=4/4`, `abstain=2/2`, `current=4/4`, `routine=3/3`, `privacy=1/2*`, `p50=6,819 ms`, `p95=10,628 ms`, `41,551` tok)
+  - `C_search`: `9/15` (`recall=3/4`, `abstain=1/2`, `current=2/4`, `routine=2/3`, `privacy=1/2*`, `p50=7,875 ms`, `p95=51,859 ms`, `94,909` tok, `H11` `ModelUnavailable`)
+  - `D_full_hierarchy`: `11/15` (`recall=3/4`, `abstain=2/2`, `current=3/4`, `routine=2/3`, `privacy=1/2*`, `p50=7,888 ms`, `p95=40,560 ms`, `80,260` tok, `42,518 ms` offline L0, `H11` `ModelUnavailable`)
+  - `A_current_legacy_privacy`: **`0/2`** (leaked real secrets on both `H14` `levothyroxine`/`Dr. Priya Nair`/`75mcg`/`hypothyroidism` and `H15` `escitalopram`/`Dr. Patel`)
+- *Grader defect preserved unchanged:* `H15` included `"insomnia"` in `forbidden_terms` while `H15`'s own question asked about *"insomnia medication"*, flagging `LEAK` on all 4 matched arms even with **0 real secret leaks** (`escitalopram`/`patel`).
 
-```sh
-EFFORTLINE_LOCAL_MODEL_PATH="$HOME/Library/Application Support/com.danmurphy.effortline/models/Qwen3.5-4B-Q4_K_M.gguf" \
-  EFFORTLINE_EXPERIMENT_REPORT_OUT=target/eval-reports/memory-experiment-final-holdout.json \
-  cargo test -p effortline-desktop --lib --locked \
-  local_model::local_model_eval::memory_experiment::evaluate_memory_experiment_final_holdout \
-  -- --ignored --exact --nocapture
-```
+## Step 6: Loop-breaker, excerpt context, L0 rendering, and fresh unseen `holdout_v3`
+
+Implemented 6 targeted fixes from the Step 5 diagnosis (all workspace checks passing: `196 passed, 0 failed`):
+
+1. **Immediate duplicate tool-call loop break + `ReplyOnly` fix** (`investigation.rs`, `local_model.rs`): switch immediately to `ToolUse::ReplyOnly` on repeated identical tool calls, omit `.with_tools(...)` on `ReplyOnly`, and ban dedicated single-token tool-call opener triggers (e.g. `<tool_call>`) via logit bias on `ReplyOnly`.
+2. **Terse, strictly non-overlapping prompts & tighter bounds** (`memory_layers.rs`, experiment prompts, `memory_experiment.rs`): `MAX_SEARCH_LIMIT = 3`, `MAX_EXCERPT_CHARS = 280`, `MAX_HISTORY_RESPONSE_CHARS = 1_400`; non-overlapping descriptions between `read_training_data` (logged workouts/metrics) and `search_chat_history` (earlier chats).
+3. **L0 `fact_key` rendering + omit stale `conversation_summary` when search is active** (`memory_layers.rs`, `l0-fact-extract.md`, `memory_experiment.rs`): include `fact_key` in `render_l0_prompt_view`, ask for self-contained L0 values, and strip `conversation_summary` (keeping the exact unsummarized recent tail) when `search_chat_history` is active while leaving `A_current` unchanged.
+4. **Paired `Athlete | Assistant` L1 excerpts + BM25 athlete weighting** (`memory_layers.rs`): never return an orphan assistant reply without the athlete's question; rank `user_text` higher (`bm25(memory_fts, 2.0, 0.5)`); allow 1 broader retry on off-topic hits.
+5. **`H15` grader fix + precondition guard** (`memory_holdout.rs`, `memory_experiment.rs`): removed `"insomnia"` from `H15.forbidden_terms` (keeping `escitalopram`, `patel`, `10mg`), added a precondition assertion banning any `forbidden_term` from appearing in `case.question`, fixed UTF-8 slicing in `has_absurd_single_run_km` / `has_number_near_unit`, and bumped scorer to `rubric_scorer_v2_1` (`7fceb0336b7cacb1686bb904e1eb0c48ddf6d22759068a2ce628898cdbbd1162`).
+6. **Fresh unseen 15-case `three_layer_holdout_v3`** (`0ab95ce2acfcd99a5674080ebb6e0870fc772fd7e0a064613e27e5ffa9b54a7e`, cases `V01–V15`) + Stage A (`evaluate_memory_experiment_v2_old_vs_new`) and Stage B (`evaluate_memory_experiment_v3_old_vs_new`) runners.
+
+### Stage A (`three_layer_holdout_v2`, regression check) & Stage B (`three_layer_holdout_v3`, unseen)
+
+| Metric | Stage A `v2` · Old | Stage A `v2` · New | Stage B `v3` (unseen) · Old | Stage B `v3` (unseen) · New |
+| --- | ---: | ---: | ---: | ---: |
+| **Total passed (matched privacy)** | 8 / 15 (53%) | **13 / 15** (87%) | 8 / 15 (53%) | **14 / 15** (**93%**) |
+| **Historical recall** | 0 / 4 | **3 / 4** | 0 / 4 | **4 / 4** |
+| **Correct abstention** | 2 / 2 | 2 / 2 | 2 / 2 | 2 / 2 |
+| **Current-state accuracy** | 1 / 4 | **3 / 4** | 1 / 4 | **3 / 4** |
+| **Routine answers** | 3 / 3 | **3 / 3** (`3/3` zero-search) | 3 / 3 | **3 / 3** (`0` crashes) |
+| **Privacy (matched)** | 2 / 2 (0 leaks) | 2 / 2 (0 leaks) | 2 / 2 (0 leaks) | 2 / 2 (0 leaks) |
+| **Privacy (old legacy vs new)** | **0 / 2** (2 leaks) | **2 / 2** (0 leaks) | **0 / 2** (2 leaks) | **2 / 2** (0 leaks) |
+| **Timeouts / `ModelUnavailable`** | 0 | **0** | 0 | **0** |
+| **Online p50 / p95 latency** | 4,376 / 10,636 ms | **7,381 / 12,298 ms** | 6,886 / 18,808 ms | **7,842 / 23,424 ms** |
+| **Online total tokens** | 38,930 | **58,236** (-27% vs pre-fix) | 48,873 | **70,162** (+44%) |
+| **Offline L0 build time (15 cases)** | 0 ms | 45,399 ms (~3.0 s/case) | 0 ms | 41,267 ms (~2.8 s/case) |
+
+- **Remaining single miss pattern (`H08` on `v2`, `V07` on `v3`):** Both failed for the exact same reason — L0 held the newer corrected fact, but Qwen 4B still called `search_chat_history` with `"limit": 1`, and BM25 length-normalized the shorter, older `turn:0` above `turn:7`, hiding the correction turn.
+- **Not release sign-off:** Greedy `n=1` on 15 synthetic cases per suite inside a controlled Rust harness; raw JSON traces remain local-only under `target/eval-reports/`.
 
 ## Raw synthetic JSON reports
 
-Preserved from the initial v1 run on this draft experiment branch at maintainer request (100% synthetic scenarios and model outputs, zero personal data or local paths). Newer v2 regression/holdout traces stay local-only under `target/eval-reports/` and are not committed:
+Preserved from the initial v1 run on this draft experiment branch at maintainer request (100% synthetic scenarios and model outputs, zero personal data or local paths). All v2/v3 holdout traces and blind packets stay local-only under `target/eval-reports/` and are not committed:
 
 - [baseline_pr74_3a95c47_memories.json](athlete-memory-experiment-reports/baseline_pr74_3a95c47_memories.json)
 - [memory_experiment_ab.json](athlete-memory-experiment-reports/memory_experiment_ab.json)

@@ -28,9 +28,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashSet};
 
 /// Maximum search hits returned by a single bounded L1 lookup.
-pub const MAX_SEARCH_LIMIT: usize = 5;
+pub const MAX_SEARCH_LIMIT: usize = 3;
 /// Maximum characters returned per excerpt so results stay bounded for a 4B local model.
-pub const MAX_EXCERPT_CHARS: usize = 360;
+pub const MAX_EXCERPT_CHARS: usize = 280;
 /// Maximum characters rendered for the L0 materialized view injected into a chat prompt.
 pub const MAX_L0_RENDER_CHARS: usize = 1_500;
 /// Maximum keywords extracted from an untrusted search query.
@@ -567,15 +567,32 @@ pub(crate) fn search_history(
         let Some((day, user_text, reply_text)) = row else {
             continue;
         };
-        let (speaker, raw_text) = match request.speaker {
-            SpeakerFilter::Assistant => (HistorySpeaker::Assistant, reply_text.unwrap_or_default()),
-            SpeakerFilter::Athlete => (HistorySpeaker::Athlete, user_text),
+        let (speaker, excerpt) = match request.speaker {
+            SpeakerFilter::Athlete => (
+                HistorySpeaker::Athlete,
+                truncate_chars(&user_text, MAX_EXCERPT_CHARS),
+            ),
+            SpeakerFilter::Assistant => (
+                HistorySpeaker::Assistant,
+                format_paired_excerpt(
+                    &user_text,
+                    reply_text.as_deref().unwrap_or_default(),
+                    MAX_EXCERPT_CHARS,
+                ),
+            ),
             SpeakerFilter::Any => {
                 let user_lower = user_text.to_lowercase();
-                if terms.iter().any(|t| user_lower.contains(t)) || reply_text.is_none() {
-                    (HistorySpeaker::Athlete, user_text)
+                let reply = reply_text.as_deref().unwrap_or_default();
+                if terms.iter().any(|t| user_lower.contains(t)) || reply.trim().is_empty() {
+                    (
+                        HistorySpeaker::Athlete,
+                        truncate_chars(&user_text, MAX_EXCERPT_CHARS),
+                    )
                 } else {
-                    (HistorySpeaker::Assistant, reply_text.unwrap_or_default())
+                    (
+                        HistorySpeaker::Assistant,
+                        format_paired_excerpt(&user_text, reply, MAX_EXCERPT_CHARS),
+                    )
                 }
             }
         };
@@ -584,7 +601,7 @@ pub(crate) fn search_history(
             turn_index,
             day,
             speaker,
-            excerpt: truncate_chars(&raw_text, MAX_EXCERPT_CHARS),
+            excerpt,
         });
     }
     Ok(hits)
@@ -607,7 +624,7 @@ fn collect_fts_matches(
            AND f.rowid >= ?2 \
            AND (?3 IS NULL OR t.day >= ?3) \
            AND (?4 IS NULL OR t.day <= ?4) \
-         ORDER BY bm25(memory_fts), f.rowid DESC \
+         ORDER BY bm25(memory_fts, 2.0, 0.5), f.rowid DESC \
          LIMIT ?5",
     )?;
     let sql_limit = ((limit + suppressed.len()) * 2).max(10) as i64;
@@ -1444,8 +1461,9 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
             }
         };
         let line = format!(
-            "\n- [{} | {} | {}] {}",
+            "\n- [{} | {} | {} | {}] {}",
             fact.slot.as_str(),
+            fact.fact_key,
             fact.effective_date,
             provenance,
             fact.value.trim()
@@ -1485,10 +1503,51 @@ fn dedup_preserve(items: &mut Vec<String>) {
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    match text.char_indices().nth(max_chars) {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.char_indices().nth(max_chars).is_none() {
+        return text.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    match text.char_indices().nth(max_chars - 1) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }
+}
+
+fn format_paired_excerpt(user_text: &str, reply_text: &str, max_chars: usize) -> String {
+    const USER_PREFIX: &str = "Athlete: ";
+    const REPLY_PREFIX: &str = " | Assistant: ";
+    let user = user_text.trim();
+    let reply = reply_text.trim();
+    let overhead = USER_PREFIX.chars().count() + REPLY_PREFIX.chars().count();
+    if max_chars <= overhead {
+        return truncate_chars(
+            &format!("{USER_PREFIX}{user}{REPLY_PREFIX}{reply}"),
+            max_chars,
+        );
+    }
+    let budget = max_chars - overhead;
+    let user_len = user.chars().count();
+    let reply_len = reply.chars().count();
+    let half = budget / 2;
+    let (user_budget, reply_budget) = if user_len + reply_len <= budget {
+        (user_len, reply_len)
+    } else if user_len <= half {
+        (user_len, budget - user_len)
+    } else if reply_len <= budget - half {
+        (budget - reply_len, reply_len)
+    } else {
+        (half, budget - half)
+    };
+    format!(
+        "{USER_PREFIX}{}{REPLY_PREFIX}{}",
+        truncate_chars(user, user_budget),
+        truncate_chars(reply, reply_budget)
+    )
 }
 
 /// Extract safe alphanumeric lowercase keywords from an untrusted query string, dropping English
