@@ -1114,6 +1114,18 @@ impl ActivityLibrary {
         memory_layers::read_l0_facts(&self.database)
     }
 
+    /// True when L0 projection recorded a failure or unread eligible L2 turns exist after
+    /// `l0_projected_through`.
+    pub fn is_l0_cache_stale(&self) -> Result<bool, LibraryError> {
+        memory_layers::is_l0_cache_stale(&self.database)
+    }
+
+    /// Render the L0 prompt view while enforcing staleness signaling whenever projection failed
+    /// or lags behind eligible L2 turns.
+    pub fn render_l0_prompt_view(&self) -> Result<String, LibraryError> {
+        memory_layers::render_l0_prompt_view_for_library(&self.database)
+    }
+
     fn recover_orphans(&self) -> Result<(), LibraryError> {
         let mut statement = self
             .database

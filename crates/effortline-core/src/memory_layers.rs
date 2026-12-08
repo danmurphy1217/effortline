@@ -1426,6 +1426,14 @@ pub(crate) fn read_l0_facts(database: &Connection) -> Result<Vec<MaterializedFac
 /// short verification note so the model verifies in chat history or abstains instead of repeating
 /// an unsupported claim.
 pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
+    render_l0_prompt_view_with_freshness(facts, false)
+}
+
+/// Render L0 facts while surfacing cache staleness whenever projection failed
+/// (`l0_projection_failures > 0`) or unread eligible turns exist after `l0_projected_through`.
+/// When `is_stale` is true, cached values are explicitly labeled stale so the model verifies
+/// newer history or acknowledges uncertainty instead of presenting them as confirmed current.
+pub fn render_l0_prompt_view_with_freshness(facts: &[MaterializedFact], is_stale: bool) -> String {
     let mut active: Vec<&MaterializedFact> = facts
         .iter()
         .filter(|fact| fact.status == FactStatus::Active && !fact.value.trim().is_empty())
@@ -1434,7 +1442,7 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
         .iter()
         .filter(|fact| fact.status == FactStatus::Unverified)
         .collect();
-    if active.is_empty() && unverified.is_empty() {
+    if active.is_empty() && unverified.is_empty() && !is_stale {
         return String::new();
     }
     active.sort_by(|a, b| {
@@ -1448,7 +1456,19 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
             .then_with(|| a.fact_key.cmp(&b.fact_key))
     });
 
-    let mut out = String::from("## Current athlete facts (source-linked cache)");
+    let mut out = if is_stale {
+        String::from(
+            "## Cached athlete facts (STALE: newer chats have not been processed; verify with search_chat_history before treating any cached fact as current, or acknowledge that it may be out of date)",
+        )
+    } else {
+        String::from("## Current athlete facts (source-linked cache)")
+    };
+    if active.is_empty() && unverified.is_empty() && is_stale {
+        out.push_str(
+            "\n- [stale] Cache update failed or has not processed the latest turns; search chat history or note uncertainty before stating current facts.",
+        );
+        return out;
+    }
     for fact in active {
         let provenance = match fact.origin {
             FactOrigin::UserEdit => "athlete edit".to_owned(),
@@ -1460,14 +1480,25 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
                 }
             }
         };
-        let line = format!(
-            "\n- [{} | {} | {} | {}] {}",
-            fact.slot.as_str(),
-            fact.fact_key,
-            fact.effective_date,
-            provenance,
-            fact.value.trim()
-        );
+        let line = if is_stale {
+            format!(
+                "\n- [stale | {} | {} | {} | {}] {}",
+                fact.slot.as_str(),
+                fact.fact_key,
+                fact.effective_date,
+                provenance,
+                fact.value.trim()
+            )
+        } else {
+            format!(
+                "\n- [{} | {} | {} | {}] {}",
+                fact.slot.as_str(),
+                fact.fact_key,
+                fact.effective_date,
+                provenance,
+                fact.value.trim()
+            )
+        };
         if out.chars().count() + line.chars().count() > MAX_L0_RENDER_CHARS {
             break;
         }
@@ -1485,6 +1516,25 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
         out.push_str(&line);
     }
     out
+}
+
+/// True when L0 projection recorded a failure or eligible L2 turns exist after
+/// `l0_projected_through`.
+pub(crate) fn is_l0_cache_stale(database: &Connection) -> Result<bool, LibraryError> {
+    let state = read_state(database)?;
+    if state.l0_projection_failures > 0 {
+        return Ok(true);
+    }
+    Ok(!eligible_l2_turns_from(database, state.l0_projected_through)?.is_empty())
+}
+
+/// Render the library's L0 prompt view while enforcing freshness / staleness signaling in code.
+pub(crate) fn render_l0_prompt_view_for_library(
+    database: &Connection,
+) -> Result<String, LibraryError> {
+    let facts = read_l0_facts(database)?;
+    let stale = is_l0_cache_stale(database)?;
+    Ok(render_l0_prompt_view_with_freshness(&facts, stale))
 }
 
 fn normalize_key(key: &str) -> String {

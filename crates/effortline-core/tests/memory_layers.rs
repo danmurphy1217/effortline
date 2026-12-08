@@ -974,3 +974,80 @@ fn l1_search_ranks_athlete_matches_ahead_of_assistant_only_matches_and_clamps_li
     assert_eq!(clamped[0].turn_index, 0);
     assert_eq!(clamped[0].speaker, HistorySpeaker::Athlete);
 }
+
+#[test]
+fn stale_or_failed_l0_cache_renders_explicit_staleness_warning_and_clears_when_caught_up() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(19)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    library
+        .append_conversation_turns(
+            0,
+            &[
+                turn(
+                    "2025-11-05",
+                    "My spring goal is Cedar Valley Half Marathon on April 12, aiming for 1:40.",
+                    "Noted.",
+                ),
+                turn(
+                    "2026-02-01",
+                    "Correction: I withdrew from Cedar Valley and switched to Harbor Bridge Marathon on May 24, aiming for 3:25.",
+                    "Updated.",
+                ),
+            ],
+        )
+        .unwrap();
+
+    // Only turn 0 projected; turn 1 is still unread -> cache MUST be marked STALE.
+    library
+        .apply_l0_projection_batch(
+            &[FactDelta {
+                slot: FactSlot::ActiveGoal,
+                fact_key: "goal_race".into(),
+                action: FactDeltaAction::Set,
+                value: "Cedar Valley Half Marathon on April 12, aiming for 1:40".into(),
+                source_turn_index: 0,
+                effective_date: "2025-11-05".into(),
+            }],
+            1,
+        )
+        .unwrap();
+    assert!(library.is_l0_cache_stale().unwrap());
+    let lagging_view = library.render_l0_prompt_view().unwrap();
+    assert!(
+        lagging_view.contains("STALE"),
+        "lagging L0 cache must warn that newer chats are unprocessed:\n{lagging_view}"
+    );
+    assert!(lagging_view.contains("[stale | goal | goal_race | 2025-11-05 | turn:0]"));
+
+    // After a recorded extraction failure, cache stays STALE across relaunch.
+    library
+        .record_l0_projection_failure(L0ProjectionFailureReason::ExtractionError)
+        .unwrap();
+    drop(library);
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(19)).unwrap();
+    library.ensure_memory_layers().unwrap();
+    assert!(library.is_l0_cache_stale().unwrap());
+    assert!(library.render_l0_prompt_view().unwrap().contains("STALE"));
+
+    // Once turn 1 projects cleanly, staleness clears and view returns to Current athlete facts.
+    library
+        .apply_l0_projection_batch(
+            &[FactDelta {
+                slot: FactSlot::ActiveGoal,
+                fact_key: "goal_race".into(),
+                action: FactDeltaAction::Set,
+                value: "Harbor Bridge Marathon on May 24, aiming for 3:25".into(),
+                source_turn_index: 1,
+                effective_date: "2026-02-01".into(),
+            }],
+            2,
+        )
+        .unwrap();
+    assert!(!library.is_l0_cache_stale().unwrap());
+    let fresh_view = library.render_l0_prompt_view().unwrap();
+    assert!(fresh_view.starts_with("## Current athlete facts (source-linked cache)"));
+    assert!(!fresh_view.contains("STALE"));
+    assert!(fresh_view.contains("Harbor Bridge Marathon"));
+}

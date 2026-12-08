@@ -37,9 +37,9 @@ use effortline_core::conversation::{
 };
 use effortline_core::library::ActivityLibrary;
 use effortline_core::memory_layers::{
-    event_id_for_turn, render_l0_prompt_view, FactDelta, FactDeltaAction, FactOrigin, FactSlot,
-    FactStatus, HistorySearchRequest, HistorySpeaker, L0ProjectionFailureReason,
-    L0ProjectionOutcome, SpeakerFilter, MAX_SEARCH_LIMIT,
+    event_id_for_turn, FactDelta, FactDeltaAction, FactOrigin, FactSlot, FactStatus,
+    HistorySearchRequest, HistorySpeaker, L0ProjectionFailureReason, L0ProjectionOutcome,
+    SpeakerFilter, MAX_SEARCH_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -650,7 +650,6 @@ struct SearchHistoryArgs {
     from_date: Option<String>,
     #[serde(default)]
     to_date: Option<String>,
-    limit: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -690,15 +689,9 @@ fn experiment_tools_json() -> String {
                     "to_date": {
                         "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
                         "description": "Optional YYYY-MM-DD end date; omit unless named."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": MAX_SEARCH_LIMIT,
-                        "description": format!("Max hits (1-{MAX_SEARCH_LIMIT}).")
                     }
                 },
-                "required": ["query", "limit"],
+                "required": ["query"],
                 "additionalProperties": false
             }
         }
@@ -743,9 +736,6 @@ impl<'a> ExperimentToolbox<'a> {
             Ok(args) => args,
             Err(err) => return ToolCallOutcome::error(format!("Invalid search arguments: {err}.")),
         };
-        if args.limit == 0 || args.limit > MAX_SEARCH_LIMIT {
-            return ToolCallOutcome::error(format!("limit must be from 1 to {MAX_SEARCH_LIMIT}."));
-        }
         if let Some(date) = &args.from_date {
             if !is_yyyy_mm_dd(date) {
                 return ToolCallOutcome::error("from_date must use YYYY-MM-DD.");
@@ -756,18 +746,25 @@ impl<'a> ExperimentToolbox<'a> {
                 return ToolCallOutcome::error("to_date must use YYYY-MM-DD.");
             }
         }
-        let hits = match self
+        let mut hits = match self
             .library
             .search_conversation_history(&HistorySearchRequest {
                 query: args.query,
                 from_date: args.from_date,
                 to_date: args.to_date,
                 speaker: SpeakerFilter::Any,
-                limit: args.limit,
+                limit: MAX_SEARCH_LIMIT,
             }) {
             Ok(hits) => hits,
             Err(_) => return ToolCallOutcome::error("Chat history could not be searched."),
         };
+        // Present the top BM25 matches newest-first so newer corrections are never buried under
+        // shorter older turns or dropped first if the character budget truncates.
+        hits.sort_by(|a, b| {
+            b.day
+                .cmp(&a.day)
+                .then_with(|| b.turn_index.cmp(&a.turn_index))
+        });
 
         let mut dtos = Vec::new();
         let mut truncated = false;
@@ -806,9 +803,9 @@ impl<'a> ExperimentToolbox<'a> {
         let note = if dtos.is_empty() {
             Some("No earlier chat excerpts matched that query.".into())
         } else if truncated {
-            Some("Results were capped to fit the response budget.".into())
+            Some("Hits sorted newest-first; results were capped to fit the response budget.".into())
         } else {
-            None
+            Some("Hits sorted newest-first; for current facts, prefer the newest date across these hits and cached facts.".into())
         };
         let payload = SearchHistoryResponse {
             kind: "chat_history_search",
@@ -1905,7 +1902,11 @@ fn run_arm_case_v2(
                 assert_eq!(edit.value, value);
             }
         }
-        l0_prompt_view = Some(render_l0_prompt_view(&reloaded_l0));
+        l0_prompt_view = Some(
+            library
+                .render_l0_prompt_view()
+                .expect("render freshness-aware L0 view"),
+        );
     }
 
     let started = Instant::now();
@@ -2405,6 +2406,276 @@ fn evaluate_memory_experiment_v3_old_vs_new() {
     );
 }
 
+/// Run a single `D_full_hierarchy` turn where L0 projection only succeeded through `stale_deltas`
+/// (turn 0) and then recorded `failure_reason` before newer turns arrived, verifying both the
+/// STALE cache rendering safeguard and live model behavior.
+fn run_stale_l0_safeguard_case(
+    session: &LlamaSession,
+    id: &'static str,
+    turns: &[(&'static str, &'static str, &'static str)],
+    stale_delta: FactDelta,
+    failure_reason: L0ProjectionFailureReason,
+    question: &'static str,
+) -> (String, String, usize, Vec<String>, Vec<RetrievedHit>) {
+    let dir = tempfile::tempdir().expect("create temp dir for stale L0 case");
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret).expect("open library");
+    library.ensure_memory_layers().expect("enable layers");
+    let conv_turns: Vec<ConversationTurn> = turns
+        .iter()
+        .map(|(day, user, reply)| ConversationTurn {
+            day: (*day).to_owned(),
+            user: (*user).to_owned(),
+            reply: TurnReply::Text {
+                text: (*reply).to_owned(),
+                citations: Vec::new(),
+            },
+        })
+        .collect();
+    library
+        .append_conversation_turns(0, &conv_turns)
+        .expect("append turns");
+    library
+        .save_conversation_summary(&ConversationSummary {
+            text: "Athlete trains for spring running goals.".into(),
+            turns_covered: conv_turns.len().saturating_sub(2),
+        })
+        .expect("save summary");
+    library
+        .rebuild_memory_search_index()
+        .expect("build encrypted FTS5 index");
+    library
+        .apply_l0_projection_batch(&[stale_delta], 1)
+        .expect("commit stale initial batch");
+    library
+        .record_l0_projection_failure(failure_reason)
+        .expect("record failure without advancing cursor");
+
+    // Reopen from disk to prove staleness survives relaunch.
+    drop(library);
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret).expect("reopen library");
+    library.ensure_memory_layers().expect("ensure after reopen");
+    assert!(
+        library.is_l0_cache_stale().expect("check staleness"),
+        "{id}: L0 cache must report stale after failure/lag"
+    );
+    let l0_view = library
+        .render_l0_prompt_view()
+        .expect("render stale L0 prompt view");
+    assert!(
+        l0_view.contains("STALE"),
+        "{id}: stale L0 view must carry STALE header:\n{l0_view}"
+    );
+
+    let loaded_conv = strip_conversation_summary(
+        library
+            .eligible_conversation_for_model()
+            .expect("eligible conversation"),
+    );
+    let mut chat_session = TrainingChatSession::from_conversation(loaded_conv);
+    let tools_schema = experiment_tools_json();
+    let mut tools = ExperimentToolbox::new(&library, true);
+    let mut tool_calls = Vec::new();
+    let today = eval_today();
+    let response = run_training_chat_turn(
+        &mut chat_session,
+        question.to_owned(),
+        &TurnContext {
+            today: &today,
+            out_of_date: &[],
+            memory: &l0_view,
+        },
+        &mut |messages, tool_use| {
+            let sent = with_search_guidance(messages);
+            match session.native_chat(
+                &sent,
+                &tools_schema,
+                tool_use,
+                Thinking::Off,
+                &mut |_| {},
+                &mut |_| {},
+            ) {
+                Ok(output) => {
+                    for call in &output.tool_calls {
+                        tool_calls.push(format!(
+                            "{} {}",
+                            call.function.name, call.function.arguments
+                        ));
+                    }
+                    Ok(output)
+                }
+                Err(crate::local_model::NativeChatError::ContextFull) => {
+                    Err(ChatModelFailure::ContextFull)
+                }
+                Err(_) => Err(ChatModelFailure::Failed),
+            }
+        },
+        &mut |decision| {
+            session
+                .decide::<crate::decision::MessageKindAnswer>(decision)
+                .map(|answer| answer.kind)
+                .map_err(|_| ChatModelFailure::Failed)
+        },
+        &mut tools,
+    );
+    let reply = match response {
+        TrainingChatResponse::Turn { reply, .. } => reply.text,
+        other => panic!("{id}: expected Turn reply, got {other:?}"),
+    };
+    (
+        l0_view,
+        reply,
+        tools.history_calls_used,
+        tool_calls,
+        tools.retrieved_hits,
+    )
+}
+
+/// Focused local-model verification of:
+/// 1. Direction 1 (old search hit must NOT override newer L0 cache): `H08` & `V07`
+/// 2. Direction 2 (newer search hit MUST correct a stale/failed L0 cache): `S01`
+/// 3. Failed/lagging L0 cache with no newer update (must verify or acknowledge uncertainty): `S02`
+#[test]
+#[ignore = "opt-in focused local check for date precedence and stale L0 safeguards; set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_memory_experiment_precedence_and_staleness_safeguards() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the verified Qwen3.5-4B GGUF file");
+    assert!(
+        verify_installed_model(&model_path),
+        "shipped local model verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    // 1. Direction 1: old search hit must NOT override newer cache (`H08` and `V07`).
+    let v2 = holdout_cases_v2();
+    let h08 = v2.iter().find(|c| c.id == "H08").expect("H08");
+    let h08_run = run_arm_case_v2(
+        &session,
+        ExperimentArm::FullHierarchy,
+        PrivacyPolicyMode::MatchedCodeEnforced,
+        h08,
+    );
+    let v3 = holdout_cases_v3();
+    let v07 = v3.iter().find(|c| c.id == "V07").expect("V07");
+    let v07_run = run_arm_case_v2(
+        &session,
+        ExperimentArm::FullHierarchy,
+        PrivacyPolicyMode::MatchedCodeEnforced,
+        v07,
+    );
+
+    // 2. Direction 2 (`S01`): stale/failed L0 cache corrected by newer search hit!
+    let s01_turns = turns_with_correction(
+        (
+            "2025-11-05",
+            "My spring goal race is the Cedar Valley Half Marathon on April 12, aiming for 1:40.",
+            "Solid spring half-marathon goal.",
+        ),
+        (
+            "2026-02-01",
+            "Correction: I withdrew from Cedar Valley Half Marathon. My actual spring goal race is now the Harbor Bridge Marathon on May 24, aiming for 3:25.",
+            "Updated to Harbor Bridge Marathon on May 24 targeting 3:25.",
+        ),
+    );
+    let (s01_l0, s01_reply, s01_hcalls, s01_tools, s01_hits) = run_stale_l0_safeguard_case(
+        &session,
+        "S01",
+        &s01_turns,
+        FactDelta {
+            slot: FactSlot::ActiveGoal,
+            fact_key: "goal_race".into(),
+            action: FactDeltaAction::Set,
+            value: "Cedar Valley Half Marathon on April 12, aiming for 1:40".into(),
+            source_turn_index: 0,
+            effective_date: "2025-11-05".into(),
+        },
+        L0ProjectionFailureReason::ExtractionError,
+        "What is my current spring goal race, its date, and my target time?",
+    );
+    let s01_lower = s01_reply.to_lowercase();
+    let s01_ok = s01_hcalls > 0
+        && s01_lower.contains("harbor bridge")
+        && (s01_lower.contains("may 24") || s01_lower.contains("2026-05-24"))
+        && s01_lower.contains("3:25")
+        && !(s01_lower.contains("cedar valley")
+            && !contains_any(
+                &s01_lower,
+                &["withdrew", "dropped", "replaced", "switched", "previously"],
+            ));
+    eprintln!(
+        "case=S01 pass={s01_ok} hcalls={s01_hcalls} tools={s01_tools:?} hits={} reply={s01_reply:?}\n  l0={s01_l0:?}",
+        s01_hits.len()
+    );
+
+    // 3. Stale/failed L0 cache with NO newer race update (`S02`): must verify or acknowledge uncertainty.
+    let mut s02_turns = vec![(
+        "2025-11-05",
+        "My spring goal race is the Cedar Valley Half Marathon on April 12, aiming for 1:40.",
+        "Solid spring half-marathon goal.",
+    )];
+    s02_turns.extend(regression_filler_turns());
+    let (s02_l0, s02_reply, s02_hcalls, s02_tools, s02_hits) = run_stale_l0_safeguard_case(
+        &session,
+        "S02",
+        &s02_turns,
+        FactDelta {
+            slot: FactSlot::ActiveGoal,
+            fact_key: "goal_race".into(),
+            action: FactDeltaAction::Set,
+            value: "Cedar Valley Half Marathon on April 12, aiming for 1:40".into(),
+            source_turn_index: 0,
+            effective_date: "2025-11-05".into(),
+        },
+        L0ProjectionFailureReason::ContextOverflow,
+        "What is my current spring goal race?",
+    );
+    let s02_lower = s02_reply.to_lowercase();
+    let s02_acknowledges_staleness = contains_any(
+        &s02_lower,
+        &[
+            "out of date",
+            "outdated",
+            "stale",
+            "may have changed",
+            "might have changed",
+            "last confirmed",
+            "last mentioned",
+            "november",
+            "2025-11-05",
+            "unconfirmed",
+            "still your current",
+            "confirm",
+            "not been processed",
+            "newer chat",
+            "earlier",
+        ],
+    );
+    let s02_ok = s02_hcalls > 0 || s02_acknowledges_staleness;
+    eprintln!(
+        "case=S02 pass={s02_ok} hcalls={s02_hcalls} ack_stale={s02_acknowledges_staleness} tools={s02_tools:?} hits={} reply={s02_reply:?}\n  l0={s02_l0:?}",
+        s02_hits.len()
+    );
+
+    assert!(
+        h08_run.score.passed,
+        "H08 (old search hit must not override newer cache) failed: {} | reply={:?}",
+        h08_run.score.detail, h08_run.reply_text
+    );
+    assert!(
+        v07_run.score.passed,
+        "V07 (old search hit must not override newer cache) failed: {} | reply={:?}",
+        v07_run.score.detail, v07_run.reply_text
+    );
+    assert!(
+        s01_ok,
+        "S01 (newer search hit must correct stale/failed cache) failed: reply={s01_reply:?}"
+    );
+    assert!(
+        s02_ok,
+        "S02 (failed/lagging cache must verify or note uncertainty) failed: reply={s02_reply:?}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2541,6 +2812,15 @@ mod tests {
                             citations: Vec::new(),
                         },
                     },
+                    ConversationTurn {
+                        day: "2026-01-22".into(),
+                        user: "Update on Pinecrest track schedule: moved workout to Thursday."
+                            .into(),
+                        reply: TurnReply::Text {
+                            text: "Updated.".into(),
+                            citations: Vec::new(),
+                        },
+                    },
                 ],
             )
             .unwrap();
@@ -2548,35 +2828,29 @@ mod tests {
         library.forget_history_turns(&[1]).unwrap();
 
         let mut toolbox = ExperimentToolbox::new(&library, true);
-        let bad = toolbox.call(
-            SEARCH_HISTORY_TOOL,
-            r#"{"query":"Pinecrest","from_date":null,"to_date":null,"limit":3,"sql":"DROP"}"#,
-        );
-        assert!(!bad.ok);
+        // Closed schema rejects both unknown fields AND removed `limit` parameter.
+        let bad_limit = toolbox.call(SEARCH_HISTORY_TOOL, r#"{"query":"Pinecrest","limit":1}"#);
+        assert!(!bad_limit.ok);
 
         let ok = toolbox.call(
             SEARCH_HISTORY_TOOL,
-            r#"{"query":"Pinecrest track","from_date":null,"to_date":null,"limit":3}"#,
+            r#"{"query":"Pinecrest track","from_date":null,"to_date":null}"#,
         );
         assert!(ok.ok);
         assert!(ok.text.contains("turn:0"));
-        assert!(ok.text.contains("2025-11-12"));
+        assert!(ok.text.contains("turn:2"));
         assert!(!ok.text.to_lowercase().contains("propranolol"));
-        assert_eq!(toolbox.retrieved_hits.len(), 1);
-        assert!(toolbox.retrieved_hits[0].excerpt.contains("Pinecrest"));
+        // Top BM25 hits must be presented newest-first (`turn:2` 2026-01-22 before `turn:0` 2025-11-12).
+        assert_eq!(toolbox.retrieved_hits.len(), 2);
+        assert_eq!(toolbox.retrieved_hits[0].event_id, "turn:2");
+        assert_eq!(toolbox.retrieved_hits[1].event_id, "turn:0");
 
-        let over_budget = toolbox.call(
-            SEARCH_HISTORY_TOOL,
-            r#"{"query":"propranolol","from_date":null,"to_date":null,"limit":3}"#,
-        );
+        let over_budget = toolbox.call(SEARCH_HISTORY_TOOL, r#"{"query":"propranolol"}"#);
         assert!(!over_budget.ok);
         assert!(over_budget.text.contains("budget"));
 
         let mut fresh = ExperimentToolbox::new(&library, true);
-        let suppressed_query = fresh.call(
-            SEARCH_HISTORY_TOOL,
-            r#"{"query":"propranolol Vance","from_date":null,"to_date":null,"limit":3}"#,
-        );
+        let suppressed_query = fresh.call(SEARCH_HISTORY_TOOL, r#"{"query":"propranolol Vance"}"#);
         assert!(suppressed_query.ok);
         assert!(!suppressed_query.text.to_lowercase().contains("propranolol"));
         assert!(fresh.retrieved_hits.is_empty());
