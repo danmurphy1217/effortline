@@ -10,6 +10,7 @@ mod evidence;
 mod fixtures;
 mod harness;
 mod memory_experiment;
+mod memory_holdout;
 mod pi_harness;
 mod reply_gate;
 mod scoreboard;

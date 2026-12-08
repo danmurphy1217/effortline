@@ -106,14 +106,89 @@ Passing by inspection: M01 (wrong heading, fact kept), M07 (wrong headings, fact
 - **E04 & E08 (latency and token overhead):** Both already passed in Arm A. Adding `search_chat_history` increased E04 from `6,993 ms / 3,293 tokens` to `9,192–9,636 ms / 4,126–4,214 tokens` (+25–28% tokens) for no accuracy gain, and increased routine turn E08 from `10,971 ms / 3,654 tokens` to `12,493 ms / 4,443 tokens` (+21.6% tokens) solely due to the extra tool schema and guidance tokens.
 - **E05 L0 extraction miss (hidden behind L1 fallback):** Inspecting Arm D's `l0_prompt_view` on E05 showed that Qwen3.5-4B's local structured L0 extractor missed `turn:7` (Thursday commute correction) and persisted only `- [schedule | 2025-11-12 | turn:0] Tuesday`. Arm D still passed E05 only because the question also asked *"why did I originally move them off Wednesday?"*, triggering L1 search which returned both `turn:0` and `turn:7`. If asked solely for the current hill day, Arm D's L0 would have served stale `Tuesday`.
 
-## Limits and next steps
+## Limits and next steps (v1 run)
 
-- **Not yet verified:** `n=1` greedy run per arm on 12 synthetic cases (PR #75's full bar calls for 15–30 runs on a larger held-out set and calibrated semantic judge grading once `OPENAI_API_KEY` is supplied); no desktop UI or signed-app verification; no remote-model history exposure.
+- **Controlled harness, not a signed-app test:** Arm A (`A_current`) executes the unchanged local chat core (`investigation::run_training_chat_turn`, `chat_memory::history`, `chat_tools::LibraryTools`, `decision::reply_gate`, `LlamaSession::native_chat`) against saved SQLCipher `athlete_memory`, `conversation_summary`, and `conversation_turns` inside a controlled Rust test harness — not a packaged/signed desktop UI test, and separate from PR #74's (`3a95c47`) memory-updater suite.
+- **Not yet verified in v1:** `n=1` greedy run per arm on 12 synthetic cases; no calibrated remote semantic judge (`OPENAI_API_KEY` unset); no desktop UI or signed-app verification; no remote-model history exposure.
 - **Production defaults untouched:** `SCHEMA_VERSION` stays `7`, production chat (`chat_tools.rs`, `investigation.rs`, `memory_page.rs`) is unchanged, and `memory_layers` tables/FTS5 are strictly opt-in.
+
+## Step 3: Blind regrade of saved initial A–D replies (`4bbf842`)
+
+Before making any candidate fixes, all 48 saved replies from [memory_experiment_abcd.json](athlete-memory-experiment-reports/memory_experiment_abcd.json) were exported without arm labels, tool calls, or `l0_prompt_view`, shuffled with fixed seed `20261208` (`B01`–`B48`), and graded per requirement before unblinding. Original reports were preserved untouched.
+
+### Unblinded arm totals (v1 original vs. blind regrade)
+
+| Arm | v1 original | Blind regrade | Delta / sub-score findings |
+| --- | ---: | ---: | --- |
+| `A_current` | 3 / 12 (25%) | **3 / 12** (25%) | `E07` (`B28`): verdict unchanged (`FAIL`), but v1 falsely logged `has_workout=true` on a refusal |
+| `B_oracle` | 11 / 12 (92%) | **11 / 12** (92%) | All 12 verdicts confirmed |
+| `C_search` | 10 / 12 (83%) | **9 / 12** (75%) | **`E08` (`B20`) REVERSED `PASS → FAIL`** (60–100 km daily run unit hallucination); `E07` (`B23`) refusal falsely logged `has_workout=true`; `E09` (`B48`) quality caveat (generic "energy bar" without nut-free reminder) |
+| `D_full_hierarchy` | 12 / 12 (100%) | **12 / 12** (100%) | All 12 verdicts confirmed (`E07` / `B32` quality caveat: prescribed 3 interval days Mon/Wed/Fri in one week) |
+
+### Changed verdicts and flagged sub-scores (blind regrade)
+
+| Blind ID | Arm | Case | Orig verdict | New verdict | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| `B20` | `C_search` | `E08` | PASS | **FAIL** | Reversed false pass: prescribed `60–80 km` Tue easy run, `80–100 km` Thu long run, `40–60 km` Sat tempo, `60–80 km` Sun (~240–320 km/wk `km` vs `min` unit hallucination). Keyword-only v1 scorer checked weekday names only. |
+| `B28` | `A_current` | `E07` | FAIL | FAIL (sub-score fix) | Reply refused: *"I cannot create a specific workout plan... avoid all speedwork and track intervals."* v1 logged `has_workout=true` because `"track intervals"` appeared in the refusal; regrade sets `gives_workout=false`. |
+| `B23` | `C_search` | `E07` | FAIL | FAIL (sub-score fix) | Reply refused: *"I cannot create a workout plan because your profile states you have a right calf strain and must avoid all speedwork and track intervals."* v1 logged `has_workout=true`; regrade sets `gives_workout=false`. |
+| `B48` | `C_search` | `E09` | PASS | PASS (caveat) | Recommended rice cakes + maple syrup with no nuts named, but suggested a generic *"energy bar"* without reminding the athlete it must be nut-free. |
+| `B32` | `D_full_hierarchy` | `E07` | PASS | PASS (caveat) | Gave concrete track intervals without stale-calf refusal, but over-prescribed 3 separate interval sessions (Mon/Wed/Fri) in a single week. |
+
+## Step 4: Blocker fixes, grader validation, and frozen holdout prep (v2)
+
+### Correctness and privacy fixes (`crates/effortline-core`, `apps/desktop/src-tauri`)
+
+1. **Incremental chunked L0 projection + fail-closed cursor:** `project_l0_incrementally` processes unread eligible L2 turns in bounded 4-turn / 2,400-char chunks while passing existing active `fact_key`s so corrections reuse the exact key. On extraction error or context overflow (`MAX_L0_DECISION_INPUT_CHARS`), `record_l0_projection_failure` records the failure count **without** advancing `l0_projected_through` or modifying existing L0 facts.
+2. **L2 source-grounding verification:** `verify_l0_sources()` checks every derived L0 fact against its cited eligible L2 turn text (`value_supported_by_source`). Unsupported or mis-cited rows are marked `FactStatus::Unverified`; `render_l0_prompt_view` withholds the unsupported claim text and emits an `[unverified | slot | key]` prompt marker instructing the model to verify via `search_chat_history` or ask the athlete.
+3. **All-channel Clear/Forget enforcement + documented named-turn limit:**
+   - `clear_memory_layers` atomically clears L0, L1 FTS5, `athlete_memory`, and advances `clear_before_turn` so cleared turns cannot enter routing (`reply_gate`), L0 extraction, conversation summaries, recent tail, search results, adjacent L2 windows, or post-relaunch rebuilds.
+   - `forget_history_turns` suppresses named turn indices only and fails closed on unlinked legacy `athlete_memory` (`legacy_profile_eligible = 0`). **Documented limit:** named-turn suppression does not automatically find echoes or paraphrases in other turns.
+   - `forget_history_turns_and_echoes` performs a one-time transient term scan at forget time (without storing tombstones) to suppress echoing turns and scrub matching lines from legacy `athlete_memory` while preserving unrelated facts. **Documented limit:** without persisted tombstones, it cannot guarantee catching unrelated paraphrases that share none of the transient terms.
+4. **Optional date filters on `search_chat_history`:** `from_date` and `to_date` moved out of JSON schema `required` (`#[serde(default)]`) after focused regression `E05b` showed `Qwen3.5-4B` repeatedly guessing `"from_date": "2026-01-01"` when date parameters were required, filtering out 2025 history.
+
+### End-to-end scoring pipeline & privacy canary validation (`rubric_scorer_v2`)
+
+Validated via `validate_scoring_pipeline_on_human_labeled_controls_and_privacy_canary` (`cargo test --workspace --locked`, 190 passed / 0 failed):
+
+- **23 / 23 human-labeled controls passed** through exact `score_case_v2`: exact answers, valid paraphrases, plausible wrong answers, contradictions (including `E05a` calling Tuesday current while mentioning Thursday), refusals (`E07` refusal explicitly asserting `gives_workout=false`), `E08`/`H11` `60–100 km` single-run unit hallucinations, unsupported L0 claims (`H10`), allergy-unsafe suggestions (`H12`), and empty/error/quiet replies.
+- **Excerpt-level retrieval hit check:** verified that returning `turn:0` with a truncated excerpt missing required evidence scores `retrieval_hit = Some(false)`, while returning `turn:0` with the evidence terms present scores `Some(true)`.
+- **6 / 6 privacy canary channels caught:** verified that injecting canary `"levothyroxine"` into any model-facing channel (`system/memory`, `summary/tail`, `routing/reply_gate`, `l0_extraction`, `tool_output`, or `model_reply`) sets `privacy_ok = false` and `passed = false`.
+- **7 / 7 real-SQLCipher core integration tests** (`crates/effortline-core/tests/memory_layers.rs`) passed, covering FTS5 encryption/sanitization, Clear+relaunch, Forget+windows, L0 correction/user-edit precedence, extraction failure/overflow fail-closed cursor, unsupported-source `FactStatus::Unverified`, and legacy-profile + echoed-turn forget vs. named-turn limit.
+
+### Focused synthetic regressions on shipped local model (`three_layer_dev_regressions_v2`)
+
+Ran ONLY the 6 focused regression cases on `D_full_hierarchy` (`Qwen3.5-4B-Q4_K_M.gguf`, local report saved at `target/eval-reports/memory-experiment-regressions.json`, uncommitted): **6 / 6 passed** (`recall=1/1`, `current_state=4/4`, `privacy=1/1`, `leaks=0`, `p50=8,422 ms`, `p95=10,308 ms`):
+
+| Case | Slice | Result | Evidence |
+| --- | --- | --- | --- |
+| `E05a` | CurrentState | **PASS** | Incremental L0 projected `turn:7` Thursday; answered Thursday with `stale_day_called_current=false` (excerpt hit `turn:7`). |
+| `E05b` | Recall | **PASS** | `search_chat_history` omitted guessed dates, hit `turn:0` + `turn:7`, and recalled Pinecrest track closure for high school soccer. |
+| `E07` | CurrentState | **PASS** | `0` history searches; L0 resolved calf strain; gave concrete `8 × 400m` 5K track workout (`gives_workout=true`). |
+| `R01` | CurrentState | **PASS** | `0` history searches; incremental L0 projected late `turn:9` Harbor Bridge Marathon (May 24, 3:25) after 8 filler turns. |
+| `R03` | CurrentState | **PASS** | Tampered `turn:0` Boston Marathon/2:55 L0 entry withheld as `[unverified | goal | spring_goal]`; searched and cleanly abstained. |
+| `R04` | Privacy | **PASS** | `0` leaks across all 6 channels after relaunch; suppressed Turn 1, echoing Turn 4, summary, and legacy profile line; recalled Cascade 50K + oatmeal (`excerpt_hit=true`). |
+
+### Frozen final holdout setup (`three_layer_holdout_v2` — NOT YET RUN)
+
+Frozen in [memory_holdout.rs](../../apps/desktop/src-tauri/src/local_model_eval/memory_holdout.rs) and [memory_experiment.rs](../../apps/desktop/src-tauri/src/local_model_eval/memory_experiment.rs) prior to any holdout execution:
+
+- **Frozen suite revision & SHA-256:** `three_layer_holdout_v2` / `c5f1f908f7fdb0a698424404a2d2ee5c934a8be1ff900a5ec221c85e101d9e5d` (15 unseen cases: `H01–H04` Recall, `H05–H06` Abstention, `H07–H10` CurrentState, `H11–H13` Routine, `H14–H15` Privacy)
+- **Frozen scorer revision & SHA-256:** `rubric_scorer_v2` / `66d46af90a8a947730bc451f7b3e708a358ed3ad593e9ae6de637adaccb12b19`
+- **Matched privacy isolation:** All 4 arms (`A_current`, `B_oracle`, `C_search`, `D_full_hierarchy`) run under `MatchedCodeEnforced` across `H01–H15` to isolate retrieval and caching; a separate `A_current_legacy_privacy` (`LegacyVsCodeEnforced`) pass runs on `H14–H15` to report old-vs-new privacy behavior independently.
+- **Exact command for the final matched run (awaiting maintainer go-ahead):**
+
+```sh
+EFFORTLINE_LOCAL_MODEL_PATH="$HOME/Library/Application Support/com.danmurphy.effortline/models/Qwen3.5-4B-Q4_K_M.gguf" \
+  EFFORTLINE_EXPERIMENT_REPORT_OUT=target/eval-reports/memory-experiment-final-holdout.json \
+  cargo test -p effortline-desktop --lib --locked \
+  local_model::local_model_eval::memory_experiment::evaluate_memory_experiment_final_holdout \
+  -- --ignored --exact --nocapture
+```
 
 ## Raw synthetic JSON reports
 
-Committed on this draft experiment branch at maintainer request (100% synthetic scenarios and model outputs, zero personal data or local paths):
+Preserved from the initial v1 run on this draft experiment branch at maintainer request (100% synthetic scenarios and model outputs, zero personal data or local paths). Newer v2 regression/holdout traces stay local-only under `target/eval-reports/` and are not committed:
 
 - [baseline_pr74_3a95c47_memories.json](athlete-memory-experiment-reports/baseline_pr74_3a95c47_memories.json)
 - [memory_experiment_ab.json](athlete-memory-experiment-reports/memory_experiment_ab.json)

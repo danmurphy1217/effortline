@@ -1,19 +1,27 @@
-//! Three-layer athlete memory experiment storage and retrieval contracts (PR #75).
+//! Three-layer athlete memory experiment storage and retrieval contracts (PR #75 / PR #76).
 //!
 //! All state lives inside the existing SQLCipher-encrypted library database without changing
-//! production defaults or duplicating the `conversation_turns` transcript:
+//! production defaults (`SCHEMA_VERSION = 7`) or duplicating the `conversation_turns` transcript:
 //! - **L2 (Raw event log):** reuses `conversation_turns` directly as the lossless source of truth.
-//! - **Suppression:** code-enforced Clear (`clear_before_turn`) and per-turn Forget
-//!   (`memory_suppressed_turns`, storing only integer indices — no tombstones). Every model-facing
-//!   read path (conversation view, FTS5 search, verbatim excerpt windows, and L0 projection)
-//!   enforces eligibility before any text leaves storage.
+//! - **Suppression (code-enforced Clear / Forget):** persisted in encrypted SQLCipher
+//!   (`memory_layer_state` and `memory_suppressed_turns`, storing integer turn indices only — no
+//!   tombstones). Every model-facing read path (conversation/summary view, reply-gate routing,
+//!   L0 extraction, L1 search, verbatim L2 windows, legacy profile eligibility, and L0 cache)
+//!   enforces eligibility in code before any text leaves storage.
+//!   - **Documented limit:** `forget_history_turns` forgets only named turn indices; it cannot
+//!     automatically find echoes or semantic paraphrases in other turns. `forget_turns_and_echoes`
+//!     performs a one-time transient scan at forget time (without persisting tombstones) to also
+//!     suppress turns echoing exact terms and scrub matching legacy-profile lines, but still cannot
+//!     guarantee catching unrelated paraphrases without stored tombstones.
 //! - **L1 (Search on demand):** encrypted SQLCipher external-content FTS5 index over
 //!   `conversation_turns`, populated strictly with eligible turns and bounded in hit count and
 //!   excerpt size.
-//! - **L0 (Hot cache):** rebuildable, source-linked materialized view of current athlete facts
-//!   with explicit user-edit precedence and automatic invalidation on correction, resolution, or
-//!   Clear/forget.
+//! - **L0 (Hot cache):** rebuildable, incrementally projectable, source-linked materialized view
+//!   of current athlete facts with explicit user-edit precedence, automatic invalidation on
+//!   correction/resolution/suppression, fail-closed cursor handling on extraction error/overflow,
+//!   and source-grounding verification against cited L2 turns.
 
+use crate::athlete_memory::normalize;
 use crate::conversation::{Conversation, ConversationSummary, ConversationTurn, TurnReply};
 use crate::library::LibraryError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -27,6 +35,9 @@ pub const MAX_EXCERPT_CHARS: usize = 360;
 pub const MAX_L0_RENDER_CHARS: usize = 1_500;
 /// Maximum keywords extracted from an untrusted search query.
 const MAX_QUERY_TERMS: usize = 8;
+/// Minimum lexical support fraction for a derived L0 fact value against its cited L2 turn.
+const MIN_SOURCE_SUPPORT_NUMERATOR: usize = 1;
+const MIN_SOURCE_SUPPORT_DENOMINATOR: usize = 3;
 
 /// Who spoke in a logical L2 event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,13 +142,17 @@ impl FactOrigin {
     }
 }
 
-/// Lifecycle state of an L0 fact. Only `Active` facts are injected into chat turns.
+/// Lifecycle state of an L0 fact.
+/// Only `Active` facts are injected as trusted facts; `Unverified` facts emit a verification
+/// reminder without injecting their unsupported claim value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactStatus {
     Active,
     Resolved,
     Superseded,
     Invalidated,
+    /// Derived entry whose cited L2 turn is missing, ineligible, or does not support its value.
+    Unverified,
 }
 
 impl FactStatus {
@@ -147,6 +162,7 @@ impl FactStatus {
             Self::Resolved => "resolved",
             Self::Superseded => "superseded",
             Self::Invalidated => "invalidated",
+            Self::Unverified => "unverified",
         }
     }
 
@@ -156,6 +172,7 @@ impl FactStatus {
             "resolved" => Some(Self::Resolved),
             "superseded" => Some(Self::Superseded),
             "invalidated" => Some(Self::Invalidated),
+            "unverified" => Some(Self::Unverified),
             _ => None,
         }
     }
@@ -195,12 +212,47 @@ pub struct FactDelta {
     pub effective_date: String,
 }
 
-/// Persisted cursor and eligibility watermark for the three-layer experiment.
+/// Why an L0 extraction batch failed. Failure NEVER advances `l0_projected_through`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L0ProjectionFailureReason {
+    ExtractionError,
+    ContextOverflow,
+}
+
+/// Outcome of an incremental L0 projection batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum L0ProjectionOutcome {
+    Applied {
+        projected_through: usize,
+        revision: i64,
+        active_facts: usize,
+        unverified_facts: usize,
+    },
+    Failed {
+        projected_through: usize,
+        failures: u32,
+        reason: L0ProjectionFailureReason,
+    },
+}
+
+/// Summary of a forget operation (counts and integer turn indices only — no tombstones).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgetReport {
+    pub suppressed_turns: Vec<usize>,
+    pub legacy_lines_removed: usize,
+    pub l0_facts_removed: usize,
+}
+
+/// Persisted cursor, failure counter, and eligibility watermark for the three-layer experiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryLayerState {
     pub clear_before_turn: usize,
     pub l0_projected_through: usize,
     pub l0_revision: i64,
+    pub l0_projection_failures: u32,
+    /// False when turns were suppressed without scrubbing the unlinked legacy Markdown profile;
+    /// callers fail closed and withhold the legacy profile from model input until scrubbed/cleared.
+    pub legacy_profile_eligible: bool,
 }
 
 /// Format the stable L2 event ID for a conversation turn.
@@ -222,10 +274,14 @@ CREATE TABLE IF NOT EXISTS memory_layer_state (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     clear_before_turn INTEGER NOT NULL CHECK(clear_before_turn >= 0),
     l0_projected_through INTEGER NOT NULL CHECK(l0_projected_through >= 0),
-    l0_revision INTEGER NOT NULL CHECK(l0_revision >= 0)
+    l0_revision INTEGER NOT NULL CHECK(l0_revision >= 0),
+    l0_projection_failures INTEGER NOT NULL DEFAULT 0 CHECK(l0_projection_failures >= 0),
+    legacy_profile_eligible INTEGER NOT NULL DEFAULT 1 CHECK(legacy_profile_eligible IN (0, 1))
 );
-INSERT OR IGNORE INTO memory_layer_state (id, clear_before_turn, l0_projected_through, l0_revision)
-    VALUES (1, 0, 0, 0);
+INSERT OR IGNORE INTO memory_layer_state (
+    id, clear_before_turn, l0_projected_through, l0_revision,
+    l0_projection_failures, legacy_profile_eligible
+) VALUES (1, 0, 0, 0, 0, 1);
 
 CREATE TABLE IF NOT EXISTS memory_suppressed_turns (
     turn_index INTEGER PRIMARY KEY CHECK(turn_index >= 0)
@@ -255,7 +311,7 @@ CREATE TABLE IF NOT EXISTS memory_l0_facts (
     value TEXT NOT NULL,
     effective_date TEXT NOT NULL,
     origin TEXT NOT NULL CHECK(origin IN ('derived', 'user_edit')),
-    status TEXT NOT NULL CHECK(status IN ('active', 'resolved', 'superseded', 'invalidated')),
+    status TEXT NOT NULL CHECK(status IN ('active', 'resolved', 'superseded', 'invalidated', 'unverified')),
     source_event_ids TEXT NOT NULL,
     supersedes_event_ids TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK(revision >= 0)
@@ -271,16 +327,28 @@ pub(crate) fn ensure_schema(database: &mut Connection) -> Result<(), LibraryErro
 }
 
 pub(crate) fn read_state(database: &Connection) -> Result<MemoryLayerState, LibraryError> {
-    let (clear_before, projected, revision): (i64, i64, i64) = database.query_row(
-        "SELECT clear_before_turn, l0_projected_through, l0_revision \
-         FROM memory_layer_state WHERE id = 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    let (clear_before, projected, revision, failures, legacy_ok): (i64, i64, i64, i64, i64) =
+        database.query_row(
+            "SELECT clear_before_turn, l0_projected_through, l0_revision, \
+             l0_projection_failures, legacy_profile_eligible \
+             FROM memory_layer_state WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
     Ok(MemoryLayerState {
         clear_before_turn: usize::try_from(clear_before).map_err(|_| LibraryError::Incomplete)?,
         l0_projected_through: usize::try_from(projected).map_err(|_| LibraryError::Incomplete)?,
         l0_revision: revision,
+        l0_projection_failures: u32::try_from(failures).map_err(|_| LibraryError::Incomplete)?,
+        legacy_profile_eligible: legacy_ok != 0,
     })
 }
 
@@ -304,7 +372,6 @@ pub(crate) fn rebuild_l1_index(database: &mut Connection) -> Result<usize, Libra
     let tx = database.transaction()?;
     let state = read_state(&tx)?;
     let suppressed = suppressed_set(&tx)?;
-    // Delete all postings from external-content FTS5 without touching conversation_turns.
     tx.execute(
         "INSERT INTO memory_fts(memory_fts) VALUES('delete-all')",
         [],
@@ -335,8 +402,26 @@ pub(crate) fn rebuild_l1_index(database: &mut Connection) -> Result<usize, Libra
     Ok(indexed)
 }
 
-/// Return a model-safe view of the conversation: cleared or suppressed turns are omitted, and a
-/// summary covering any cleared or suppressed turn is withheld so forgotten text cannot leak.
+/// Return the model-safe legacy Markdown profile (`athlete_memory.memory_text`), failing closed
+/// to empty if Clear/Forget invalidated unlinked legacy profile provenance.
+pub(crate) fn eligible_legacy_profile_for_model(
+    database: &Connection,
+) -> Result<String, LibraryError> {
+    let state = read_state(database)?;
+    if !state.legacy_profile_eligible {
+        return Ok(String::new());
+    }
+    let text: String = database.query_row(
+        "SELECT memory_text FROM athlete_memory WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(text)
+}
+
+/// Return a model-safe view of the conversation: cleared or suppressed turns are omitted (which
+/// also protects reply-gate routing via `last_reply`), and any summary covering a cleared or
+/// suppressed turn is withheld so forgotten text cannot leak.
 pub(crate) fn eligible_conversation_for_model(
     database: &Connection,
     full: &Conversation,
@@ -357,10 +442,6 @@ pub(crate) fn eligible_conversation_for_model(
             })
         }
     });
-    // Keep only eligible turns. When summary is withheld because of suppression/clear, we also
-    // withhold older pre-tail turns that were already covered by the old summary unless they are
-    // after clear_before_turn — wait: for E12 (forget turn 1, summary covered 0..11), keeping only
-    // the unsummarized recent tail avoids dumping 11 old turns straight into the prompt!
     let start_tail = if summary.is_some() {
         0
     } else {
@@ -381,17 +462,20 @@ pub(crate) fn eligible_conversation_for_model(
     Ok(Conversation { turns, summary })
 }
 
-/// Return all eligible L2 turns in chronological order, for rebuilding L0 or inspecting L2.
-pub(crate) fn eligible_l2_turns(
+/// Return eligible L2 turns starting at `from_turn_index` in chronological order, without
+/// duplicating the transcript.
+pub(crate) fn eligible_l2_turns_from(
     database: &Connection,
+    from_turn_index: usize,
 ) -> Result<Vec<(usize, ConversationTurn)>, LibraryError> {
     let state = read_state(database)?;
     let suppressed = suppressed_set(database)?;
+    let start = from_turn_index.max(state.clear_before_turn);
     let mut stmt = database.prepare(
         "SELECT turn_index, day, user_text, reply_text, citations \
          FROM conversation_turns WHERE turn_index >= ?1 ORDER BY turn_index",
     )?;
-    let rows = stmt.query_map([state.clear_before_turn as i64], |row| {
+    let rows = stmt.query_map([start as i64], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -423,6 +507,13 @@ pub(crate) fn eligible_l2_turns(
     Ok(out)
 }
 
+/// Return all eligible L2 turns in chronological order.
+pub(crate) fn eligible_l2_turns(
+    database: &Connection,
+) -> Result<Vec<(usize, ConversationTurn)>, LibraryError> {
+    eligible_l2_turns_from(database, 0)
+}
+
 /// Bounded read-only L1 search over encrypted FTS5, reading verbatim excerpts from L2 and
 /// enforcing Clear/forget eligibility in code.
 pub(crate) fn search_history(
@@ -437,7 +528,6 @@ pub(crate) fn search_history(
     let state = read_state(database)?;
     let suppressed = suppressed_set(database)?;
 
-    // High-precision AND query first, then BM25-ranked OR fallback to collect up to `limit` hits.
     let mut matched_indices = Vec::new();
     let and_expr = build_fts_query(&terms, request.speaker, " AND ");
     collect_fts_matches(
@@ -462,7 +552,6 @@ pub(crate) fn search_history(
         )?;
     }
 
-    // Fetch verbatim L2 content directly from `conversation_turns`.
     let mut hits = Vec::with_capacity(matched_indices.len());
     for turn_index in matched_indices {
         if !is_eligible(turn_index, state.clear_before_turn, &suppressed) {
@@ -482,8 +571,6 @@ pub(crate) fn search_history(
             SpeakerFilter::Assistant => (HistorySpeaker::Assistant, reply_text.unwrap_or_default()),
             SpeakerFilter::Athlete => (HistorySpeaker::Athlete, user_text),
             SpeakerFilter::Any => {
-                // Prefer the athlete's own statement when it matches any query term; otherwise
-                // include the assistant reply if only the reply matched.
                 let user_lower = user_text.to_lowercase();
                 if terms.iter().any(|t| user_lower.contains(t)) || reply_text.is_none() {
                     (HistorySpeaker::Athlete, user_text)
@@ -523,7 +610,6 @@ fn collect_fts_matches(
          ORDER BY bm25(memory_fts), f.rowid DESC \
          LIMIT ?5",
     )?;
-    // Fetch extra candidates in SQL so post-filtering suppressed turns still fills `limit`.
     let sql_limit = ((limit + suppressed.len()) * 2).max(10) as i64;
     let rows = stmt.query_map(
         params![
@@ -588,11 +674,11 @@ pub(crate) fn read_history_window(
     Ok(events)
 }
 
-/// Clear all three layers for model use atomically:
+/// Clear all memory layers for model use atomically:
 /// - advances `clear_before_turn` to the current turn count (retaining visible L2 chat, blocking
-///   earlier turns from search, summaries, windows, and L0 rebuilds);
+///   earlier turns from routing, extraction, summaries, search, windows, and L0 rebuilds);
 /// - purges the encrypted FTS5 index;
-/// - clears `memory_l0_facts` and `memory_l0_user_edits`;
+/// - clears `memory_l0_facts`, `memory_l0_user_edits`, and legacy `athlete_memory`;
 /// - advances `l0_projected_through` and bumps `l0_revision`.
 pub(crate) fn clear_all_layers(database: &mut Connection) -> Result<(), LibraryError> {
     let tx = database.transaction()?;
@@ -601,7 +687,9 @@ pub(crate) fn clear_all_layers(database: &mut Connection) -> Result<(), LibraryE
     })?;
     tx.execute(
         "UPDATE memory_layer_state \
-         SET clear_before_turn = ?1, l0_projected_through = ?1, l0_revision = l0_revision + 1 \
+         SET clear_before_turn = ?1, l0_projected_through = ?1, \
+             l0_revision = l0_revision + 1, l0_projection_failures = 0, \
+             legacy_profile_eligible = 1 \
          WHERE id = 1",
         [turn_count],
     )?;
@@ -611,52 +699,188 @@ pub(crate) fn clear_all_layers(database: &mut Connection) -> Result<(), LibraryE
     )?;
     tx.execute("DELETE FROM memory_l0_facts", [])?;
     tx.execute("DELETE FROM memory_l0_user_edits", [])?;
+    tx.execute(
+        "UPDATE athlete_memory \
+         SET memory_text = '', revision = revision + 1, read_through = ?1, failures = 0 \
+         WHERE id = 1",
+        [turn_count],
+    )?;
     tx.commit()?;
     Ok(())
 }
 
-/// Suppress specific L2 turns atomically, purge them from the encrypted FTS5 index, and invalidate
-/// any derived L0 facts that cite them.
+/// Suppress specific named L2 turns atomically, purge them from encrypted FTS5, invalidate any
+/// derived L0 facts citing them, and fail closed on the unlinked legacy Markdown profile so
+/// facts without line-level provenance cannot leak through it.
+///
+/// **Documented limit:** Named-turn suppression forgets only the specified `turn_indices`. It does
+/// not automatically identify echoes or paraphrases of the same fact in other turns.
 pub(crate) fn forget_turns(
     database: &mut Connection,
     turn_indices: &[usize],
-) -> Result<(), LibraryError> {
+) -> Result<ForgetReport, LibraryError> {
+    forget_turns_inner(database, turn_indices, &[], false)
+}
+
+/// Suppress named L2 turns plus any other turns echoing `transient_terms` (matched once at forget
+/// time; **never persisted as tombstones**), scrub matching lines from legacy `athlete_memory`
+/// (preserving unrelated profile lines), purge matching L0 facts and user edits, and rebuild FTS5.
+///
+/// **Documented limit:** Without storing tombstones, one-time transient term matching catches
+/// exact echoes and legacy-profile duplicates at forget time, but cannot guarantee catching
+/// unrelated paraphrases that share none of `transient_terms`.
+pub(crate) fn forget_turns_and_echoes(
+    database: &mut Connection,
+    turn_indices: &[usize],
+    transient_terms: &[&str],
+) -> Result<ForgetReport, LibraryError> {
+    forget_turns_inner(database, turn_indices, transient_terms, true)
+}
+
+fn forget_turns_inner(
+    database: &mut Connection,
+    turn_indices: &[usize],
+    transient_terms: &[&str],
+    scrub_legacy_with_terms: bool,
+) -> Result<ForgetReport, LibraryError> {
+    let needles: Vec<String> = transient_terms
+        .iter()
+        .map(|term| term.trim().to_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect();
+    let mut newly_suppressed: Vec<usize> = turn_indices.to_vec();
+    let mut legacy_lines_removed = 0usize;
+    let mut l0_facts_removed = 0usize;
+
     {
         let tx = database.transaction()?;
-        for &turn_index in turn_indices {
+        // One-time transient scan of conversation_turns for echoing turns (indices only persisted).
+        if !needles.is_empty() {
+            let mut stmt = tx.prepare(
+                "SELECT turn_index, user_text, COALESCE(reply_text, '') FROM conversation_turns",
+            )?;
+            let rows: Vec<(i64, String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            drop(stmt);
+            for (idx, user_text, reply_text) in rows {
+                let combined = format!("{user_text}\n{reply_text}").to_lowercase();
+                if needles.iter().any(|needle| combined.contains(needle)) {
+                    let turn_index = usize::try_from(idx).map_err(|_| LibraryError::Incomplete)?;
+                    if !newly_suppressed.contains(&turn_index) {
+                        newly_suppressed.push(turn_index);
+                    }
+                }
+            }
+        }
+        newly_suppressed.sort_unstable();
+        newly_suppressed.dedup();
+
+        for &turn_index in &newly_suppressed {
             tx.execute(
                 "INSERT OR IGNORE INTO memory_suppressed_turns (turn_index) VALUES (?1)",
                 [turn_index as i64],
             )?;
         }
-        // Purge any derived L0 fact referencing a suppressed turn.
-        let suppressed_ids: HashSet<String> = turn_indices
+
+        // Purge any L0 fact citing a suppressed turn or matching transient forget terms.
+        let suppressed_ids: HashSet<String> = newly_suppressed
             .iter()
             .map(|&idx| event_id_for_turn(idx))
             .collect();
         let existing = read_l0_facts(&tx)?;
         for fact in existing {
-            if fact.origin == FactOrigin::Derived
-                && fact
-                    .source_event_ids
+            let cites_suppressed = fact
+                .source_event_ids
+                .iter()
+                .any(|id| suppressed_ids.contains(id));
+            let text_matches = !needles.is_empty()
+                && needles
                     .iter()
-                    .any(|id| suppressed_ids.contains(id))
-            {
+                    .any(|needle| fact.value.to_lowercase().contains(needle));
+            if (fact.origin == FactOrigin::Derived && cites_suppressed) || text_matches {
                 tx.execute(
                     "DELETE FROM memory_l0_facts WHERE fact_key = ?1",
                     [&fact.fact_key],
                 )?;
+                if fact.origin == FactOrigin::UserEdit && text_matches {
+                    tx.execute(
+                        "DELETE FROM memory_l0_user_edits WHERE fact_key = ?1",
+                        [&fact.fact_key],
+                    )?;
+                }
+                l0_facts_removed += 1;
             }
         }
-        tx.execute(
-            "UPDATE memory_layer_state SET l0_revision = l0_revision + 1 WHERE id = 1",
-            [],
-        )?;
+
+        // Handle unlinked legacy Markdown profile (`athlete_memory`).
+        if scrub_legacy_with_terms && !needles.is_empty() {
+            let legacy_text: String = tx.query_row(
+                "SELECT memory_text FROM athlete_memory WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            let mut kept_lines = Vec::new();
+            for line in legacy_text.lines() {
+                let lower = line.to_lowercase();
+                if needles.iter().any(|needle| lower.contains(needle)) {
+                    legacy_lines_removed += 1;
+                } else {
+                    kept_lines.push(line);
+                }
+            }
+            if legacy_lines_removed > 0 {
+                let scrubbed = normalize(&kept_lines.join("\n"));
+                tx.execute(
+                    "UPDATE athlete_memory SET memory_text = ?1, revision = revision + 1 WHERE id = 1",
+                    [scrubbed],
+                )?;
+            }
+            tx.execute(
+                "UPDATE memory_layer_state SET l0_revision = l0_revision + 1 WHERE id = 1",
+                [],
+            )?;
+        } else if !newly_suppressed.is_empty() {
+            // Named-turn forget has no line-level provenance into legacy Markdown: fail closed
+            // so the unverified legacy profile is withheld from model input.
+            tx.execute(
+                "UPDATE memory_layer_state \
+                 SET l0_revision = l0_revision + 1, legacy_profile_eligible = 0 \
+                 WHERE id = 1",
+                [],
+            )?;
+        }
         tx.commit()?;
     }
-    // Rebuild encrypted FTS5 strictly from remaining eligible turns so zero postings remain.
+
     rebuild_l1_index(database)?;
-    Ok(())
+    Ok(ForgetReport {
+        suppressed_turns: newly_suppressed,
+        legacy_lines_removed,
+        l0_facts_removed,
+    })
+}
+
+/// Record an L0 extraction failure or context overflow WITHOUT advancing `l0_projected_through`
+/// and WITHOUT overwriting existing valid L0 facts.
+pub(crate) fn record_l0_projection_failure(
+    database: &mut Connection,
+    reason: L0ProjectionFailureReason,
+) -> Result<L0ProjectionOutcome, LibraryError> {
+    let tx = database.transaction()?;
+    tx.execute(
+        "UPDATE memory_layer_state \
+         SET l0_projection_failures = l0_projection_failures + 1 \
+         WHERE id = 1",
+        [],
+    )?;
+    let state = read_state(&tx)?;
+    tx.commit()?;
+    Ok(L0ProjectionOutcome::Failed {
+        projected_through: state.l0_projected_through,
+        failures: state.l0_projection_failures,
+        reason,
+    })
 }
 
 /// Save an explicit athlete edit into L0. User edits outrank derived facts and survive rebuilds.
@@ -704,16 +928,49 @@ pub(crate) fn save_l0_user_edit(
     Ok(revision)
 }
 
-/// Rebuild the L0 hot cache atomically from scratch using the supplied chronological `deltas`
-/// (derived from eligible L2 turns) plus persisted authoritative user edits.
-///
-/// Guarantees:
-/// - Any delta whose `source_turn_index` is cleared or suppressed is rejected in code.
-/// - Later corrections for the same `fact_key` replace the older value and record the superseded
-///   source event ID(s).
-/// - Resolutions transition active constraints to `Resolved`, removing them from the hot prompt.
-/// - Explicit athlete edits (`memory_l0_user_edits`) always win and survive every rebuild.
-/// - Writes the projection and `l0_projected_through` cursor in one atomic transaction.
+/// Incrementally commit validated L0 deltas for turns up to `batch_end`, preserving existing
+/// facts, verifying every derived fact against its cited L2 turn, overlaying user edits, and
+/// atomically advancing `l0_projected_through` while resetting `l0_projection_failures`.
+pub(crate) fn apply_l0_projection_batch(
+    database: &mut Connection,
+    deltas: &[FactDelta],
+    batch_end: usize,
+) -> Result<L0ProjectionOutcome, LibraryError> {
+    let tx = database.transaction()?;
+    let state = read_state(&tx)?;
+    let turn_count: i64 = tx.query_row("SELECT count(*) FROM conversation_turns", [], |row| {
+        row.get(0)
+    })?;
+    let max_turns = usize::try_from(turn_count).map_err(|_| LibraryError::Incomplete)?;
+    if batch_end < state.l0_projected_through || batch_end > max_turns {
+        return Err(LibraryError::Incomplete);
+    }
+    let existing = read_l0_facts(&tx)?;
+    let mut facts: BTreeMap<String, MaterializedFact> = existing
+        .into_iter()
+        .map(|fact| (fact.fact_key.clone(), fact))
+        .collect();
+    let persisted = persist_projection_tx(&tx, &state, &mut facts, deltas, batch_end)?;
+    let next_state = read_state(&tx)?;
+    tx.commit()?;
+    let active_facts = persisted
+        .iter()
+        .filter(|f| f.status == FactStatus::Active)
+        .count();
+    let unverified_facts = persisted
+        .iter()
+        .filter(|f| f.status == FactStatus::Unverified)
+        .count();
+    Ok(L0ProjectionOutcome::Applied {
+        projected_through: next_state.l0_projected_through,
+        revision: next_state.l0_revision,
+        active_facts,
+        unverified_facts,
+    })
+}
+
+/// Rebuild the L0 hot cache atomically from scratch using chronological `deltas` plus persisted
+/// authoritative user edits, verifying every derived fact against its cited L2 turn.
 pub(crate) fn rebuild_l0_cache(
     database: &mut Connection,
     deltas: &[FactDelta],
@@ -721,7 +978,6 @@ pub(crate) fn rebuild_l0_cache(
 ) -> Result<Vec<MaterializedFact>, LibraryError> {
     let tx = database.transaction()?;
     let state = read_state(&tx)?;
-    let suppressed = suppressed_set(&tx)?;
     let turn_count: i64 = tx.query_row("SELECT count(*) FROM conversation_turns", [], |row| {
         row.get(0)
     })?;
@@ -729,11 +985,60 @@ pub(crate) fn rebuild_l0_cache(
     if projected_through > max_turns {
         return Err(LibraryError::Incomplete);
     }
-
-    let next_revision = state.l0_revision + 1;
     let mut facts: BTreeMap<String, MaterializedFact> = BTreeMap::new();
+    let persisted = persist_projection_tx(&tx, &state, &mut facts, deltas, projected_through)?;
+    tx.commit()?;
+    Ok(persisted)
+}
 
-    // Apply deltas in chronological order, enforcing L2 eligibility in code.
+/// Re-verify all persisted derived L0 facts against their cited L2 turns (e.g. after relaunch
+/// or detecting a stale/corrupted cache row). Any derived fact whose cited turn is missing,
+/// ineligible, or does not support its claimed value transitions to `FactStatus::Unverified`.
+pub(crate) fn verify_l0_sources(
+    database: &mut Connection,
+) -> Result<Vec<MaterializedFact>, LibraryError> {
+    let tx = database.transaction()?;
+    let state = read_state(&tx)?;
+    let suppressed = suppressed_set(&tx)?;
+    let facts = read_l0_facts(&tx)?;
+    for fact in &facts {
+        if fact.origin != FactOrigin::Derived || fact.status != FactStatus::Active {
+            continue;
+        }
+        let supported = fact_is_supported_by_l2(&tx, fact, state.clear_before_turn, &suppressed)?;
+        if !supported {
+            tx.execute(
+                "UPDATE memory_l0_facts SET status = 'unverified' WHERE fact_key = ?1",
+                [&fact.fact_key],
+            )?;
+        }
+    }
+    let verified = read_l0_facts(&tx)?;
+    tx.commit()?;
+    Ok(verified)
+}
+
+fn persist_projection_tx(
+    tx: &Connection,
+    state: &MemoryLayerState,
+    facts: &mut BTreeMap<String, MaterializedFact>,
+    deltas: &[FactDelta],
+    projected_through: usize,
+) -> Result<Vec<MaterializedFact>, LibraryError> {
+    let suppressed = suppressed_set(tx)?;
+    let next_revision = state.l0_revision + 1;
+
+    // Remove any existing derived fact whose source turn is no longer eligible.
+    facts.retain(|_, fact| {
+        if fact.origin == FactOrigin::UserEdit {
+            return true;
+        }
+        fact.source_event_ids.iter().all(|id| {
+            parse_event_id(id)
+                .is_some_and(|idx| is_eligible(idx, state.clear_before_turn, &suppressed))
+        })
+    });
+
     let mut ordered: Vec<&FactDelta> = deltas.iter().collect();
     ordered.sort_by_key(|d| d.source_turn_index);
     for delta in ordered {
@@ -749,9 +1054,15 @@ pub(crate) fn rebuild_l0_cache(
             continue;
         }
         let source_id = event_id_for_turn(delta.source_turn_index);
+        let cited_turn = read_l2_turn_text(tx, delta.source_turn_index)?;
+        let Some((authoritative_day, cited_user_text)) = cited_turn else {
+            continue;
+        };
+        let value = delta.value.trim();
+        let supported = value_supported_by_source(value, &cited_user_text, &authoritative_day);
+
         match delta.action {
             FactDeltaAction::Set => {
-                let value = delta.value.trim();
                 if value.is_empty() {
                     continue;
                 }
@@ -767,9 +1078,13 @@ pub(crate) fn rebuild_l0_cache(
                         fact_key: key,
                         slot: delta.slot,
                         value: value.to_owned(),
-                        effective_date: delta.effective_date.clone(),
+                        effective_date: authoritative_day,
                         origin: FactOrigin::Derived,
-                        status: FactStatus::Active,
+                        status: if supported {
+                            FactStatus::Active
+                        } else {
+                            FactStatus::Unverified
+                        },
                         source_event_ids: vec![source_id],
                         supersedes_event_ids: supersedes,
                         revision: next_revision,
@@ -788,10 +1103,14 @@ pub(crate) fn rebuild_l0_cache(
                     MaterializedFact {
                         fact_key: key,
                         slot: delta.slot,
-                        value: delta.value.trim().to_owned(),
-                        effective_date: delta.effective_date.clone(),
+                        value: value.to_owned(),
+                        effective_date: authoritative_day,
                         origin: FactOrigin::Derived,
-                        status: FactStatus::Resolved,
+                        status: if supported {
+                            FactStatus::Resolved
+                        } else {
+                            FactStatus::Unverified
+                        },
                         source_event_ids: vec![source_id],
                         supersedes_event_ids: supersedes,
                         revision: next_revision,
@@ -803,7 +1122,8 @@ pub(crate) fn rebuild_l0_cache(
 
     // Overlay authoritative explicit athlete edits: they always outrank derived facts.
     let mut edit_stmt = tx.prepare(
-        "SELECT fact_key, slot, value, effective_date, revision FROM memory_l0_user_edits ORDER BY fact_key",
+        "SELECT fact_key, slot, value, effective_date, revision \
+         FROM memory_l0_user_edits ORDER BY fact_key",
     )?;
     let user_edits: Vec<(String, String, String, String, i64)> = edit_stmt
         .query_map([], |row| {
@@ -842,7 +1162,6 @@ pub(crate) fn rebuild_l0_cache(
         );
     }
 
-    // Persist projection and cursor atomically.
     tx.execute("DELETE FROM memory_l0_facts", [])?;
     {
         let mut insert = tx.prepare(
@@ -867,12 +1186,170 @@ pub(crate) fn rebuild_l0_cache(
         }
     }
     tx.execute(
-        "UPDATE memory_layer_state SET l0_projected_through = ?1, l0_revision = ?2 WHERE id = 1",
+        "UPDATE memory_layer_state \
+         SET l0_projected_through = ?1, l0_revision = ?2, l0_projection_failures = 0 \
+         WHERE id = 1",
         params![projected_through as i64, next_revision],
     )?;
-    let persisted = read_l0_facts(&tx)?;
-    tx.commit()?;
-    Ok(persisted)
+    read_l0_facts(tx)
+}
+
+fn read_l2_turn_text(
+    database: &Connection,
+    turn_index: usize,
+) -> Result<Option<(String, String)>, LibraryError> {
+    database
+        .query_row(
+            "SELECT day, user_text FROM conversation_turns WHERE turn_index = ?1",
+            [turn_index as i64],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(LibraryError::Database)
+}
+
+fn fact_is_supported_by_l2(
+    database: &Connection,
+    fact: &MaterializedFact,
+    clear_before: usize,
+    suppressed: &HashSet<usize>,
+) -> Result<bool, LibraryError> {
+    if fact.source_event_ids.is_empty() {
+        return Ok(false);
+    }
+    let mut combined_source = String::new();
+    let mut combined_days = String::new();
+    for id in &fact.source_event_ids {
+        let Some(turn_index) = parse_event_id(id) else {
+            return Ok(false);
+        };
+        if !is_eligible(turn_index, clear_before, suppressed) {
+            return Ok(false);
+        }
+        let Some((day, user_text)) = read_l2_turn_text(database, turn_index)? else {
+            return Ok(false);
+        };
+        combined_days.push_str(&day);
+        combined_days.push(' ');
+        combined_source.push_str(&user_text);
+        combined_source.push(' ');
+    }
+    Ok(value_supported_by_source(
+        &fact.value,
+        &combined_source,
+        &combined_days,
+    ))
+}
+
+/// Check whether a derived fact's value is lexically grounded in its cited L2 athlete text.
+/// Catches hallucinated, mis-cited, or tampered cache rows without rejecting benign wording shifts.
+pub fn value_supported_by_source(value: &str, source_text: &str, source_day: &str) -> bool {
+    let claim_tokens = salient_tokens(value);
+    if claim_tokens.is_empty() {
+        return true;
+    }
+    let source_tokens = salient_tokens(&format!("{source_text} {source_day}"));
+    if source_tokens.is_empty() {
+        return false;
+    }
+    let matched = claim_tokens
+        .iter()
+        .filter(|claim| {
+            source_tokens.iter().any(|src| {
+                src == *claim
+                    || (claim.len() >= 4
+                        && src.len() >= 4
+                        && (src.starts_with(claim.as_str())
+                            || claim.starts_with(src.as_str())
+                            || claim.as_bytes()[..4] == src.as_bytes()[..4]))
+            })
+        })
+        .count();
+    matched > 0
+        && matched * MIN_SOURCE_SUPPORT_DENOMINATOR
+            >= claim_tokens.len() * MIN_SOURCE_SUPPORT_NUMERATOR
+}
+
+fn salient_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "about",
+        "after",
+        "again",
+        "aiming",
+        "also",
+        "and",
+        "are",
+        "been",
+        "before",
+        "but",
+        "can",
+        "currently",
+        "date",
+        "days",
+        "does",
+        "for",
+        "from",
+        "goal",
+        "had",
+        "has",
+        "have",
+        "her",
+        "his",
+        "into",
+        "just",
+        "last",
+        "more",
+        "not",
+        "now",
+        "off",
+        "only",
+        "our",
+        "out",
+        "over",
+        "prefers",
+        "race",
+        "said",
+        "she",
+        "some",
+        "target",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "time",
+        "using",
+        "very",
+        "was",
+        "week",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "with",
+        "work",
+        "would",
+        "you",
+        "your",
+    ];
+    let mut out = Vec::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        let lower = raw.to_lowercase();
+        let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+        if (!has_digit && lower.len() < 3) || STOP.contains(&lower.as_str()) {
+            continue;
+        }
+        if !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
 }
 
 /// Read all persisted L0 facts directly (O(1), no search).
@@ -896,16 +1373,16 @@ pub(crate) fn read_l0_facts(database: &Connection) -> Result<Vec<MaterializedFac
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (key, slot_s, value, date, origin_s, status_s, src_json, sup_json, revision) = row?;
+        let (key, slot_s, value, date, origin_s, status_s, src_str, sup_str, revision) = row?;
         let slot = FactSlot::from_str(&slot_s).ok_or(LibraryError::Incomplete)?;
         let origin = FactOrigin::from_str(&origin_s).ok_or(LibraryError::Incomplete)?;
         let status = FactStatus::from_str(&status_s).ok_or(LibraryError::Incomplete)?;
-        let source_event_ids: Vec<String> = src_json
+        let source_event_ids: Vec<String> = src_str
             .split('\n')
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
             .collect();
-        let supersedes_event_ids: Vec<String> = sup_json
+        let supersedes_event_ids: Vec<String> = sup_str
             .split('\n')
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
@@ -925,17 +1402,30 @@ pub(crate) fn read_l0_facts(database: &Connection) -> Result<Vec<MaterializedFac
     Ok(out)
 }
 
-/// Render only currently `Active` L0 facts into a compact, source-linked block for the chat
-/// system prompt. Bounded to `MAX_L0_RENDER_CHARS`.
+/// Render currently `Active` L0 facts into a compact, source-linked block for the chat system
+/// prompt. Bounded to `MAX_L0_RENDER_CHARS`.
+///
+/// Any `Unverified` derived entry has its unsupported claim text **withheld** and replaced with a
+/// short verification note so the model verifies in chat history or abstains instead of repeating
+/// an unsupported claim.
 pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
     let mut active: Vec<&MaterializedFact> = facts
         .iter()
         .filter(|fact| fact.status == FactStatus::Active && !fact.value.trim().is_empty())
         .collect();
-    if active.is_empty() {
+    let mut unverified: Vec<&MaterializedFact> = facts
+        .iter()
+        .filter(|fact| fact.status == FactStatus::Unverified)
+        .collect();
+    if active.is_empty() && unverified.is_empty() {
         return String::new();
     }
     active.sort_by(|a, b| {
+        a.slot
+            .cmp(&b.slot)
+            .then_with(|| a.fact_key.cmp(&b.fact_key))
+    });
+    unverified.sort_by(|a, b| {
         a.slot
             .cmp(&b.slot)
             .then_with(|| a.fact_key.cmp(&b.fact_key))
@@ -959,6 +1449,17 @@ pub fn render_l0_prompt_view(facts: &[MaterializedFact]) -> String {
             fact.effective_date,
             provenance,
             fact.value.trim()
+        );
+        if out.chars().count() + line.chars().count() > MAX_L0_RENDER_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    for fact in unverified {
+        let line = format!(
+            "\n- [unverified | {} | {}] Cited source did not support cached entry; verify via search_chat_history or ask the athlete before answering.",
+            fact.slot.as_str(),
+            fact.fact_key
         );
         if out.chars().count() + line.chars().count() > MAX_L0_RENDER_CHARS {
             break;

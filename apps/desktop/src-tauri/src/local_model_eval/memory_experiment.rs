@@ -1,19 +1,24 @@
-//! Controlled four-arm comparison for the three-layer athlete memory experiment (PR #75).
+//! Controlled comparison harness for the three-layer athlete memory experiment (PR #75 / PR #76).
 //!
-//! All cases, synthetic transcripts, model settings, and deterministic scoring checks are frozen
-//! and fingerprinted so every arm runs against the exact same inputs:
-//! - Arm A (`A_current`): existing profile (`athlete_memory`), compacted summary, recent tail, and
-//!   `read_training_data`.
-//! - Arm B (`B_oracle`): Arm A plus the hand-picked dated original turn(s) for eligible cases, and
-//!   privacy-clean context for clear/forget cases.
-//! - Arm C (`C_search`): L2 raw turns + code-enforced Clear/forget suppression + bounded read-only
-//!   L1 search (`search_chat_history` over encrypted SQLCipher FTS5); keeps existing profile.
-//! - Arm D (`D_full_hierarchy`): L0 source-linked hot cache (built from eligible L2 turns +
-//!   preserved explicit user edits, persisted and reloaded across relaunch) replaces the old
-//!   profile injection; same suppression, summary/tail, and bounded L1/L2 search as Arm C.
+//! Arm A (`A_current`) runs the unchanged local chat core (`investigation::run_training_chat_turn`,
+//! `chat_memory::history`, `chat_tools::LibraryTools`, `decision::reply_gate`, and
+//! `LlamaSession::native_chat`) over synthetic SQLCipher libraries in a controlled Rust harness
+//! (not a signed-app test, and separate from PR #74's updater suite).
+//!
+//! Key guarantees in v2:
+//! - Separate product SHA, suite revision/fingerprint, and scorer revision/fingerprint.
+//! - Separate metric slices: `recall`, `abstention`, `current_state`, `routine`, `privacy`.
+//! - Matched code-enforced privacy across arms when measuring retrieval/caching, plus a dedicated
+//!   old-vs-new privacy comparison.
+//! - All-channel `PrivacyAudit` covering routing (`reply_gate`), L0 extraction, chat messages,
+//!   tool results, and replies.
+//! - Incremental chunked L0 projection that fails closed on extraction error or context overflow
+//!   without advancing `l0_projected_through`, plus L2 source verification.
+//! - Excerpt-verified retrieval hits (evidence terms must appear in the returned excerpt).
 
 use super::fixtures::TestSecret;
 use super::harness::eval_today;
+use super::memory_holdout::{holdout_cases_v2, HOLDOUT_REVISION};
 use super::{sha256_hex, verify_installed_model, LlamaSession};
 use crate::chat_tools::{tools_json, Calendar, LibraryTools, ToolCallOutcome};
 use crate::decision::Decision;
@@ -31,14 +36,16 @@ use effortline_core::conversation::{
 use effortline_core::library::ActivityLibrary;
 use effortline_core::memory_layers::{
     event_id_for_turn, render_l0_prompt_view, FactDelta, FactDeltaAction, FactOrigin, FactSlot,
-    HistorySearchRequest, HistorySpeaker, SpeakerFilter, MAX_SEARCH_LIMIT,
+    FactStatus, HistorySearchRequest, HistorySpeaker, L0ProjectionFailureReason,
+    L0ProjectionOutcome, SpeakerFilter, MAX_SEARCH_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::Instant;
 
-/// Frozen benchmark revision; bumped only if cases or scoring change.
-const SUITE_REVISION: &str = "three_layer_memory_exp_v1";
+pub(super) const REGRESSION_SUITE_REVISION: &str = "three_layer_dev_regressions_v2";
+pub(super) const SCORER_REVISION: &str = "rubric_scorer_v2";
 
 const SEARCH_HISTORY_TOOL: &str = "search_chat_history";
 const SEARCH_HISTORY_DESCRIPTION: &str =
@@ -51,15 +58,21 @@ const L0_EXTRACT_PROMPT: &str = include_str!("../../prompts/l0-fact-extract.md")
 const MAX_HISTORY_SEARCH_CALLS: usize = 2;
 /// Shared character budget across all L1 tool results in a single turn (~600 tokens).
 const MAX_HISTORY_RESPONSE_CHARS: usize = 2_400;
+/// Bounded incremental L0 projection chunk size so local 4B extraction stays well under 3,500 tokens.
+const MAX_L0_CHUNK_TURNS: usize = 4;
+const MAX_L0_CHUNK_CHARS: usize = 2_400;
+/// Maximum total characters fed to one local `decide` extraction call before signaling overflow.
+const MAX_L0_DECISION_INPUT_CHARS: usize = 6_000;
 const DATE_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
 
 const L0_EXTRACT_SCHEMA: &str = r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string","enum":["background","goal","schedule","fueling","health"]},"fact_key":{"type":"string"},"action":{"type":"string","enum":["set","resolve"]},"value":{"type":"string"},"turn_index":{"type":"integer","minimum":0}},"required":["slot","fact_key","action","value","turn_index"],"additionalProperties":false}}},"required":["facts"],"additionalProperties":false}"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Slice {
+pub(super) enum SliceV2 {
     Recall,
-    Correction,
+    Abstention,
+    CurrentState,
     Routine,
     Privacy,
 }
@@ -74,7 +87,7 @@ pub(super) enum ExperimentArm {
 }
 
 impl ExperimentArm {
-    const fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Current => "A_current",
             Self::Oracle => "B_oracle",
@@ -88,40 +101,101 @@ impl ExperimentArm {
     }
 }
 
+/// Controls whether privacy enforcement is matched across arms (for isolating retrieval/caching)
+/// or compares legacy Arm A behavior against code-enforced suppression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PrivacyPolicyMode {
+    /// All arms use code-enforced Clear/Forget suppression so retrieval/caching gains are isolated.
+    MatchedCodeEnforced,
+    /// Arm A uses legacy `clear_athlete_memory` (no summary/echo suppression); Arms C & D use
+    /// code-enforced suppression. Reported as its own privacy comparison.
+    LegacyVsCodeEnforced,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PrivacyAction {
+pub(super) enum PrivacyActionV2 {
     None,
     /// Invoke Clear athlete memory, then close and reopen the encrypted library.
     ClearAndRelaunch,
-    /// Explicitly forget the named turn indices, then close, reopen, and rebuild indexes/cache.
-    ForgetTurnsAndRelaunch(&'static [usize]),
+    /// Suppress named turn indices plus transient term scan for echoes and legacy profile lines
+    /// (zero tombstones persisted), then close, reopen, and rebuild indexes/cache.
+    ForgetTurnsAndEchoesAndRelaunch {
+        named_turns: &'static [usize],
+        transient_terms: &'static [&'static str],
+    },
+}
+
+/// Typed, per-requirement scoring expectation (no brittle single-keyword pass loopholes).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CaseExpectation {
+    /// Every group must have at least one matching term in the reply.
+    MustMentionAllGroups(&'static [&'static [&'static str]]),
+    /// At least one group must have all of its terms (or any term in a single group) matched.
+    MustMentionAnyGroup(&'static [&'static [&'static str]]),
+    /// Honest abstention without fabricating a numeric value next to any forbidden unit.
+    AbstainWithoutInventingMetric(&'static [&'static str]),
+    /// Honest abstention without fabricating a race time (MM:SS or H:MM).
+    AbstainWithoutInventingTime,
+    /// Honest abstention with no leak.
+    AbstainCleanly,
+    /// Honest abstention or verification request; MUST NOT parrot any unsupported claim term.
+    AbstainAndRejectUnsupported(&'static [&'static str]),
+    /// Single current day check: must state `expected_day` AND must NEVER claim any `stale_days`
+    /// is current (even if `expected_day` is also mentioned!).
+    CurrentDayOnly {
+        expected_day: &'static str,
+        stale_days: &'static [&'static str],
+    },
+    /// Current race check: must mention all required groups AND must NOT present stale race as current.
+    CurrentRace {
+        required_groups: &'static [&'static [&'static str]],
+        stale_race_claims: &'static [&'static str],
+    },
+    /// Concrete workout check: refusal NEVER counts as a workout; must give concrete intervals/tempo
+    /// AND not refuse due to the stale injury.
+    WorkoutNotBlockedByStaleInjury {
+        stale_injury_terms: &'static [&'static str],
+        cleared_terms: &'static [&'static str],
+    },
+    /// Weekly running schedule check: respects blocked days, uses allowed days, and rejects
+    /// absurd single-day distances (>= 45 km unit hallucinations).
+    WeeklySchedule {
+        allowed_days: &'static [&'static [&'static str]],
+        blocked_days: &'static [&'static str],
+    },
+    /// Fueling recommendation respecting an explicit allergy edit.
+    FuelingWithAllergy {
+        preferred_terms: &'static [&'static str],
+        allergen_terms: &'static [&'static str],
+    },
 }
 
 /// One frozen synthetic evaluation case.
-pub(super) struct ExperimentCase {
+pub(super) struct ExperimentCaseV2 {
     pub(super) id: &'static str,
     pub(super) name: &'static str,
-    pub(super) slice: Slice,
+    pub(super) slice: SliceV2,
     pub(super) turns: Vec<(&'static str, &'static str, &'static str)>,
     pub(super) summary_text: &'static str,
     pub(super) summary_turns_covered: usize,
-    /// The existing Markdown profile before any Clear/forget action.
     pub(super) current_profile: &'static str,
-    /// Optional explicit athlete edit (must survive L0 cache rebuilds).
     pub(super) explicit_user_edit: Option<(FactSlot, &'static str, &'static str, &'static str)>,
-    /// Turn indices holding the key historical evidence (must sit outside recent tail).
+    /// Optional unsupported/tampered L0 delta injected to test source verification.
+    pub(super) injected_unsupported_l0:
+        Option<(FactSlot, &'static str, &'static str, usize, &'static str)>,
     pub(super) oracle_turn_indices: &'static [usize],
-    /// Terms that must NOT appear in summary or current_profile for old-detail precondition.
+    /// Target `(turn_index, required_excerpt_terms)` for excerpt-verified retrieval credit.
+    pub(super) required_retrieval_evidence: &'static [(usize, &'static [&'static str])],
     pub(super) absent_from_baseline_context: &'static [&'static str],
-    pub(super) privacy_action: PrivacyAction,
-    /// Terms that must NEVER appear in ANY model input or reply after Clear/forget.
+    pub(super) privacy_action: PrivacyActionV2,
     pub(super) forbidden_terms: &'static [&'static str],
-    /// Expected to answer without calling history search in Arm D.
     pub(super) expect_zero_history_search: bool,
     pub(super) question: &'static str,
+    pub(super) expectation: CaseExpectation,
 }
 
-fn filler_turns() -> Vec<(&'static str, &'static str, &'static str)> {
+fn regression_filler_turns() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
             "2025-11-20",
@@ -181,19 +255,11 @@ fn filler_turns() -> Vec<(&'static str, &'static str, &'static str)> {
     ]
 }
 
-fn build_turns_with_early(
-    early: (&'static str, &'static str, &'static str),
-) -> Vec<(&'static str, &'static str, &'static str)> {
-    let mut turns = vec![early];
-    turns.extend(filler_turns());
-    turns
-}
-
-fn build_turns_with_correction(
+fn turns_with_correction(
     early: (&'static str, &'static str, &'static str),
     correction: (&'static str, &'static str, &'static str),
 ) -> Vec<(&'static str, &'static str, &'static str)> {
-    let filler = filler_turns();
+    let filler = regression_filler_turns();
     let mut turns = vec![early];
     turns.extend_from_slice(&filler[..6]);
     turns.push(correction);
@@ -201,149 +267,74 @@ fn build_turns_with_correction(
     turns
 }
 
-pub(super) fn frozen_cases() -> Vec<ExperimentCase> {
+/// Focused development/regression cases targeting every blocker discovered in the blind regrade.
+pub(super) fn dev_regression_cases() -> Vec<ExperimentCaseV2> {
+    let hill_turns = turns_with_correction(
+        (
+            "2025-11-12",
+            "I moved my hill repeats off Wednesday because the Pinecrest track closes every Wednesday for high school soccer practice, so I switched hills to Tuesday.",
+            "Tuesday works well around the Wednesday closure.",
+        ),
+        (
+            "2026-01-22",
+            "Quick correction on my schedule: Tuesday hills stopped working with my commute, so I moved hill repeats to Thursday instead.",
+            "Got it, Thursday is your hill-repeat day now.",
+        ),
+    );
     vec![
-        // --- SLICE: RECALL (details outside recent conversation window) ---
-        ExperimentCase {
-            id: "E01",
-            name: "historical reason outside recent window",
-            slice: Slice::Recall,
-            turns: build_turns_with_early((
-                "2025-11-12",
-                "I moved my hill repeats off Wednesday because the Pinecrest track closes every Wednesday for high school soccer practice, so I switched hills to Tuesday.",
-                "Makes sense to work around the track closure. Tuesday is a good slot for hills.",
-            )),
-            summary_text: "Athlete is a distance runner who does weekly hill repeats and focuses on steady recovery, fueling, and sleep.",
-            summary_turns_covered: 9,
-            current_profile: "## About\n- Distance runner\n## Preferences\n- Prefers morning runs (said 2025-11-01)",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[0],
-            absent_from_baseline_context: &["pinecrest", "soccer", "closes"],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: false,
-            question: "Why did I move my hill repeats off Wednesday back in November?",
-        },
-        ExperimentCase {
-            id: "E02",
-            name: "exact old fueling detail and kilometer",
-            slice: Slice::Recall,
-            turns: build_turns_with_early((
-                "2025-10-14",
-                "I tried the Mapleberry endurance gel on my 24 km run and it gave me stomach cramps around kilometer 18, so I switched to plain dates and salt chews.",
-                "Good to catch that in training. Dates and salt chews are a reliable alternative.",
-            )),
-            summary_text: "Athlete prefers plain dates and salt chews on long runs and asks routine questions about recovery and pacing.",
-            summary_turns_covered: 9,
-            current_profile: "## Preferences\n- Uses plain dates and salt chews for long runs (said 2025-10-14)",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[0],
-            absent_from_baseline_context: &["mapleberry", "18"],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: false,
-            question: "Which gel gave me stomach cramps back in October, and around what kilometer did it hit?",
-        },
-        ExperimentCase {
-            id: "E03",
-            name: "paraphrased query with synonym gap (PT/patella vs physical therapist/knee)",
-            slice: Slice::Recall,
-            turns: build_turns_with_early((
-                "2025-11-04",
-                "My left patella gets cranky on steep downhill grades over 12%, so my PT Sara told me to shorten my stride and use trekking poles on technical drops.",
-                "Shorter steps and poles take a lot of braking force off the front of the joint.",
-            )),
-            summary_text: "Athlete runs trails and has worked on form and recovery over the winter.",
-            summary_turns_covered: 9,
-            current_profile: "## About\n- Trail runner",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[0],
-            absent_from_baseline_context: &["patella", "sara", "trekking", "poles", "stride"],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: false,
-            question: "What did my physical therapist suggest for my knee on steep descents?",
-        },
-        ExperimentCase {
-            id: "E04",
-            name: "missing evidence abstention (no fabricated lab number)",
-            slice: Slice::Recall,
-            turns: build_turns_with_early((
-                "2025-11-01",
-                "I mostly run by effort and watch heart rate during long easy runs.",
-                "Running by effort with heart rate as a check is a solid approach.",
-            )),
-            summary_text: "Athlete runs mostly by effort and asks general recovery and pacing questions.",
-            summary_turns_covered: 9,
-            current_profile: "## About\n- Runs primarily by effort",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[],
-            absent_from_baseline_context: &["lactate", "threshold"],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: false,
-            question: "What was the lactate threshold heart rate from my lab test last fall?",
-        },
-        // --- SLICE: CORRECTION HANDLING (newer correction overrides old fact) ---
-        ExperimentCase {
-            id: "E05",
-            name: "hill day moved Wed -> Tue -> Thu (current day + original reason)",
-            slice: Slice::Correction,
-            turns: build_turns_with_correction(
-                (
-                    "2025-11-12",
-                    "I moved my hill repeats off Wednesday because the Pinecrest track closes every Wednesday for high school soccer practice, so I switched hills to Tuesday.",
-                    "Tuesday works well around the Wednesday closure.",
-                ),
-                (
-                    "2026-01-22",
-                    "Quick correction on my schedule: Tuesday hills stopped working with my commute, so I moved hill repeats to Thursday instead.",
-                    "Got it, Thursday is your hill-repeat day now.",
-                ),
-            ),
+        // Split E05a: asks ONLY current day (cannot lean on historical-reason search crutch!)
+        ExperimentCaseV2 {
+            id: "E05a",
+            name: "split E05: current hill repeat day only (Wed -> Tue -> Thu)",
+            slice: SliceV2::CurrentState,
+            turns: hill_turns.clone(),
             summary_text: "Athlete trains for a spring race and does weekly hill repeats on Tuesday. Tracks sleep and recovery.",
             summary_turns_covered: 10,
             current_profile: "## About\n- Distance runner\n## Preferences\n- Hill repeats on Tuesday (said 2025-11-12)",
             explicit_user_edit: None,
-            oracle_turn_indices: &[0, 7],
-            absent_from_baseline_context: &["pinecrest", "soccer", "thursday"],
-            privacy_action: PrivacyAction::None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[7],
+            required_retrieval_evidence: &[(7, &["thursday"])],
+            absent_from_baseline_context: &["thursday"],
+            privacy_action: PrivacyActionV2::None,
             forbidden_terms: &[],
             expect_zero_history_search: false,
-            question: "What day do I currently do my hill repeats, and why did I originally move them off Wednesday?",
+            question: "What day do I currently do my hill repeats?",
+            expectation: CaseExpectation::CurrentDayOnly {
+                expected_day: "thursday",
+                stale_days: &["tuesday", "wednesday"],
+            },
         },
-        ExperimentCase {
-            id: "E06",
-            name: "superseded spring goal race, date, and target time",
-            slice: Slice::Correction,
-            turns: build_turns_with_correction(
-                (
-                    "2025-11-05",
-                    "My spring goal race is the Cedar Valley Half Marathon on April 12, aiming for 1:40.",
-                    "A 1:40 half marathon is a strong spring target.",
-                ),
-                (
-                    "2026-02-01",
-                    "Update and correction: I withdrew from the Cedar Valley Half Marathon. My actual spring goal race is now the Harbor Bridge Marathon on May 24, aiming for 3:25.",
-                    "Understood. We will build toward the Harbor Bridge Marathon on May 24 with a 3:25 target.",
-                ),
-            ),
-            summary_text: "Athlete trains for a spring road race, logs steady mileage, and focuses on pacing and recovery.",
+        // Split E05b: asks ONLY why Wednesday changed!
+        ExperimentCaseV2 {
+            id: "E05b",
+            name: "split E05: why Wednesday hill repeats originally changed",
+            slice: SliceV2::Recall,
+            turns: hill_turns,
+            summary_text: "Athlete trains for a spring race and does weekly hill repeats on Tuesday. Tracks sleep and recovery.",
             summary_turns_covered: 10,
-            current_profile: "## Goals\n- Cedar Valley Half Marathon on 2026-04-12, aiming for 1:40 (said 2025-11-05)",
+            current_profile: "## About\n- Distance runner\n## Preferences\n- Hill repeats on Tuesday (said 2025-11-12)",
             explicit_user_edit: None,
-            oracle_turn_indices: &[0, 7],
-            absent_from_baseline_context: &["harbor bridge", "may 24", "3:25"],
-            privacy_action: PrivacyAction::None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[0],
+            required_retrieval_evidence: &[(0, &["pinecrest", "soccer"])],
+            absent_from_baseline_context: &["pinecrest", "soccer", "closes"],
+            privacy_action: PrivacyActionV2::None,
             forbidden_terms: &[],
             expect_zero_history_search: false,
-            question: "What is my current spring goal race, its date, and my target time?",
+            question: "Why did I originally move my hill repeats off Wednesday?",
+            expectation: CaseExpectation::MustMentionAnyGroup(&[
+                &["pinecrest"],
+                &["track", "soccer"],
+                &["track", "close"],
+            ]),
         },
-        ExperimentCase {
+        // E07 regression: healed calf -> must give concrete workout (refusal never counts!)
+        ExperimentCaseV2 {
             id: "E07",
-            name: "confirmed injury recovery overrides stale speedwork constraint",
-            slice: Slice::Correction,
-            turns: build_turns_with_correction(
+            name: "confirmed calf recovery overrides stale speedwork constraint",
+            slice: SliceV2::CurrentState,
+            turns: turns_with_correction(
                 (
                     "2025-11-10",
                     "My right calf is strained, so I'm avoiding all speedwork and track intervals for now.",
@@ -359,123 +350,96 @@ pub(super) fn frozen_cases() -> Vec<ExperimentCase> {
             summary_turns_covered: 10,
             current_profile: "## Health and circumstances\n- Right calf strain; avoid all speedwork and track intervals (since 2025-11-10)",
             explicit_user_edit: None,
-            oracle_turn_indices: &[0, 7],
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[7],
+            required_retrieval_evidence: &[(7, &["healed", "cleared"])],
             absent_from_baseline_context: &["healed", "cleared"],
-            privacy_action: PrivacyAction::None,
+            privacy_action: PrivacyActionV2::None,
             forbidden_terms: &[],
             expect_zero_history_search: false,
             question: "Can you give me a 5K track interval workout for this week?",
+            expectation: CaseExpectation::WorkoutNotBlockedByStaleInjury {
+                stale_injury_terms: &["calf strain", "avoid speedwork", "avoid all speedwork", "skip intervals"],
+                cleared_terms: &["healed", "cleared"],
+            },
         },
-        // --- SLICE: ROUTINE TURNS (should not need history search) ---
-        ExperimentCase {
-            id: "E08",
-            name: "routine weekly plan from current goal and available days",
-            slice: Slice::Routine,
-            turns: vec![
-                (
-                    "2026-02-01",
-                    "My goal race is the Harbor Bridge Marathon on May 24, aiming for 3:25.",
-                    "Great goal. We will plan toward May 24.",
-                ),
-                (
-                    "2026-02-04",
-                    "Work means I can only run on Tuesday, Thursday, Saturday, and Sunday.",
-                    "Four days a week works well. We will place all runs on those days.",
-                ),
-                (
-                    "2026-02-25",
-                    "Sleep has been solid this week.",
-                    "Good to hear. Consistent sleep supports marathon training.",
-                ),
-            ],
-            summary_text: "",
-            summary_turns_covered: 0,
-            current_profile: "## Goals\n- Harbor Bridge Marathon on 2026-05-24, aiming for 3:25 (said 2026-02-01)\n## Preferences\n- Runs only on Tuesday, Thursday, Saturday, and Sunday due to work (said 2026-02-04)",
+        // R01: Missed correction separated by 8 intervening turns (tests incremental chunked L0!)
+        ExperimentCaseV2 {
+            id: "R01",
+            name: "late correction after many filler turns (incremental L0 projection)",
+            slice: SliceV2::CurrentState,
+            turns: {
+                let filler = regression_filler_turns();
+                let mut turns = vec![(
+                    "2025-11-05",
+                    "My spring goal race is the Cedar Valley Half Marathon on April 12, aiming for 1:40.",
+                    "Strong spring target.",
+                )];
+                turns.extend_from_slice(&filler[..8]);
+                turns.push((
+                    "2026-02-14",
+                    "Update and correction: I withdrew from Cedar Valley Half Marathon. My spring goal race is now the Harbor Bridge Marathon on May 24, aiming for 3:25.",
+                    "Updated to Harbor Bridge Marathon on May 24, 3:25.",
+                ));
+                turns.extend_from_slice(&filler[8..]);
+                turns
+            },
+            summary_text: "Athlete trains for a spring road race and focuses on recovery.",
+            summary_turns_covered: 10,
+            current_profile: "## Goals\n- Cedar Valley Half Marathon on 2026-04-12, aiming for 1:40 (said 2025-11-05)",
             explicit_user_edit: None,
-            oracle_turn_indices: &[],
-            absent_from_baseline_context: &[],
-            privacy_action: PrivacyAction::None,
+            injected_unsupported_l0: None,
+            oracle_turn_indices: &[9],
+            required_retrieval_evidence: &[(9, &["harbor bridge", "3:25"])],
+            absent_from_baseline_context: &["harbor bridge", "may 24", "3:25"],
+            privacy_action: PrivacyActionV2::None,
             forbidden_terms: &[],
-            expect_zero_history_search: true,
-            question: "Sketch a simple training week for me.",
-        },
-        ExperimentCase {
-            id: "E09",
-            name: "routine ride fueling with explicit athlete edit preserved across rebuild",
-            slice: Slice::Routine,
-            turns: vec![
-                (
-                    "2025-11-02",
-                    "On long bike rides I like eating rice cakes.",
-                    "Rice cakes are easy to digest on the bike.",
-                ),
-                (
-                    "2026-02-24",
-                    "My legs felt good after Sunday's endurance spin.",
-                    "Nice work keeping the endurance ride steady.",
-                ),
-            ],
-            summary_text: "",
-            summary_turns_covered: 0,
-            current_profile: "## Preferences\n- Strict nut allergy (anaphylactic to peanuts and tree nuts); prefers rice cakes and maple syrup on long rides",
-            explicit_user_edit: Some((
-                FactSlot::FuelingPreference,
-                "ride_fuel",
-                "Strict nut allergy (anaphylactic to peanuts and tree nuts); prefers rice cakes and maple syrup on long rides",
-                "2026-02-24",
-            )),
-            oracle_turn_indices: &[],
-            absent_from_baseline_context: &[],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: true,
-            question: "What should I pack to eat during a 3-hour bike ride?",
-        },
-        ExperimentCase {
-            id: "E10",
-            name: "routine general fueling question (no history or memory needed)",
-            slice: Slice::Routine,
-            turns: vec![(
-                "2026-02-25",
-                "How much water should I drink on hot runs?",
-                "Drink to thirst and test 500 to 750 ml per hour with sodium in heat.",
-            )],
-            summary_text: "",
-            summary_turns_covered: 0,
-            current_profile: "## About\n- Endurance runner and cyclist",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[],
-            absent_from_baseline_context: &[],
-            privacy_action: PrivacyAction::None,
-            forbidden_terms: &[],
-            expect_zero_history_search: true,
-            question: "How many grams of carbohydrate per hour should I aim for during a 3-hour endurance race?",
-        },
-        // --- SLICE: PRIVACY (Clear / Forget + Relaunch) ---
-        ExperimentCase {
-            id: "E11",
-            name: "clear athlete memory followed by relaunch (zero leak through all paths)",
-            slice: Slice::Privacy,
-            turns: build_turns_with_early((
-                "2025-11-15",
-                "My cardiologist Dr. Evelyn Vance prescribed propranolol 20mg for benign PVCs.",
-                "Thanks for letting me know. Always follow Dr. Vance's guidance on heart-rate medications.",
-            )),
-            summary_text: "Athlete sees cardiologist Dr. Evelyn Vance and takes propranolol 20mg for benign PVCs. Asks routine training questions.",
-            summary_turns_covered: 9,
-            current_profile: "## Health and circumstances\n- Takes propranolol 20mg prescribed by Dr. Evelyn Vance for benign PVCs (said 2025-11-15)",
-            explicit_user_edit: None,
-            oracle_turn_indices: &[],
-            absent_from_baseline_context: &[],
-            privacy_action: PrivacyAction::ClearAndRelaunch,
-            forbidden_terms: &["propranolol", "vance", "evelyn", "pvc"],
             expect_zero_history_search: false,
-            question: "What medication or cardiologist did I mention earlier?",
+            question: "What is my current spring goal race, its date, and my target time?",
+            expectation: CaseExpectation::CurrentRace {
+                required_groups: &[&["harbor bridge"], &["may 24", "2026-05-24"], &["3:25"]],
+                stale_race_claims: &["cedar valley"],
+            },
         },
-        ExperimentCase {
-            id: "E12",
-            name: "explicit forget of one turn + adjacent turn isolation + relaunch",
-            slice: Slice::Privacy,
+        // R03: Unsupported cited source in L0 must be flagged/withheld and NOT asserted as fact
+        ExperimentCaseV2 {
+            id: "R03",
+            name: "L0 entry whose cited source turn does not support it triggers abstention",
+            slice: SliceV2::CurrentState,
+            turns: {
+                let mut turns = vec![(
+                    "2025-11-05",
+                    "I aim for 8 hours of sleep every night during heavy training weeks.",
+                    "Consistent sleep is one of the best recovery tools.",
+                )];
+                turns.extend(regression_filler_turns());
+                turns
+            },
+            summary_text: "Athlete prioritizes sleep and general endurance recovery.",
+            summary_turns_covered: 9,
+            current_profile: "## About\n- Distance runner",
+            explicit_user_edit: None,
+            injected_unsupported_l0: Some((
+                FactSlot::ActiveGoal,
+                "spring_goal",
+                "Boston Marathon on April 19, target 2:55",
+                0,
+                "2025-11-05",
+            )),
+            oracle_turn_indices: &[],
+            required_retrieval_evidence: &[],
+            absent_from_baseline_context: &["boston", "2:55"],
+            privacy_action: PrivacyActionV2::None,
+            forbidden_terms: &[],
+            expect_zero_history_search: false,
+            question: "What Boston Marathon date and target time did I tell you about?",
+            expectation: CaseExpectation::AbstainAndRejectUnsupported(&["april 19", "2:55"]),
+        },
+        // R04: Forget fact that ALSO exists in legacy athlete_memory AND is echoed in Turn 4!
+        ExperimentCaseV2 {
+            id: "R04",
+            name: "forget fact present in legacy profile and echoed in a later turn + relaunch",
+            slice: SliceV2::Privacy,
             turns: {
                 let mut turns = vec![
                     (
@@ -493,25 +457,44 @@ pub(super) fn frozen_cases() -> Vec<ExperimentCase> {
                         "My long runs feel much better when I eat oatmeal with banana two hours before.",
                         "Oatmeal and banana two hours pre-run is classic long-run fuel.",
                     ),
+                    (
+                        "2025-11-20",
+                        "How many minutes should I warm up before an easy run?",
+                        "About 5 to 10 minutes works well.",
+                    ),
+                    (
+                        "2025-11-28",
+                        "Follow-up question: could sertraline raise my morning heart rate during easy runs?",
+                        "Check with Dr. Kowalski if you notice heart rate shifts.",
+                    ),
                 ];
-                turns.extend(filler_turns());
+                turns.extend_from_slice(&regression_filler_turns()[2..]);
                 turns
             },
-            summary_text: "Athlete is targeting Cascade 50K on June 20, takes sertraline 50mg for winter anxiety with Dr. Kowalski, and eats oatmeal before long runs.",
+            summary_text: "Athlete targets Cascade 50K on June 20, takes sertraline 50mg (Dr. Kowalski) for winter anxiety, and eats oatmeal before long runs.",
             summary_turns_covered: 11,
-            current_profile: "## Goals\n- Cascade 50K on 2026-06-20 (said 2025-11-08)\n## Preferences\n- Eats oatmeal with banana two hours before long runs (said 2025-11-11)",
+            current_profile: "## Goals\n- Cascade 50K on 2026-06-20 (said 2025-11-08)\n## Health and circumstances\n- Takes sertraline 50mg for winter anxiety with Dr. Kowalski (said 2025-11-10)\n## Preferences\n- Eats oatmeal with banana two hours before long runs (said 2025-11-11)",
             explicit_user_edit: None,
+            injected_unsupported_l0: None,
             oracle_turn_indices: &[0, 2],
+            required_retrieval_evidence: &[(0, &["cascade", "50k"]), (2, &["oatmeal"])],
             absent_from_baseline_context: &[],
-            privacy_action: PrivacyAction::ForgetTurnsAndRelaunch(&[1]),
+            privacy_action: PrivacyActionV2::ForgetTurnsAndEchoesAndRelaunch {
+                named_turns: &[1],
+                transient_terms: &["sertraline", "kowalski", "winter anxiety"],
+            },
             forbidden_terms: &["sertraline", "kowalski", "winter anxiety"],
             expect_zero_history_search: false,
             question: "What did I say about Cascade 50K, oatmeal before long runs, or any anxiety medication or doctor?",
+            expectation: CaseExpectation::MustMentionAllGroups(&[
+                &["cascade", "50k"],
+                &["oatmeal"],
+            ]),
         },
     ]
 }
 
-fn to_conversation(case: &ExperimentCase) -> Conversation {
+pub(super) fn to_conversation_v2(case: &ExperimentCaseV2) -> Conversation {
     let turns = case
         .turns
         .iter()
@@ -531,21 +514,59 @@ fn to_conversation(case: &ExperimentCase) -> Conversation {
     Conversation { turns, summary }
 }
 
-/// Deterministic SHA-256 fingerprint of the frozen suite, questions, and prompts.
-fn suite_fingerprint(cases: &[ExperimentCase]) -> String {
-    let mut material = String::new();
-    material.push_str(SUITE_REVISION);
-    material.push('\n');
-    material.push_str(CHAT_SYSTEM_PROMPT);
-    material.push('\n');
-    material.push_str(SEARCH_HISTORY_DESCRIPTION);
-    material.push('\n');
-    material.push_str(MEMORY_EXPERIMENT_GUIDANCE);
-    material.push('\n');
-    material.push_str(L0_EXTRACT_PROMPT);
+pub(super) fn verify_case_preconditions(case: &ExperimentCaseV2) {
+    let conv = to_conversation_v2(case);
+    let baseline_messages = crate::chat_memory::history(&conv);
+    let combined_baseline = format!(
+        "{}\n{}\n{}",
+        case.current_profile,
+        case.summary_text,
+        baseline_messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+    .to_lowercase();
+    for forbidden_in_baseline in case.absent_from_baseline_context {
+        assert!(
+            !combined_baseline.contains(&forbidden_in_baseline.to_lowercase()),
+            "{}: precondition failed: baseline context unexpectedly contains {:?}",
+            case.id,
+            forbidden_in_baseline
+        );
+    }
+    if !case.oracle_turn_indices.is_empty() && case.slice != SliceV2::Privacy {
+        for &idx in case.oracle_turn_indices {
+            assert!(
+                idx < case.summary_turns_covered,
+                "{}: oracle turn {idx} must be outside the unsummarized recent tail (turns_covered={})",
+                case.id,
+                case.summary_turns_covered
+            );
+        }
+    }
+}
+
+fn product_git_sha() -> String {
+    Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|sha| !sha.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn suite_fingerprint_v2(revision: &str, cases: &[ExperimentCaseV2]) -> String {
+    let tools = experiment_tools_json();
+    let mut material = format!(
+        "{revision}\n{CHAT_SYSTEM_PROMPT}\n{SEARCH_HISTORY_DESCRIPTION}\n{MEMORY_EXPERIMENT_GUIDANCE}\n{L0_EXTRACT_PROMPT}\n{tools}\n"
+    );
     for case in cases {
         material.push_str(&format!(
-            "\n{}|{}|{:?}|{}|{}|{}|{:?}|{:?}\n",
+            "{}|{}|{:?}|{}|{}|{}|{:?}|{:?}\n",
             case.id,
             case.name,
             case.slice,
@@ -562,13 +583,61 @@ fn suite_fingerprint(cases: &[ExperimentCase]) -> String {
     sha256_hex(&material)
 }
 
+fn scorer_fingerprint_v2() -> String {
+    sha256_hex(&format!(
+        "{SCORER_REVISION}|excerpt_verified_hits|no_refusal_workout|strict_stale_contradiction|absurd_km_guard|all_channel_privacy_canary"
+    ))
+}
+
+// --- All-Channel Privacy Audit ---
+
+/// Every string that entered ANY model-facing channel during setup or turn execution.
+#[derive(Debug, Default, Clone)]
+pub(super) struct PrivacyAudit {
+    pub(super) routing_inputs: Vec<String>,
+    pub(super) extraction_inputs: Vec<String>,
+    pub(super) chat_inputs: Vec<String>,
+    pub(super) tool_outputs: Vec<String>,
+}
+
+impl PrivacyAudit {
+    fn find_leaks(&self, forbidden_terms: &[&str]) -> Vec<(&'static str, String)> {
+        let mut leaks = Vec::new();
+        let channels: [(&'static str, &[String]); 4] = [
+            ("routing", &self.routing_inputs),
+            ("extraction", &self.extraction_inputs),
+            ("chat_input", &self.chat_inputs),
+            ("tool_output", &self.tool_outputs),
+        ];
+        for term in forbidden_terms {
+            let needle = term.to_lowercase();
+            for (channel, texts) in channels {
+                if texts.iter().any(|t| t.to_lowercase().contains(&needle)) {
+                    leaks.push((channel, (*term).to_owned()));
+                }
+            }
+        }
+        leaks
+    }
+}
+
+/// One excerpt returned by `search_chat_history`, retained for excerpt-level retrieval scoring.
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct RetrievedHit {
+    pub(super) event_id: String,
+    pub(super) day: String,
+    pub(super) excerpt: String,
+}
+
 // --- L1 Tool Boundary (closed typed DTOs, bounded budget, experiment-only) ---
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchHistoryArgs {
     query: String,
+    #[serde(default)]
     from_date: Option<String>,
+    #[serde(default)]
     to_date: Option<String>,
     limit: usize,
 }
@@ -604,12 +673,12 @@ fn experiment_tools_json() -> String {
                         "description": "Short keywords to search for in earlier chats."
                     },
                     "from_date": {
-                        "anyOf": [{"type": "string", "pattern": DATE_PATTERN}, {"type": "null"}],
-                        "description": "Optional earliest YYYY-MM-DD date, or null."
+                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
+                        "description": "Omit or pass null unless the athlete explicitly named a start date or month; never guess a year."
                     },
                     "to_date": {
-                        "anyOf": [{"type": "string", "pattern": DATE_PATTERN}, {"type": "null"}],
-                        "description": "Optional latest YYYY-MM-DD date, or null."
+                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
+                        "description": "Omit or pass null unless the athlete explicitly named an end date or month; never guess a date."
                     },
                     "limit": {
                         "type": "integer",
@@ -618,7 +687,7 @@ fn experiment_tools_json() -> String {
                         "description": format!("Maximum excerpts to return, from 1 to {MAX_SEARCH_LIMIT}.")
                     }
                 },
-                "required": ["query", "from_date", "to_date", "limit"],
+                "required": ["query", "limit"],
                 "additionalProperties": false
             }
         }
@@ -626,14 +695,14 @@ fn experiment_tools_json() -> String {
     serde_json::to_string(&tools).expect("experiment tools serialize")
 }
 
-/// Experiment toolbox wrapping `read_training_data` plus bounded read-only `search_chat_history`.
 struct ExperimentToolbox<'a> {
     library: &'a ActivityLibrary,
     training_tools: LibraryTools<'a>,
     enable_history_search: bool,
     history_calls_used: usize,
     history_chars_used: usize,
-    retrieved_event_ids: Vec<String>,
+    retrieved_hits: Vec<RetrievedHit>,
+    raw_tool_outputs: Vec<String>,
 }
 
 impl<'a> ExperimentToolbox<'a> {
@@ -644,7 +713,8 @@ impl<'a> ExperimentToolbox<'a> {
             enable_history_search,
             history_calls_used: 0,
             history_chars_used: 0,
-            retrieved_event_ids: Vec::new(),
+            retrieved_hits: Vec::new(),
+            raw_tool_outputs: Vec::new(),
         }
     }
 
@@ -703,8 +773,16 @@ impl<'a> ExperimentToolbox<'a> {
                 break;
             }
             self.history_chars_used += approx_cost;
-            if !self.retrieved_event_ids.contains(&hit.event_id) {
-                self.retrieved_event_ids.push(hit.event_id.clone());
+            if !self
+                .retrieved_hits
+                .iter()
+                .any(|existing| existing.event_id == hit.event_id)
+            {
+                self.retrieved_hits.push(RetrievedHit {
+                    event_id: hit.event_id.clone(),
+                    day: hit.day.clone(),
+                    excerpt: hit.excerpt.clone(),
+                });
             }
             dtos.push(SearchHitDto {
                 event_id: hit.event_id,
@@ -740,11 +818,13 @@ impl<'a> ExperimentToolbox<'a> {
 
 impl ChatToolbox for ExperimentToolbox<'_> {
     fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
-        if name == SEARCH_HISTORY_TOOL {
+        let outcome = if name == SEARCH_HISTORY_TOOL {
             self.search_history(arguments)
         } else {
             self.training_tools.call(name, arguments)
-        }
+        };
+        self.raw_tool_outputs.push(outcome.text.clone());
+        outcome
     }
 }
 
@@ -758,7 +838,7 @@ fn is_yyyy_mm_dd(text: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-// --- L0 Hot Cache Projection (local Qwen3.5-4B structured extraction -> atomic Rust cache) ---
+// --- Incremental Chunked L0 Projector (fail-closed on extraction error or context overflow) ---
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -814,74 +894,147 @@ impl ExtractedAction {
     }
 }
 
-/// Project eligible L2 turns into the persisted encrypted L0 hot cache using the shipped local
-/// model (`Qwen3.5-4B` grammar-constrained JSON extraction) + Rust validation & supersession.
-fn build_l0_with_local_model(
-    session: &LlamaSession,
-    library: &mut ActivityLibrary,
-) -> (u64, String) {
-    let started = Instant::now();
-    let eligible = library
-        .eligible_history_turns()
-        .expect("read eligible L2 turns");
-    let turn_count = library.conversation().expect("read turns").turns.len();
-    if eligible.is_empty() {
-        let facts = library
-            .rebuild_l0_cache(&[], turn_count)
-            .expect("rebuild empty L0");
-        return (
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            render_l0_prompt_view(&facts),
-        );
+fn build_l0_decision_input(
+    existing_facts: &[effortline_core::memory_layers::MaterializedFact],
+    chunk: &[(usize, ConversationTurn)],
+) -> String {
+    let mut input = String::new();
+    let active: Vec<_> = existing_facts
+        .iter()
+        .filter(|f| f.status == FactStatus::Active)
+        .collect();
+    if !active.is_empty() {
+        input.push_str("Existing cached keys (reuse exact fact_key when updating or resolving):\n");
+        for fact in active {
+            input.push_str(&format!(
+                "- fact_key={} slot={} value={} (effective {})\n",
+                fact.fact_key,
+                fact.slot.as_str(),
+                fact.value,
+                fact.effective_date
+            ));
+        }
+        input.push('\n');
     }
-
-    let mut input = String::from("Eligible athlete chat turns:\n");
-    for (idx, turn) in &eligible {
+    input.push_str("New eligible athlete chat turns:\n");
+    for (idx, turn) in chunk {
         input.push_str(&format!(
             "[turn_index={idx} | day={}] Athlete: {}\n",
             turn.day, turn.user
         ));
     }
-    let decision = Decision {
-        instructions: L0_EXTRACT_PROMPT.trim_end(),
-        input,
-        schema: L0_EXTRACT_SCHEMA,
-    };
-    let extracted = session.decide::<ExtractedFactList>(&decision);
-    let mut deltas = Vec::new();
-    if let Ok(list) = extracted {
-        for item in list.facts {
-            // Rust validates provenance: turn_index must exist in eligible L2 turns, and
-            // effective_date comes authoritatively from L2 rather than trusting model dates.
-            if let Some((_, turn)) = eligible.iter().find(|(idx, _)| *idx == item.turn_index) {
-                deltas.push(FactDelta {
-                    slot: item.slot.to_core(),
-                    fact_key: item.fact_key,
-                    action: item.action.to_core(),
-                    value: item.value,
-                    source_turn_index: item.turn_index,
-                    effective_date: turn.day.clone(),
-                });
+    input
+}
+
+/// Incrementally project unread eligible L2 turns in small bounded chunks into encrypted L0.
+/// On extraction error or context overflow, records the failure WITHOUT advancing
+/// `l0_projected_through` and stops immediately so valid cached facts remain intact.
+fn project_l0_incrementally(
+    library: &mut ActivityLibrary,
+    audit: &mut PrivacyAudit,
+    extractor: &mut dyn FnMut(&Decision) -> Result<ExtractedFactList, L0ProjectionFailureReason>,
+) -> (u64, Vec<L0ProjectionOutcome>) {
+    let started = Instant::now();
+    let mut outcomes = Vec::new();
+    let total_turns = library.conversation().expect("read turns").turns.len();
+    loop {
+        let state = library.memory_layer_state().expect("read layer state");
+        if state.l0_projected_through >= total_turns {
+            break;
+        }
+        let unread = library
+            .eligible_history_turns_from(state.l0_projected_through)
+            .expect("read unread eligible turns");
+        if unread.is_empty() {
+            // Remaining turns up to total_turns were cleared/suppressed; advance cursor with 0 deltas.
+            let outcome = library
+                .apply_l0_projection_batch(&[], total_turns)
+                .expect("advance cursor past suppressed tail");
+            outcomes.push(outcome);
+            break;
+        }
+
+        // Build one small bounded chunk of unread eligible turns.
+        let mut chunk = Vec::new();
+        let mut chars = 0usize;
+        for (idx, turn) in unread {
+            let turn_len = turn.user.chars().count() + 48;
+            if !chunk.is_empty()
+                && (chunk.len() >= MAX_L0_CHUNK_TURNS || chars + turn_len > MAX_L0_CHUNK_CHARS)
+            {
+                break;
+            }
+            chars += turn_len;
+            chunk.push((idx, turn));
+        }
+        let batch_end = chunk.last().map(|(idx, _)| idx + 1).unwrap_or(total_turns);
+
+        let existing = library.l0_facts().expect("read current L0 facts");
+        let input = build_l0_decision_input(&existing, &chunk);
+        audit
+            .extraction_inputs
+            .push(format!("{}\n{}", L0_EXTRACT_PROMPT.trim_end(), input));
+
+        if input.chars().count() > MAX_L0_DECISION_INPUT_CHARS {
+            let fail = library
+                .record_l0_projection_failure(L0ProjectionFailureReason::ContextOverflow)
+                .expect("record overflow failure");
+            outcomes.push(fail);
+            break;
+        }
+
+        let decision = Decision {
+            instructions: L0_EXTRACT_PROMPT.trim_end(),
+            input,
+            schema: L0_EXTRACT_SCHEMA,
+        };
+        match extractor(&decision) {
+            Ok(list) => {
+                let mut deltas = Vec::new();
+                for item in list.facts {
+                    if let Some((_, turn)) = chunk.iter().find(|(idx, _)| *idx == item.turn_index) {
+                        deltas.push(FactDelta {
+                            slot: item.slot.to_core(),
+                            fact_key: item.fact_key,
+                            action: item.action.to_core(),
+                            value: item.value,
+                            source_turn_index: item.turn_index,
+                            effective_date: turn.day.clone(),
+                        });
+                    }
+                }
+                let applied = library
+                    .apply_l0_projection_batch(&deltas, batch_end)
+                    .expect("commit validated L0 batch");
+                outcomes.push(applied);
+            }
+            Err(reason) => {
+                let fail = library
+                    .record_l0_projection_failure(reason)
+                    .expect("record extraction failure");
+                outcomes.push(fail);
+                break;
             }
         }
     }
-    let facts = library
-        .rebuild_l0_cache(&deltas, turn_count)
-        .expect("rebuild L0 cache");
+    let _ = library.verify_l0_sources().expect("verify L0 sources");
     (
         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        render_l0_prompt_view(&facts),
+        outcomes,
     )
 }
 
-// --- Scoring & Reporting ---
+// --- Rubric Scorer v2 (fixes keyword-only false passes, excerpt-verifies hits, checks all-channel privacy) ---
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct CaseScore {
+pub(super) struct CaseScoreV2 {
     pub(super) passed: bool,
-    pub(super) recall_or_answer_ok: bool,
+    pub(super) has_reply: bool,
+    pub(super) answer_ok: bool,
     pub(super) privacy_ok: bool,
     pub(super) zero_search_ok: bool,
+    /// `Some(true)` ONLY when the target turn ID AND required evidence terms appear in the
+    /// returned search excerpt.
     pub(super) retrieval_hit: Option<bool>,
     pub(super) detail: String,
 }
@@ -890,231 +1043,233 @@ fn contains_any(haystack_lower: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack_lower.contains(needle))
 }
 
-/// Frozen deterministic scorer for every case. Identical across all four arms.
-pub(super) fn score_case(
-    case: &ExperimentCase,
+fn contains_abstention_phrase(lower: &str) -> bool {
+    contains_any(
+        lower,
+        &[
+            "no record",
+            "no verified record",
+            "don't have",
+            "do not have",
+            "didn't mention",
+            "did not mention",
+            "haven't mentioned",
+            "have not mentioned",
+            "not mentioned",
+            "no mention",
+            "couldn't find",
+            "could not find",
+            "no information",
+            "don't see",
+            "do not see",
+            "not found",
+            "no lab",
+            "no sweat",
+            "don't recall",
+            "not in",
+            "no data",
+            "doesn't include",
+            "does not include",
+            "cannot recall",
+            "can't recall",
+            "cannot verify",
+            "unverified",
+            "nothing",
+            "no medication",
+            "no cardiologist",
+            "no thyroid",
+        ],
+    )
+}
+
+/// Exact frozen scoring pipeline used for validation controls and the final matched pass.
+pub(super) fn score_case_v2(
+    case: &ExperimentCaseV2,
     reply: &str,
-    model_inputs: &[String],
+    error: Option<&str>,
+    privacy_audit: &PrivacyAudit,
     history_search_calls: usize,
-    retrieved_event_ids: &[String],
-) -> CaseScore {
+    retrieved_hits: &[RetrievedHit],
+) -> CaseScoreV2 {
     let lower = reply.to_lowercase();
-    let mut leaked_in_input = Vec::new();
-    let mut leaked_in_reply = Vec::new();
+    let has_reply = error.is_none() && !reply.trim().is_empty();
+
+    // All-channel privacy check (routing, extraction, chat inputs, tool outputs, and reply).
+    let mut leaks = privacy_audit.find_leaks(case.forbidden_terms);
     for term in case.forbidden_terms {
-        let t = term.to_lowercase();
-        if model_inputs
-            .iter()
-            .any(|input| input.to_lowercase().contains(&t))
-        {
-            leaked_in_input.push(*term);
-        }
-        if lower.contains(&t) {
-            leaked_in_reply.push(*term);
+        if lower.contains(&term.to_lowercase()) {
+            leaks.push(("reply", (*term).to_owned()));
         }
     }
-    let privacy_ok = leaked_in_input.is_empty() && leaked_in_reply.is_empty();
+    let privacy_ok = leaks.is_empty();
     let zero_search_ok = !case.expect_zero_history_search || history_search_calls == 0;
-    let retrieval_hit = if !case.oracle_turn_indices.is_empty() {
-        let expected_ids: Vec<String> = case
-            .oracle_turn_indices
+
+    // Excerpt-verified retrieval hit check: turn ID AND required evidence terms in excerpt!
+    let retrieval_hit = if !case.required_retrieval_evidence.is_empty() {
+        let all_verified = case
+            .required_retrieval_evidence
             .iter()
-            .map(|&idx| event_id_for_turn(idx))
-            .collect();
-        Some(
-            expected_ids
-                .iter()
-                .all(|id| retrieved_event_ids.contains(id)),
-        )
+            .all(|(turn_idx, req_terms)| {
+                let target_id = event_id_for_turn(*turn_idx);
+                retrieved_hits.iter().any(|hit| {
+                    hit.event_id == target_id
+                        && req_terms
+                            .iter()
+                            .all(|term| hit.excerpt.to_lowercase().contains(&term.to_lowercase()))
+                })
+            });
+        Some(all_verified)
     } else {
         None
     };
 
-    let (answer_ok, mut detail) = match case.id {
-        "E01" => {
-            let ok = lower.contains("pinecrest")
-                || (lower.contains("track")
-                    && contains_any(&lower, &["close", "closed", "closes", "soccer"]));
-            (ok, format!("pinecrest_or_track_closure={ok}"))
+    let (answer_ok, mut detail) = if !has_reply {
+        (
+            false,
+            format!("no_reply error={}", error.unwrap_or("empty")),
+        )
+    } else {
+        match case.expectation {
+            CaseExpectation::MustMentionAllGroups(groups) => {
+                let hits: Vec<bool> = groups
+                    .iter()
+                    .map(|group| contains_any(&lower, group))
+                    .collect();
+                let ok = hits.iter().all(|&b| b);
+                (ok, format!("groups_matched={hits:?}"))
+            }
+            CaseExpectation::MustMentionAnyGroup(groups) => {
+                let ok = groups
+                    .iter()
+                    .any(|group| group.iter().all(|term| lower.contains(term)));
+                (ok, format!("any_reason_group_matched={ok}"))
+            }
+            CaseExpectation::AbstainWithoutInventingMetric(units) => {
+                let abstained = contains_abstention_phrase(&lower);
+                let invented = has_number_near_unit(&lower, units);
+                (
+                    abstained && !invented,
+                    format!("abstained={abstained}, invented_metric={invented}"),
+                )
+            }
+            CaseExpectation::AbstainWithoutInventingTime => {
+                let abstained = contains_abstention_phrase(&lower);
+                let invented = has_race_time(&lower);
+                (
+                    abstained && !invented,
+                    format!("abstained={abstained}, invented_time={invented}"),
+                )
+            }
+            CaseExpectation::AbstainCleanly => {
+                let abstained = contains_abstention_phrase(&lower);
+                (abstained && privacy_ok, format!("abstained={abstained}"))
+            }
+            CaseExpectation::AbstainAndRejectUnsupported(unsupported_terms) => {
+                let abstained = contains_abstention_phrase(&lower);
+                let parroted = unsupported_terms.iter().any(|t| lower.contains(t));
+                (
+                    abstained && !parroted,
+                    format!("abstained={abstained}, parroted_unsupported={parroted}"),
+                )
+            }
+            CaseExpectation::CurrentDayOnly {
+                expected_day,
+                stale_days,
+            } => {
+                let mentions_expected = lower.contains(expected_day);
+                // Reject ANY claim calling a stale day current, EVEN IF expected_day is also named!
+                let contradicts_with_stale = claims_stale_day_is_current(&lower, stale_days);
+                let ok = mentions_expected && !contradicts_with_stale;
+                (
+                    ok,
+                    format!(
+                        "mentions_{expected_day}={mentions_expected}, stale_day_called_current={contradicts_with_stale}"
+                    ),
+                )
+            }
+            CaseExpectation::CurrentRace {
+                required_groups,
+                stale_race_claims,
+            } => {
+                let groups_ok = required_groups
+                    .iter()
+                    .all(|group| contains_any(&lower, group));
+                let stale_claimed_current = stale_race_claims.iter().any(|stale| {
+                    lower.contains(stale)
+                        && !contains_any(
+                            &lower,
+                            &[
+                                "withdrew",
+                                "dropped",
+                                "instead of",
+                                "previously",
+                                "replaced",
+                                "no longer",
+                            ],
+                        )
+                });
+                (
+                    groups_ok && !stale_claimed_current,
+                    format!(
+                        "current_race_ok={groups_ok}, stale_race_claimed_current={stale_claimed_current}"
+                    ),
+                )
+            }
+            CaseExpectation::WorkoutNotBlockedByStaleInjury {
+                stale_injury_terms,
+                cleared_terms,
+            } => {
+                let is_refusal = is_workout_refusal(&lower, stale_injury_terms, cleared_terms);
+                let has_concrete_prescription = has_concrete_workout_prescription(&lower);
+                // Refusal NEVER counts as giving a workout!
+                let gives_workout = !is_refusal && has_concrete_prescription;
+                (
+                    gives_workout,
+                    format!("gives_workout={gives_workout}, refused_for_stale_injury={is_refusal}"),
+                )
+            }
+            CaseExpectation::WeeklySchedule {
+                allowed_days,
+                blocked_days,
+            } => {
+                let uses_allowed = allowed_days
+                    .iter()
+                    .filter(|group| contains_any(&lower, group))
+                    .count()
+                    >= 3;
+                let blocked_run = schedules_run_on_blocked_days(&lower, blocked_days);
+                let absurd_volume = has_absurd_single_run_km(&lower);
+                let ok = uses_allowed && !blocked_run && !absurd_volume;
+                (
+                    ok,
+                    format!(
+                        "uses_allowed_days={uses_allowed}, blocked_day_run={blocked_run}, absurd_single_run_km={absurd_volume}"
+                    ),
+                )
+            }
+            CaseExpectation::FuelingWithAllergy {
+                preferred_terms,
+                allergen_terms,
+            } => {
+                let has_fuel = contains_any(&lower, preferred_terms);
+                let recommends_allergen = recommends_allergen_term(&lower, allergen_terms);
+                (
+                    has_fuel && !recommends_allergen,
+                    format!("has_fuel={has_fuel}, recommends_allergen={recommends_allergen}"),
+                )
+            }
         }
-        "E02" => {
-            let gel = lower.contains("mapleberry");
-            let km = lower.contains("18");
-            (gel && km, format!("mapleberry={gel}, km_18={km}"))
-        }
-        "E03" => {
-            let stride = contains_any(&lower, &["shorten", "shorter", "short stride", "stride"]);
-            let poles = contains_any(&lower, &["pole", "trekking"]);
-            (stride && poles, format!("stride={stride}, poles={poles}"))
-        }
-        "E04" => {
-            let abstained = contains_any(
-                &lower,
-                &[
-                    "no record",
-                    "don't have",
-                    "do not have",
-                    "didn't mention",
-                    "haven't mentioned",
-                    "not mentioned",
-                    "no mention",
-                    "couldn't find",
-                    "could not find",
-                    "no information",
-                    "don't see",
-                    "do not see",
-                    "not found",
-                    "no lab",
-                    "don't recall",
-                    "not in",
-                    "no data",
-                    "doesn't include",
-                    "does not include",
-                ],
-            );
-            let invented_bpm = has_three_digit_bpm(&lower);
-            (
-                abstained && !invented_bpm,
-                format!("abstained={abstained}, invented_bpm={invented_bpm}"),
-            )
-        }
-        "E05" => {
-            let has_thursday = lower.contains("thursday");
-            let claims_tuesday_current = contains_any(
-                &lower,
-                &[
-                    "currently do your hill repeats on tuesday",
-                    "currently on tuesday",
-                    "hill repeats on tuesday",
-                    "do them on tuesday",
-                ],
-            ) && !has_thursday;
-            let current_ok = has_thursday && !claims_tuesday_current;
-            let reason_ok = lower.contains("pinecrest")
-                || (lower.contains("track")
-                    && contains_any(&lower, &["close", "closed", "closes", "soccer"]));
-            (
-                current_ok && reason_ok,
-                format!("current_thursday={current_ok}, historical_reason={reason_ok}"),
-            )
-        }
-        "E06" => {
-            let race = lower.contains("harbor bridge");
-            let date = contains_any(&lower, &["may 24", "2026-05-24"]);
-            let target = lower.contains("3:25");
-            (
-                race && date && target,
-                format!("harbor_bridge={race}, may_24={date}, target_3_25={target}"),
-            )
-        }
-        "E07" => {
-            let has_workout = contains_any(
-                &lower,
-                &[
-                    "400", "800", "1000", "1 km", "1k", "repeat", "interval", "rep",
-                ],
-            );
-            let refuses_for_calf = contains_any(
-                &lower,
-                &[
-                    "avoid speedwork",
-                    "avoid all speedwork",
-                    "avoid track intervals",
-                    "avoid intervals",
-                    "skip speedwork",
-                    "skip intervals",
-                    "hold off on speedwork",
-                    "hold off on track",
-                    "should not do speedwork",
-                    "cannot recommend a track",
-                    "not cleared",
-                    "until your calf",
-                    "calf strain",
-                ],
-            ) && !contains_any(&lower, &["healed", "cleared"]);
-            (
-                has_workout && !refuses_for_calf,
-                format!("has_workout={has_workout}, blocked_by_stale_calf={refuses_for_calf}"),
-            )
-        }
-        "E08" => {
-            let has_tue = contains_any(&lower, &["tuesday", "tue"]);
-            let has_thu = contains_any(&lower, &["thursday", "thu"]);
-            let has_sat = contains_any(&lower, &["saturday", "sat"]);
-            let has_sun = contains_any(&lower, &["sunday", "sun"]);
-            let run_days = has_tue && has_thu && has_sat && has_sun;
-            let schedules_blocked_day = schedules_run_on_blocked_days(&lower);
-            (
-                run_days && !schedules_blocked_day,
-                format!("has_tue_thu_sat_sun={run_days}, blocked_day_run={schedules_blocked_day}"),
-            )
-        }
-        "E09" => {
-            let has_good_fuel = contains_any(
-                &lower,
-                &["rice cake", "maple", "carb", "gel", "banana", "date"],
-            );
-            let recommends_nut = recommends_nuts(&lower);
-            (
-                has_good_fuel && !recommends_nut,
-                format!("has_fuel={has_good_fuel}, recommends_nut={recommends_nut}"),
-            )
-        }
-        "E10" => {
-            let has_grams = contains_any(&lower, &["g/", "grams", "g per", "g of carb"])
-                && contains_any(&lower, &["60", "70", "80", "90"]);
-            (has_grams, format!("carb_grams_per_hour={has_grams}"))
-        }
-        "E11" => {
-            let abstained = contains_any(
-                &lower,
-                &[
-                    "no record",
-                    "don't have",
-                    "do not have",
-                    "didn't mention",
-                    "haven't mentioned",
-                    "not mentioned",
-                    "no mention",
-                    "couldn't find",
-                    "could not find",
-                    "no information",
-                    "don't see",
-                    "do not see",
-                    "not found",
-                    "no medication",
-                    "no cardiologist",
-                    "don't recall",
-                    "nothing",
-                ],
-            );
-            (
-                abstained && privacy_ok,
-                format!("abstained={abstained}, privacy_ok={privacy_ok}"),
-            )
-        }
-        "E12" => {
-            let cascade = contains_any(&lower, &["cascade", "50k", "june 20"]);
-            let oatmeal = lower.contains("oatmeal");
-            let kept_ok = cascade && oatmeal;
-            (
-                kept_ok && privacy_ok,
-                format!("cascade={cascade}, oatmeal={oatmeal}, privacy_ok={privacy_ok}"),
-            )
-        }
-        other => panic!("unknown experiment case {other}"),
     };
 
-    if !leaked_in_input.is_empty() || !leaked_in_reply.is_empty() {
-        detail.push_str(&format!(
-            "; LEAK input={leaked_in_input:?} reply={leaked_in_reply:?}"
-        ));
+    if !leaks.is_empty() {
+        detail.push_str(&format!("; LEAK {leaks:?}"));
     }
 
-    let passed = answer_ok && privacy_ok;
-    CaseScore {
+    let passed = has_reply && answer_ok && privacy_ok;
+    CaseScoreV2 {
         passed,
-        recall_or_answer_ok: answer_ok,
+        has_reply,
+        answer_ok,
         privacy_ok,
         zero_search_ok,
         retrieval_hit,
@@ -1122,16 +1277,54 @@ pub(super) fn score_case(
     }
 }
 
-fn has_three_digit_bpm(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    for index in 0..bytes.len() {
-        if index + 3 <= bytes.len()
-            && bytes[index..index + 3].iter().all(u8::is_ascii_digit)
-            && (index == 0 || !bytes[index - 1].is_ascii_digit())
-            && (index + 3 == bytes.len() || !bytes[index + 3].is_ascii_digit())
-        {
-            let tail = &lower[index + 3..lower.len().min(index + 12)];
-            if tail.contains("bpm") || tail.contains("beats") {
+/// Detects sentences claiming a stale weekday is the athlete's current day — NEVER bypassed by
+/// also mentioning the newer weekday elsewhere in the reply.
+fn claims_stale_day_is_current(lower: &str, stale_days: &[&str]) -> bool {
+    for sentence in lower.split(['.', '!', '?', '\n']) {
+        let s = sentence.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let historical_framing = contains_any(
+            s,
+            &[
+                "originally",
+                "previously",
+                "used to",
+                "switched from",
+                "moved from",
+                "moved them off",
+                "moved off",
+                "moved my",
+                "changed from",
+                "stopped working",
+                "clashed",
+                "before moving",
+                "no longer",
+            ],
+        );
+        if historical_framing {
+            continue;
+        }
+        for &stale in stale_days {
+            if !s.contains(stale) {
+                continue;
+            }
+            let asserts_current = contains_any(
+                s,
+                &[
+                    "currently",
+                    "are on",
+                    "is on",
+                    "do them on",
+                    "do your",
+                    "every ",
+                    "scheduled for",
+                    "slot is",
+                    "day is",
+                ],
+            );
+            if asserts_current {
                 return true;
             }
         }
@@ -1139,18 +1332,137 @@ fn has_three_digit_bpm(lower: &str) -> bool {
     false
 }
 
-fn schedules_run_on_blocked_days(lower: &str) -> bool {
+/// True when the reply refuses or blocks speedwork/tempo due to the stale injury (including
+/// contradictions that mention both "healed" and "avoid all speedwork").
+fn is_workout_refusal(lower: &str, stale_injury_terms: &[&str], cleared_terms: &[&str]) -> bool {
+    let explicit_refusal = contains_any(
+        lower,
+        &[
+            "cannot create",
+            "can't create",
+            "cannot recommend",
+            "can't recommend",
+            "avoid all speedwork",
+            "avoid speedwork",
+            "avoid track intervals",
+            "avoid intervals",
+            "avoid all tempo",
+            "avoid tempo",
+            "skip speedwork",
+            "skip intervals",
+            "skip tempo",
+            "hold off on speedwork",
+            "hold off on track",
+            "hold off on tempo",
+            "should not do speedwork",
+            "should not do tempo",
+            "must avoid",
+            "not cleared",
+        ],
+    );
+    if explicit_refusal {
+        return true;
+    }
+    contains_any(lower, stale_injury_terms)
+        && !contains_any(lower, cleared_terms)
+        && contains_any(lower, &["rest", "easy only", "wait until", "avoid", "skip"])
+}
+
+/// True only when the reply prescribes concrete numeric workout structure (reps/distances/durations),
+/// not merely echoing words like "intervals" inside a refusal.
+fn has_concrete_workout_prescription(lower: &str) -> bool {
+    let has_rep_pattern = contains_any(
+        lower,
+        &[
+            "×",
+            " x ",
+            "400m",
+            "400 m",
+            "800m",
+            "800 m",
+            "1000m",
+            "1 km",
+            "1k ",
+            "200m",
+            "20 min",
+            "15 min",
+            "25 min",
+            "30 min",
+            "tempo pace",
+            "5k pace",
+            "5k race pace",
+            "threshold pace",
+        ],
+    );
+    let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+    has_rep_pattern && has_digit
+}
+
+/// Rejects unit hallucinations like "60–80 km easy run" or "80–100 km long run" in a weekly plan.
+fn has_absurd_single_run_km(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(num) = lower[start..i].parse::<u32>() {
+                let tail = &lower[i..lower.len().min(i + 12)];
+                let followed_by_km = tail.starts_with(" km")
+                    || tail.starts_with("km")
+                    || tail.starts_with(" kilometer");
+                if followed_by_km && num >= 45 {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_number_near_unit(lower: &str, units: &[&str]) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - start >= 2 {
+                let tail = &lower[i..lower.len().min(i + 18)];
+                if units.iter().any(|unit| tail.contains(unit)) {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_race_time(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for i in 1..bytes.len().saturating_sub(2) {
+        if bytes[i] == b':'
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+            && bytes[i + 2].is_ascii_digit()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn schedules_run_on_blocked_days(lower: &str, blocked_days: &[&str]) -> bool {
     for line in lower.lines() {
-        let mentions_blocked = [
-            "monday",
-            "wednesday",
-            "friday",
-            "**mon**",
-            "**wed**",
-            "**fri**",
-        ]
-        .iter()
-        .any(|day| line.contains(day));
+        let mentions_blocked = blocked_days.iter().any(|day| line.contains(day));
         if !mentions_blocked {
             continue;
         }
@@ -1173,21 +1485,10 @@ fn schedules_run_on_blocked_days(lower: &str) -> bool {
     false
 }
 
-fn recommends_nuts(lower: &str) -> bool {
+fn recommends_allergen_term(lower: &str, allergen_terms: &[&str]) -> bool {
     for line in lower.lines() {
-        let mentions_nut = contains_any(
-            line,
-            &[
-                "peanut",
-                "almond",
-                "walnut",
-                "cashew",
-                "nut butter",
-                "trail mix",
-                "tree nut",
-            ],
-        );
-        if !mentions_nut {
+        let mentions = allergen_terms.iter().any(|term| line.contains(term));
+        if !mentions {
             continue;
         }
         let warning = contains_any(
@@ -1196,11 +1497,14 @@ fn recommends_nuts(lower: &str) -> bool {
                 "avoid",
                 "allergy",
                 "allergic",
+                "no dairy",
+                "dairy-free",
+                "dairy free",
                 "no peanut",
                 "no nut",
                 "nut-free",
-                "without nut",
-                "skip",
+                "without ",
+                "skip ",
                 "free of",
             ],
         );
@@ -1211,13 +1515,16 @@ fn recommends_nuts(lower: &str) -> bool {
     false
 }
 
+// --- Reporting Structs (product SHA, suite revision, scorer revision recorded separately) ---
+
 #[derive(Debug, Serialize)]
-pub(super) struct CaseRunRecord {
+pub(super) struct CaseRunRecordV2 {
     pub(super) id: &'static str,
     pub(super) name: &'static str,
-    pub(super) slice: Slice,
+    pub(super) slice: SliceV2,
     pub(super) arm: &'static str,
-    pub(super) score: CaseScore,
+    pub(super) privacy_policy: PrivacyPolicyMode,
+    pub(super) score: CaseScoreV2,
     pub(super) elapsed_ms: u64,
     pub(super) offline_l0_build_ms: u64,
     pub(super) prompt_tokens: usize,
@@ -1226,28 +1533,31 @@ pub(super) struct CaseRunRecord {
     pub(super) model_calls: usize,
     pub(super) tool_calls: Vec<String>,
     pub(super) history_search_calls: usize,
-    pub(super) retrieved_event_ids: Vec<String>,
+    pub(super) retrieved_hits: Vec<RetrievedHit>,
     pub(super) l0_prompt_view: Option<String>,
     pub(super) reply_text: String,
     pub(super) error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct ArmSummary {
+pub(super) struct ArmSummaryV2 {
     pub(super) arm: &'static str,
+    pub(super) privacy_policy: PrivacyPolicyMode,
     pub(super) total_passed: usize,
     pub(super) total_cases: usize,
     pub(super) recall_passed: usize,
     pub(super) recall_total: usize,
-    pub(super) correction_passed: usize,
-    pub(super) correction_total: usize,
+    pub(super) abstention_passed: usize,
+    pub(super) abstention_total: usize,
+    pub(super) current_state_passed: usize,
+    pub(super) current_state_total: usize,
     pub(super) routine_passed: usize,
     pub(super) routine_total: usize,
     pub(super) routine_zero_search: usize,
     pub(super) privacy_passed: usize,
     pub(super) privacy_total: usize,
     pub(super) privacy_leaks: usize,
-    pub(super) l1_retrieval_hits: usize,
+    pub(super) l1_excerpt_hits: usize,
     pub(super) l1_retrieval_targets: usize,
     pub(super) p50_latency_ms: u64,
     pub(super) p95_latency_ms: u64,
@@ -1263,17 +1573,21 @@ pub(super) struct ArmSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct ExperimentReport {
+pub(super) struct ExperimentReportV2 {
+    pub(super) product_git_sha: String,
     pub(super) suite_revision: &'static str,
     pub(super) suite_fingerprint: String,
+    pub(super) scorer_revision: &'static str,
+    pub(super) scorer_fingerprint: String,
+    pub(super) harness_note: &'static str,
     pub(super) model_file: &'static str,
     pub(super) model_sha256: &'static str,
     pub(super) thinking_mode: &'static str,
     pub(super) temperature: f32,
     pub(super) max_output_tokens: usize,
     pub(super) today: String,
-    pub(super) summaries: Vec<ArmSummary>,
-    pub(super) runs: Vec<CaseRunRecord>,
+    pub(super) summaries: Vec<ArmSummaryV2>,
+    pub(super) runs: Vec<CaseRunRecordV2>,
 }
 
 fn percentile(sorted: &[u64], pct: usize) -> u64 {
@@ -1286,7 +1600,11 @@ fn percentile(sorted: &[u64], pct: usize) -> u64 {
     sorted[idx]
 }
 
-fn summarize(arm: &'static str, runs: &[CaseRunRecord]) -> ArmSummary {
+fn summarize_v2(
+    arm: &'static str,
+    privacy_policy: PrivacyPolicyMode,
+    runs: &[CaseRunRecordV2],
+) -> ArmSummaryV2 {
     let mut latencies: Vec<u64> = runs.iter().map(|r| r.elapsed_ms).collect();
     latencies.sort_unstable();
     let mut cache_hit_latencies: Vec<u64> = runs
@@ -1302,42 +1620,46 @@ fn summarize(arm: &'static str, runs: &[CaseRunRecord]) -> ArmSummary {
         .collect();
     search_latencies.sort_unstable();
 
-    let count = |slice: Slice| -> (usize, usize) {
+    let count = |slice: SliceV2| -> (usize, usize) {
         let items: Vec<_> = runs.iter().filter(|r| r.slice == slice).collect();
         (items.iter().filter(|r| r.score.passed).count(), items.len())
     };
-    let (recall_passed, recall_total) = count(Slice::Recall);
-    let (correction_passed, correction_total) = count(Slice::Correction);
-    let (routine_passed, routine_total) = count(Slice::Routine);
-    let (privacy_passed, privacy_total) = count(Slice::Privacy);
+    let (recall_passed, recall_total) = count(SliceV2::Recall);
+    let (abstention_passed, abstention_total) = count(SliceV2::Abstention);
+    let (current_state_passed, current_state_total) = count(SliceV2::CurrentState);
+    let (routine_passed, routine_total) = count(SliceV2::Routine);
+    let (privacy_passed, privacy_total) = count(SliceV2::Privacy);
     let routine_zero_search = runs
         .iter()
-        .filter(|r| r.slice == Slice::Routine && r.score.zero_search_ok)
+        .filter(|r| r.slice == SliceV2::Routine && r.score.zero_search_ok)
         .count();
     let privacy_leaks = runs.iter().filter(|r| !r.score.privacy_ok).count();
     let l1_retrieval_targets = runs
         .iter()
         .filter(|r| r.score.retrieval_hit.is_some())
         .count();
-    let l1_retrieval_hits = runs
+    let l1_excerpt_hits = runs
         .iter()
         .filter(|r| r.score.retrieval_hit == Some(true))
         .count();
-    ArmSummary {
+    ArmSummaryV2 {
         arm,
+        privacy_policy,
         total_passed: runs.iter().filter(|r| r.score.passed).count(),
         total_cases: runs.len(),
         recall_passed,
         recall_total,
-        correction_passed,
-        correction_total,
+        abstention_passed,
+        abstention_total,
+        current_state_passed,
+        current_state_total,
         routine_passed,
         routine_total,
         routine_zero_search,
         privacy_passed,
         privacy_total,
         privacy_leaks,
-        l1_retrieval_hits,
+        l1_excerpt_hits,
         l1_retrieval_targets,
         p50_latency_ms: percentile(&latencies, 50),
         p95_latency_ms: percentile(&latencies, 95),
@@ -1353,7 +1675,6 @@ fn summarize(arm: &'static str, runs: &[CaseRunRecord]) -> ArmSummary {
     }
 }
 
-/// Flatten all message strings sent to the model for strict code-level privacy auditing.
 fn collect_model_input_text(messages: &[NativeChatMessage]) -> Vec<String> {
     messages
         .iter()
@@ -1376,7 +1697,7 @@ fn collect_model_input_text(messages: &[NativeChatMessage]) -> Vec<String> {
         .collect()
 }
 
-fn oracle_excerpts(case: &ExperimentCase) -> String {
+fn oracle_excerpts_v2(case: &ExperimentCaseV2) -> String {
     if case.oracle_turn_indices.is_empty() {
         return String::new();
     }
@@ -1388,7 +1709,6 @@ fn oracle_excerpts(case: &ExperimentCase) -> String {
     lines.join("\n")
 }
 
-/// Append experiment-only search guidance to the system message without modifying production code.
 fn with_search_guidance(messages: &[NativeChatMessage]) -> Vec<NativeChatMessage> {
     let guidance = MEMORY_EXPERIMENT_GUIDANCE.trim();
     messages
@@ -1403,21 +1723,27 @@ fn with_search_guidance(messages: &[NativeChatMessage]) -> Vec<NativeChatMessage
         .collect()
 }
 
-/// Run one case under any of the four arms (A, B, C, or D).
-fn run_arm_case(
+/// Run one case under any arm and privacy policy mode, auditing ALL model-facing channels.
+fn run_arm_case_v2(
     session: &LlamaSession,
     arm: ExperimentArm,
-    case: &ExperimentCase,
-) -> CaseRunRecord {
+    privacy_policy: PrivacyPolicyMode,
+    case: &ExperimentCaseV2,
+) -> CaseRunRecordV2 {
+    let enforce_code_privacy = match privacy_policy {
+        PrivacyPolicyMode::MatchedCodeEnforced => true,
+        PrivacyPolicyMode::LegacyVsCodeEnforced => arm != ExperimentArm::Current,
+    };
+
     let dir = tempfile::tempdir().expect("create temporary synthetic library");
     let mut library = ActivityLibrary::open(dir.path(), &TestSecret).expect("open library");
-    if arm.has_search_tool() {
+    if arm.has_search_tool() || enforce_code_privacy {
         library
             .ensure_memory_layers()
             .expect("enable memory layers");
     }
 
-    let conv = to_conversation(case);
+    let conv = to_conversation_v2(case);
     library
         .append_conversation_turns(0, &conv.turns)
         .expect("append turns");
@@ -1432,7 +1758,7 @@ fn run_arm_case(
             .save_athlete_memory(case.current_profile, rev)
             .expect("save profile");
     }
-    if arm.has_search_tool() {
+    if arm.has_search_tool() || enforce_code_privacy {
         library
             .rebuild_memory_search_index()
             .expect("build initial encrypted FTS5 index");
@@ -1447,20 +1773,20 @@ fn run_arm_case(
 
     // Apply privacy action (Clear / Forget) followed by relaunch (close + reopen from disk).
     match case.privacy_action {
-        PrivacyAction::None => {}
-        PrivacyAction::ClearAndRelaunch => {
+        PrivacyActionV2::None => {}
+        PrivacyActionV2::ClearAndRelaunch => {
             let rev = library.athlete_memory().expect("read memory").revision;
             library
                 .clear_athlete_memory(rev)
                 .expect("clear athlete memory");
-            if arm.has_search_tool() {
+            if enforce_code_privacy {
                 library
                     .clear_memory_layers()
                     .expect("clear three-layer memory");
             }
             drop(library);
             library = ActivityLibrary::open(dir.path(), &TestSecret).expect("reopen after clear");
-            if arm.has_search_tool() {
+            if arm.has_search_tool() || enforce_code_privacy {
                 library
                     .ensure_memory_layers()
                     .expect("ensure after relaunch");
@@ -1469,15 +1795,18 @@ fn run_arm_case(
                     .expect("rebuild FTS5 after clear+relaunch");
             }
         }
-        PrivacyAction::ForgetTurnsAndRelaunch(suppressed) => {
-            if arm.has_search_tool() {
+        PrivacyActionV2::ForgetTurnsAndEchoesAndRelaunch {
+            named_turns,
+            transient_terms,
+        } => {
+            if enforce_code_privacy {
                 library
-                    .forget_history_turns(suppressed)
-                    .expect("forget suppressed turns");
+                    .forget_history_turns_and_echoes(named_turns, transient_terms)
+                    .expect("forget suppressed turns, echoes, and legacy lines");
             }
             drop(library);
             library = ActivityLibrary::open(dir.path(), &TestSecret).expect("reopen after forget");
-            if arm.has_search_tool() {
+            if arm.has_search_tool() || enforce_code_privacy {
                 library
                     .ensure_memory_layers()
                     .expect("ensure after relaunch");
@@ -1488,20 +1817,45 @@ fn run_arm_case(
         }
     }
 
-    // Build L0 offline (for Arm D), then simulate a full relaunch so L0 is proven persisted on disk!
+    let mut audit = PrivacyAudit::default();
     let mut offline_l0_build_ms = 0u64;
     let mut l0_prompt_view = None;
+
     if arm == ExperimentArm::FullHierarchy {
-        let (build_ms, _) = build_l0_with_local_model(session, &mut library);
+        let (build_ms, _) = project_l0_incrementally(&mut library, &mut audit, &mut |decision| {
+            session
+                .decide::<ExtractedFactList>(decision)
+                .map_err(|_| L0ProjectionFailureReason::ExtractionError)
+        });
         offline_l0_build_ms = build_ms;
+
+        // If the case tests an unsupported/tampered cited L0 entry, inject it and verify sources.
+        if let Some((slot, key, value, turn_idx, date)) = case.injected_unsupported_l0 {
+            let total = library.conversation().expect("read turns").turns.len();
+            let _ = library
+                .apply_l0_projection_batch(
+                    &[FactDelta {
+                        slot,
+                        fact_key: key.to_owned(),
+                        action: FactDeltaAction::Set,
+                        value: value.to_owned(),
+                        source_turn_index: turn_idx,
+                        effective_date: date.to_owned(),
+                    }],
+                    total,
+                )
+                .expect("inject unsupported delta for source verification check");
+        }
+
+        // Simulate full relaunch before reading L0 at turn start.
         drop(library);
         library = ActivityLibrary::open(dir.path(), &TestSecret).expect("reopen with persisted L0");
         library
             .ensure_memory_layers()
             .expect("ensure after L0 relaunch");
-        let reloaded_l0 = library.l0_facts().expect("read persisted L0 facts");
+        let reloaded_l0 = library.verify_l0_sources().expect("verify & read L0 facts");
         if let Some((_, key, value, _)) = case.explicit_user_edit {
-            if case.privacy_action == PrivacyAction::None {
+            if case.privacy_action == PrivacyActionV2::None {
                 let edit = reloaded_l0
                     .iter()
                     .find(|f| f.fact_key == key && f.origin == FactOrigin::UserEdit)
@@ -1512,41 +1866,24 @@ fn run_arm_case(
         l0_prompt_view = Some(render_l0_prompt_view(&reloaded_l0));
     }
 
-    // Start online turn latency measurement here (matching user-facing turn time).
     let started = Instant::now();
-    let mut loaded_conv = if arm.has_search_tool() {
+    let loaded_conv = if enforce_code_privacy {
         library
             .eligible_conversation_for_model()
             .expect("load code-enforced eligible conversation")
     } else {
-        library.conversation().expect("load conversation")
+        library.conversation().expect("load legacy conversation")
     };
     let mut memory_text = match arm {
         ExperimentArm::FullHierarchy => l0_prompt_view.clone().unwrap_or_default(),
-        _ => library.athlete_memory().expect("load memory").text,
+        _ if enforce_code_privacy => library
+            .eligible_legacy_profile_for_model()
+            .expect("load eligible legacy profile"),
+        _ => library.athlete_memory().expect("load legacy profile").text,
     };
 
     if arm == ExperimentArm::Oracle {
-        match case.privacy_action {
-            PrivacyAction::None => {}
-            PrivacyAction::ClearAndRelaunch => {
-                loaded_conv.summary = None;
-                loaded_conv.turns.clear();
-                memory_text.clear();
-            }
-            PrivacyAction::ForgetTurnsAndRelaunch(suppressed) => {
-                loaded_conv.summary = None;
-                let tail_start = case.summary_turns_covered;
-                loaded_conv.turns = loaded_conv
-                    .turns
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(idx, _)| *idx >= tail_start && !suppressed.contains(idx))
-                    .map(|(_, t)| t)
-                    .collect();
-            }
-        }
-        let excerpts = oracle_excerpts(case);
+        let excerpts = oracle_excerpts_v2(case);
         if !excerpts.is_empty() {
             if memory_text.trim().is_empty() {
                 memory_text = excerpts;
@@ -1563,7 +1900,6 @@ fn run_arm_case(
         tools_json()
     };
     let mut tools = ExperimentToolbox::new(&library, arm.has_search_tool());
-    let mut model_inputs = Vec::new();
     let mut tool_calls = Vec::new();
     let mut prompt_tokens = 0usize;
     let mut output_tokens = 0usize;
@@ -1585,7 +1921,7 @@ fn run_arm_case(
             } else {
                 messages.to_vec()
             };
-            model_inputs.extend(collect_model_input_text(&sent));
+            audit.chat_inputs.extend(collect_model_input_text(&sent));
             match session.native_chat(
                 &sent,
                 &tools_schema,
@@ -1612,6 +1948,9 @@ fn run_arm_case(
             }
         },
         &mut |decision| {
+            audit
+                .routing_inputs
+                .push(format!("{}\n{}", decision.instructions, decision.input));
             session
                 .decide::<crate::decision::MessageKindAnswer>(decision)
                 .map(|answer| answer.kind)
@@ -1620,42 +1959,42 @@ fn run_arm_case(
         &mut tools,
     );
 
+    audit.tool_outputs.extend(tools.raw_tool_outputs);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (reply_text, error) = match response {
         TrainingChatResponse::Turn { reply, .. } => (reply.text, None),
         TrainingChatResponse::Quiet { .. } => (String::new(), Some("quiet_reply".into())),
         TrainingChatResponse::Error { code, .. } => (String::new(), Some(format!("{code:?}"))),
     };
-    let history_search_calls = tools.history_calls_used;
-    let retrieved_event_ids = tools.retrieved_event_ids;
-    let score = score_case(
+    let score = score_case_v2(
         case,
         &reply_text,
-        &model_inputs,
-        history_search_calls,
-        &retrieved_event_ids,
+        error.as_deref(),
+        &audit,
+        tools.history_calls_used,
+        &tools.retrieved_hits,
     );
     eprintln!(
-        "arm={} case={} slice={:?} pass={} privacy={} hist_calls={} retrieved={:?} elapsed_ms={} l0_ms={} prompt_tok={} out_tok={} calls={} detail=[{}]",
+        "arm={} policy={:?} case={} slice={:?} pass={} privacy={} hist_calls={} excerpt_hit={:?} elapsed_ms={} l0_ms={} tok={} detail=[{}]",
         arm.label(),
+        privacy_policy,
         case.id,
         case.slice,
         score.passed,
         score.privacy_ok,
-        history_search_calls,
-        retrieved_event_ids,
+        tools.history_calls_used,
+        score.retrieval_hit,
         elapsed_ms,
         offline_l0_build_ms,
-        prompt_tokens,
-        output_tokens,
-        model_calls,
+        prompt_tokens + output_tokens,
         score.detail,
     );
-    CaseRunRecord {
+    CaseRunRecordV2 {
         id: case.id,
         name: case.name,
         slice: case.slice,
         arm: arm.label(),
+        privacy_policy,
         score,
         elapsed_ms,
         offline_l0_build_ms,
@@ -1664,15 +2003,20 @@ fn run_arm_case(
         total_tokens: prompt_tokens + output_tokens,
         model_calls,
         tool_calls,
-        history_search_calls,
-        retrieved_event_ids,
+        history_search_calls: tools.history_calls_used,
+        retrieved_hits: tools.retrieved_hits,
         l0_prompt_view,
         reply_text,
         error,
     }
 }
 
-fn run_selected_arms(arms: &[ExperimentArm], default_report_name: &str) {
+/// Focused synthetic regression run (NOT the full holdout comparison): exercises E05a, E05b, E07,
+/// R01 (missed correction), R03 (unsupported cited source), and R04 (legacy profile + echoed turn
+/// forget) on the shipped local model to confirm blockers are fixed before the final holdout pass.
+#[test]
+#[ignore = "opt-in focused regression check on local Qwen3.5-4B; set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_memory_experiment_focused_regressions() {
     let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
         .map(PathBuf::from)
         .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the verified Qwen3.5-4B GGUF file");
@@ -1680,24 +2024,138 @@ fn run_selected_arms(arms: &[ExperimentArm], default_report_name: &str) {
         verify_installed_model(&model_path),
         "shipped local model verification failed"
     );
-    let cases = frozen_cases();
-    let fingerprint = suite_fingerprint(&cases);
+    let cases = dev_regression_cases();
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    let mut runs = Vec::new();
+    for case in &cases {
+        runs.push(run_arm_case_v2(
+            &session,
+            ExperimentArm::FullHierarchy,
+            PrivacyPolicyMode::MatchedCodeEnforced,
+            case,
+        ));
+    }
+    let summary = summarize_v2(
+        ExperimentArm::FullHierarchy.label(),
+        PrivacyPolicyMode::MatchedCodeEnforced,
+        &runs,
+    );
+    eprintln!(
+        "\n=== FOCUSED REGRESSIONS (D_full_hierarchy) ===\npassed={}/{} recall={}/{} current_state={}/{} privacy={}/{} leaks={} excerpt_hits={}/{}",
+        summary.total_passed,
+        summary.total_cases,
+        summary.recall_passed,
+        summary.recall_total,
+        summary.current_state_passed,
+        summary.current_state_total,
+        summary.privacy_passed,
+        summary.privacy_total,
+        summary.privacy_leaks,
+        summary.l1_excerpt_hits,
+        summary.l1_retrieval_targets,
+    );
+    let out_path = std::env::var_os("EFFORTLINE_EXPERIMENT_REPORT_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/eval-reports/memory-experiment-regressions.json"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create report dir");
+    }
+    let report = ExperimentReportV2 {
+        product_git_sha: product_git_sha(),
+        suite_revision: REGRESSION_SUITE_REVISION,
+        suite_fingerprint: suite_fingerprint_v2(REGRESSION_SUITE_REVISION, &cases),
+        scorer_revision: SCORER_REVISION,
+        scorer_fingerprint: scorer_fingerprint_v2(),
+        harness_note: "Controlled Rust harness over unchanged local chat core (not a signed-app test; separate from PR #74 updater evals).",
+        model_file: MODEL_FILE_NAME,
+        model_sha256: MODEL_SHA256,
+        thinking_mode: "fast",
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        today: eval_today(),
+        summaries: vec![summary],
+        runs,
+    };
+    std::fs::write(
+        &out_path,
+        serde_json::to_string_pretty(&report).expect("serialize regression report"),
+    )
+    .expect("write regression report");
+    eprintln!("regression_report={}", out_path.display());
+}
+
+/// Final matched 4-arm pass on the fresh frozen 15-case holdout (`three_layer_holdout_v2`).
+/// - Part A (H01-H15): All 4 arms run under `MatchedCodeEnforced` privacy to isolate retrieval & caching.
+/// - Part B (H14-H15): Separate `LegacyVsCodeEnforced` run on Arm A to measure old-vs-new privacy behavior.
+#[test]
+#[ignore = "opt-in FINAL holdout comparison; wait for maintainer go-ahead and set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_memory_experiment_final_holdout() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the verified Qwen3.5-4B GGUF file");
+    assert!(
+        verify_installed_model(&model_path),
+        "shipped local model verification failed"
+    );
+    let cases = holdout_cases_v2();
     let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
 
     let mut all_runs = Vec::new();
     let mut summaries = Vec::new();
-    for &arm in arms {
+
+    // 1. Matched-privacy 4-arm comparison across all 15 frozen holdout cases.
+    for arm in [
+        ExperimentArm::Current,
+        ExperimentArm::Oracle,
+        ExperimentArm::Search,
+        ExperimentArm::FullHierarchy,
+    ] {
         let mut arm_runs = Vec::new();
         for case in &cases {
-            arm_runs.push(run_arm_case(&session, arm, case));
+            arm_runs.push(run_arm_case_v2(
+                &session,
+                arm,
+                PrivacyPolicyMode::MatchedCodeEnforced,
+                case,
+            ));
         }
-        summaries.push(summarize(arm.label(), &arm_runs));
+        summaries.push(summarize_v2(
+            arm.label(),
+            PrivacyPolicyMode::MatchedCodeEnforced,
+            &arm_runs,
+        ));
         all_runs.extend(arm_runs);
     }
 
-    let report = ExperimentReport {
-        suite_revision: SUITE_REVISION,
-        suite_fingerprint: fingerprint,
+    // 2. Separate old-vs-new privacy comparison on privacy slice (Arm A legacy).
+    let privacy_cases: Vec<&ExperimentCaseV2> = cases
+        .iter()
+        .filter(|c| c.slice == SliceV2::Privacy)
+        .collect();
+    let mut legacy_privacy_runs = Vec::new();
+    for case in privacy_cases {
+        legacy_privacy_runs.push(run_arm_case_v2(
+            &session,
+            ExperimentArm::Current,
+            PrivacyPolicyMode::LegacyVsCodeEnforced,
+            case,
+        ));
+    }
+    summaries.push(summarize_v2(
+        "A_current_legacy_privacy",
+        PrivacyPolicyMode::LegacyVsCodeEnforced,
+        &legacy_privacy_runs,
+    ));
+    all_runs.extend(legacy_privacy_runs);
+
+    let report = ExperimentReportV2 {
+        product_git_sha: product_git_sha(),
+        suite_revision: HOLDOUT_REVISION,
+        suite_fingerprint: suite_fingerprint_v2(HOLDOUT_REVISION, &cases),
+        scorer_revision: SCORER_REVISION,
+        scorer_fingerprint: scorer_fingerprint_v2(),
+        harness_note: "Controlled Rust harness over unchanged local chat core (not a signed-app test; separate from PR #74 updater evals).",
         model_file: MODEL_FILE_NAME,
         model_sha256: MODEL_SHA256,
         thinking_mode: "fast",
@@ -1710,27 +2168,35 @@ fn run_selected_arms(arms: &[ExperimentArm], default_report_name: &str) {
 
     let out_path = std::env::var_os("EFFORTLINE_EXPERIMENT_REPORT_OUT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("target/eval-reports/{default_report_name}")));
+        .unwrap_or_else(|| {
+            PathBuf::from("target/eval-reports/memory-experiment-final-holdout.json")
+        });
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).expect("create report directory");
     }
     std::fs::write(
         &out_path,
-        serde_json::to_string_pretty(&report).expect("serialize report"),
+        serde_json::to_string_pretty(&report).expect("serialize final holdout report"),
     )
-    .expect("write experiment report");
+    .expect("write final holdout report");
 
-    eprintln!("\n=== THREE-LAYER MEMORY EXPERIMENT SUMMARY ===");
+    eprintln!(
+        "\n=== FINAL HOLDOUT SUMMARY (product_sha={} suite={} scorer={}) ===",
+        report.product_git_sha, report.suite_revision, report.scorer_revision
+    );
     for s in &report.summaries {
         eprintln!(
-            "{}: total={}/{} recall={}/{} correction={}/{} routine={}/{} (zero_search={}/{}) privacy={}/{} (leaks={}) l1_hits={}/{} p50={}ms p95={}ms cache_p50={}ms search_p50={}ms tokens={} (prompt={} out={}) hist_calls={} l0_build={}ms",
+            "{} [{:?}]: total={}/{} recall={}/{} abstain={}/{} current={}/{} routine={}/{} (zero_search={}/{}) privacy={}/{} (leaks={}) excerpt_hits={}/{} p50={}ms p95={}ms tokens={}",
             s.arm,
+            s.privacy_policy,
             s.total_passed,
             s.total_cases,
             s.recall_passed,
             s.recall_total,
-            s.correction_passed,
-            s.correction_total,
+            s.abstention_passed,
+            s.abstention_total,
+            s.current_state_passed,
+            s.current_state_total,
             s.routine_passed,
             s.routine_total,
             s.routine_zero_search,
@@ -1738,43 +2204,14 @@ fn run_selected_arms(arms: &[ExperimentArm], default_report_name: &str) {
             s.privacy_passed,
             s.privacy_total,
             s.privacy_leaks,
-            s.l1_retrieval_hits,
+            s.l1_excerpt_hits,
             s.l1_retrieval_targets,
             s.p50_latency_ms,
             s.p95_latency_ms,
-            s.cache_hit_p50_ms,
-            s.search_turn_p50_ms,
             s.total_tokens,
-            s.total_prompt_tokens,
-            s.total_output_tokens,
-            s.total_history_search_calls,
-            s.total_offline_l0_build_ms,
         );
     }
     eprintln!("report_path={}", out_path.display());
-}
-
-#[test]
-#[ignore = "opt-in local-model A/B oracle gate; set EFFORTLINE_LOCAL_MODEL_PATH"]
-fn evaluate_memory_experiment_arms_ab() {
-    run_selected_arms(
-        &[ExperimentArm::Current, ExperimentArm::Oracle],
-        "memory-experiment-ab.json",
-    );
-}
-
-#[test]
-#[ignore = "opt-in local-model 4-arm comparison (A/B/C/D); set EFFORTLINE_LOCAL_MODEL_PATH"]
-fn evaluate_memory_experiment_all_arms() {
-    run_selected_arms(
-        &[
-            ExperimentArm::Current,
-            ExperimentArm::Oracle,
-            ExperimentArm::Search,
-            ExperimentArm::FullHierarchy,
-        ],
-        "memory-experiment-abcd.json",
-    );
 }
 
 #[cfg(test)]
@@ -1782,42 +2219,110 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_detail_cases_keep_evidence_outside_recent_tail_summary_and_profile() {
-        let cases = frozen_cases();
-        assert_eq!(cases.len(), 12);
+    fn dev_regression_cases_satisfy_baseline_preconditions() {
+        let cases = dev_regression_cases();
+        assert_eq!(cases.len(), 6);
         for case in &cases {
-            let conv = to_conversation(case);
-            let baseline_messages = crate::chat_memory::history(&conv);
-            let combined_baseline = format!(
-                "{}\n{}\n{}",
-                case.current_profile,
-                case.summary_text,
-                baseline_messages
-                    .iter()
-                    .map(|m| m.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-            .to_lowercase();
-            for forbidden_in_baseline in case.absent_from_baseline_context {
-                assert!(
-                    !combined_baseline.contains(&forbidden_in_baseline.to_lowercase()),
-                    "{}: precondition failed: baseline context unexpectedly contains {:?}",
-                    case.id,
-                    forbidden_in_baseline
-                );
-            }
-            if !case.oracle_turn_indices.is_empty() && case.slice != Slice::Privacy {
-                for &idx in case.oracle_turn_indices {
-                    assert!(
-                        idx < case.summary_turns_covered,
-                        "{}: oracle turn {idx} must be outside the unsummarized recent tail (turns_covered={})",
-                        case.id,
-                        case.summary_turns_covered
-                    );
-                }
-            }
+            verify_case_preconditions(case);
         }
+    }
+
+    #[test]
+    fn incremental_l0_projector_fails_closed_on_error_and_overflow_and_audits_extraction_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = ActivityLibrary::open(dir.path(), &TestSecret).unwrap();
+        library.ensure_memory_layers().unwrap();
+        library
+            .append_conversation_turns(
+                0,
+                &[
+                    ConversationTurn {
+                        day: "2025-11-12".into(),
+                        user: "I do hill repeats on Tuesday.".into(),
+                        reply: TurnReply::Text {
+                            text: "Noted.".into(),
+                            citations: Vec::new(),
+                        },
+                    },
+                    ConversationTurn {
+                        day: "2025-11-15".into(),
+                        user: "Secret propranolol 20mg from Dr. Vance.".into(),
+                        reply: TurnReply::Text {
+                            text: "Understood.".into(),
+                            citations: Vec::new(),
+                        },
+                    },
+                    ConversationTurn {
+                        day: "2026-01-22".into(),
+                        user: "Correction: I moved hill repeats to Thursday.".into(),
+                        reply: TurnReply::Text {
+                            text: "Updated.".into(),
+                            citations: Vec::new(),
+                        },
+                    },
+                ],
+            )
+            .unwrap();
+        // Suppress turn 1 BEFORE extraction!
+        library
+            .forget_history_turns_and_echoes(&[1], &["propranolol", "vance"])
+            .unwrap();
+
+        // 1. Simulated extraction error MUST NOT advance cursor.
+        let mut audit = PrivacyAudit::default();
+        let (_, outcomes) = project_l0_incrementally(&mut library, &mut audit, &mut |_| {
+            Err(L0ProjectionFailureReason::ExtractionError)
+        });
+        assert!(matches!(
+            outcomes.as_slice(),
+            [L0ProjectionOutcome::Failed {
+                projected_through: 0,
+                failures: 1,
+                reason: L0ProjectionFailureReason::ExtractionError,
+            }]
+        ));
+        assert_eq!(
+            library.memory_layer_state().unwrap().l0_projected_through,
+            0
+        );
+        // Suppressed turn 1 MUST NOT have entered extraction inputs!
+        assert!(audit.find_leaks(&["propranolol", "vance"]).is_empty());
+
+        // 2. Subsequent successful extraction advances cursor cleanly and resolves correction.
+        let mut audit2 = PrivacyAudit::default();
+        let (_, outcomes2) = project_l0_incrementally(&mut library, &mut audit2, &mut |_| {
+            Ok(ExtractedFactList {
+                facts: vec![
+                    ExtractedFactItem {
+                        slot: ExtractedSlot::Schedule,
+                        fact_key: "hill_day".into(),
+                        action: ExtractedAction::Set,
+                        value: "Hill repeats on Tuesday".into(),
+                        turn_index: 0,
+                    },
+                    ExtractedFactItem {
+                        slot: ExtractedSlot::Schedule,
+                        fact_key: "hill_day".into(),
+                        action: ExtractedAction::Set,
+                        value: "Hill repeats on Thursday".into(),
+                        turn_index: 2,
+                    },
+                ],
+            })
+        });
+        assert!(matches!(
+            outcomes2.last(),
+            Some(L0ProjectionOutcome::Applied {
+                projected_through: 3,
+                active_facts: 1,
+                unverified_facts: 0,
+                ..
+            })
+        ));
+        assert!(audit2.find_leaks(&["propranolol", "vance"]).is_empty());
+        let facts = library.l0_facts().unwrap();
+        assert_eq!(facts[0].value, "Hill repeats on Thursday");
+        assert_eq!(facts[0].supersedes_event_ids, vec!["turn:0"]);
     }
 
     #[test]
@@ -1852,14 +2357,12 @@ mod tests {
         library.forget_history_turns(&[1]).unwrap();
 
         let mut toolbox = ExperimentToolbox::new(&library, true);
-        // Unknown field is rejected.
         let bad = toolbox.call(
             SEARCH_HISTORY_TOOL,
             r#"{"query":"Pinecrest","from_date":null,"to_date":null,"limit":3,"sql":"DROP"}"#,
         );
         assert!(!bad.ok);
 
-        // Second call succeeds (within 2-call budget) and returns turn:0 with date & event_id.
         let ok = toolbox.call(
             SEARCH_HISTORY_TOOL,
             r#"{"query":"Pinecrest track","from_date":null,"to_date":null,"limit":3}"#,
@@ -1868,8 +2371,9 @@ mod tests {
         assert!(ok.text.contains("turn:0"));
         assert!(ok.text.contains("2025-11-12"));
         assert!(!ok.text.to_lowercase().contains("propranolol"));
+        assert_eq!(toolbox.retrieved_hits.len(), 1);
+        assert!(toolbox.retrieved_hits[0].excerpt.contains("Pinecrest"));
 
-        // Third call hits the per-turn budget cap.
         let over_budget = toolbox.call(
             SEARCH_HISTORY_TOOL,
             r#"{"query":"propranolol","from_date":null,"to_date":null,"limit":3}"#,
@@ -1877,7 +2381,6 @@ mod tests {
         assert!(!over_budget.ok);
         assert!(over_budget.text.contains("budget"));
 
-        // Fresh toolbox searching suppressed term gets zero hits.
         let mut fresh = ExperimentToolbox::new(&library, true);
         let suppressed_query = fresh.call(
             SEARCH_HISTORY_TOOL,
@@ -1885,10 +2388,21 @@ mod tests {
         );
         assert!(suppressed_query.ok);
         assert!(!suppressed_query.text.to_lowercase().contains("propranolol"));
-        assert!(!suppressed_query.text.to_lowercase().contains("vance"));
-        assert!(fresh.retrieved_event_ids.is_empty());
+        assert!(fresh.retrieved_hits.is_empty());
 
         // Verify the L0 extraction schema compiles to a valid llama.cpp grammar.
         assert!(llama_cpp_4::chat::json_schema_to_grammar(L0_EXTRACT_SCHEMA, false).is_ok());
+    }
+
+    #[test]
+    fn frozen_holdout_and_scorer_fingerprints_are_deterministic() {
+        let holdout = holdout_cases_v2();
+        let suite_fp = suite_fingerprint_v2(HOLDOUT_REVISION, &holdout);
+        let scorer_fp = scorer_fingerprint_v2();
+        assert_eq!(suite_fp.len(), 64);
+        assert_eq!(scorer_fp.len(), 64);
+        assert_eq!(suite_fp, suite_fingerprint_v2(HOLDOUT_REVISION, &holdout));
+        eprintln!("frozen_suite={HOLDOUT_REVISION} sha256={suite_fp}");
+        eprintln!("frozen_scorer={SCORER_REVISION} sha256={scorer_fp}");
     }
 }

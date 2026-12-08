@@ -8,8 +8,8 @@ use crate::fit_import::{
     MAX_FIT_BYTES,
 };
 use crate::memory_layers::{
-    self, FactDelta, FactSlot, HistoryEvent, HistorySearchHit, HistorySearchRequest,
-    MaterializedFact, MemoryLayerState,
+    self, FactDelta, FactSlot, ForgetReport, HistoryEvent, HistorySearchHit, HistorySearchRequest,
+    L0ProjectionFailureReason, L0ProjectionOutcome, MaterializedFact, MemoryLayerState,
 };
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -1000,9 +1000,23 @@ impl ActivityLibrary {
         memory_layers::eligible_conversation_for_model(&self.database, &full)
     }
 
+    /// Return the model-safe legacy Markdown profile (`athlete_memory`), failing closed to empty
+    /// if named-turn suppression invalidated unlinked legacy provenance.
+    pub fn eligible_legacy_profile_for_model(&self) -> Result<String, LibraryError> {
+        memory_layers::eligible_legacy_profile_for_model(&self.database)
+    }
+
     /// Return all eligible L2 turns in chronological order without duplicating the transcript.
     pub fn eligible_history_turns(&self) -> Result<Vec<(usize, ConversationTurn)>, LibraryError> {
         memory_layers::eligible_l2_turns(&self.database)
+    }
+
+    /// Return eligible L2 turns starting at `from_turn_index` for incremental L0 projection.
+    pub fn eligible_history_turns_from(
+        &self,
+        from_turn_index: usize,
+    ) -> Result<Vec<(usize, ConversationTurn)>, LibraryError> {
+        memory_layers::eligible_l2_turns_from(&self.database, from_turn_index)
     }
 
     /// Bounded read-only L1 search over encrypted FTS5 returning verbatim L2 excerpts with dates
@@ -1023,14 +1037,56 @@ impl ActivityLibrary {
         memory_layers::read_history_window(&self.database, center_turn_index, radius)
     }
 
-    /// Clear all three memory layers for model use atomically while retaining visible L2 chat.
+    /// Clear all three memory layers and legacy profile for model use atomically while retaining
+    /// visible L2 chat.
     pub fn clear_memory_layers(&mut self) -> Result<(), LibraryError> {
         memory_layers::clear_all_layers(&mut self.database)
     }
 
-    /// Suppress specific L2 turns in code across search, windows, summaries, and L0 rebuilds.
-    pub fn forget_history_turns(&mut self, turn_indices: &[usize]) -> Result<(), LibraryError> {
+    /// Suppress specific named L2 turns in code across search, windows, summaries, routing,
+    /// extraction, and L0 rebuilds; fails closed on unlinked legacy `athlete_memory`.
+    /// Limit: suppresses only the named turn indices (not echoes in other turns).
+    pub fn forget_history_turns(
+        &mut self,
+        turn_indices: &[usize],
+    ) -> Result<ForgetReport, LibraryError> {
         memory_layers::forget_turns(&mut self.database, turn_indices)
+    }
+
+    /// Suppress named L2 turns plus any other turns echoing `transient_terms` (matched once at
+    /// forget time without persisting tombstones), scrub matching lines from legacy
+    /// `athlete_memory`, purge matching L0 facts/edits, and rebuild FTS5.
+    pub fn forget_history_turns_and_echoes(
+        &mut self,
+        turn_indices: &[usize],
+        transient_terms: &[&str],
+    ) -> Result<ForgetReport, LibraryError> {
+        memory_layers::forget_turns_and_echoes(&mut self.database, turn_indices, transient_terms)
+    }
+
+    /// Record an L0 extraction error or context overflow without advancing `l0_projected_through`
+    /// or modifying existing L0 facts.
+    pub fn record_l0_projection_failure(
+        &mut self,
+        reason: L0ProjectionFailureReason,
+    ) -> Result<L0ProjectionOutcome, LibraryError> {
+        memory_layers::record_l0_projection_failure(&mut self.database, reason)
+    }
+
+    /// Incrementally commit validated L0 deltas up to `batch_end`, verifying source support and
+    /// advancing `l0_projected_through` atomically.
+    pub fn apply_l0_projection_batch(
+        &mut self,
+        deltas: &[FactDelta],
+        batch_end: usize,
+    ) -> Result<L0ProjectionOutcome, LibraryError> {
+        memory_layers::apply_l0_projection_batch(&mut self.database, deltas, batch_end)
+    }
+
+    /// Re-verify all persisted derived L0 facts against their cited L2 turns, marking unsupported
+    /// or mis-cited entries `FactStatus::Unverified`.
+    pub fn verify_l0_sources(&mut self) -> Result<Vec<MaterializedFact>, LibraryError> {
+        memory_layers::verify_l0_sources(&mut self.database)
     }
 
     /// Persist an explicit athlete edit in L0. Outranks derived facts and survives rebuilds.

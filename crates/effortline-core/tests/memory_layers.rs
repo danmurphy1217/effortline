@@ -6,8 +6,9 @@ use effortline_core::library::{
 };
 use effortline_core::memory_layers::{
     event_id_for_turn, parse_event_id, render_l0_prompt_view, FactDelta, FactDeltaAction,
-    FactOrigin, FactSlot, FactStatus, HistorySearchRequest, HistorySpeaker, SpeakerFilter,
-    MAX_EXCERPT_CHARS, MAX_SEARCH_LIMIT,
+    FactOrigin, FactSlot, FactStatus, HistorySearchRequest, HistorySpeaker,
+    L0ProjectionFailureReason, L0ProjectionOutcome, SpeakerFilter, MAX_EXCERPT_CHARS,
+    MAX_SEARCH_LIMIT,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -456,4 +457,296 @@ fn l0_invalidates_stale_facts_on_correction_and_preserves_user_edits_across_rebu
     drop(library);
     let library = ActivityLibrary::open(dir.path(), &TestSecret(11)).unwrap();
     assert_eq!(library.l0_facts().unwrap(), facts);
+}
+
+#[test]
+fn l0_extraction_failure_and_context_overflow_never_advance_cursor_or_wipe_cache() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(13)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    let turns = vec![
+        turn(
+            "2025-11-05",
+            "My spring goal is the Harbor Bridge Marathon on May 24, aiming for 3:25.",
+            "Great target.",
+        ),
+        turn(
+            "2026-01-22",
+            "Quick correction: I moved hill repeats to Thursday.",
+            "Noted.",
+        ),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+
+    // First batch succeeds for turn 0.
+    let applied = library
+        .apply_l0_projection_batch(
+            &[FactDelta {
+                slot: FactSlot::ActiveGoal,
+                fact_key: "spring_goal".into(),
+                action: FactDeltaAction::Set,
+                value: "Harbor Bridge Marathon on May 24, 3:25".into(),
+                source_turn_index: 0,
+                effective_date: "2025-11-05".into(),
+            }],
+            1,
+        )
+        .unwrap();
+    assert!(matches!(
+        applied,
+        L0ProjectionOutcome::Applied {
+            projected_through: 1,
+            active_facts: 1,
+            unverified_facts: 0,
+            ..
+        }
+    ));
+
+    // Extraction error and context overflow on batch 1..2 MUST NOT advance cursor or wipe turn 0.
+    let failed_err = library
+        .record_l0_projection_failure(L0ProjectionFailureReason::ExtractionError)
+        .unwrap();
+    assert_eq!(
+        failed_err,
+        L0ProjectionOutcome::Failed {
+            projected_through: 1,
+            failures: 1,
+            reason: L0ProjectionFailureReason::ExtractionError,
+        }
+    );
+    let failed_overflow = library
+        .record_l0_projection_failure(L0ProjectionFailureReason::ContextOverflow)
+        .unwrap();
+    assert_eq!(
+        failed_overflow,
+        L0ProjectionOutcome::Failed {
+            projected_through: 1,
+            failures: 2,
+            reason: L0ProjectionFailureReason::ContextOverflow,
+        }
+    );
+
+    // Existing L0 fact survived both failures, and turn 1 stays unread across relaunch!
+    drop(library);
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(13)).unwrap();
+    library.ensure_memory_layers().unwrap();
+    let state = library.memory_layer_state().unwrap();
+    assert_eq!(state.l0_projected_through, 1);
+    assert_eq!(state.l0_projection_failures, 2);
+    assert_eq!(library.l0_facts().unwrap().len(), 1);
+    let unread = library
+        .eligible_history_turns_from(state.l0_projected_through)
+        .unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].0, 1);
+
+    // Subsequent retry succeeds, advances cursor to 2, and resets failure count to 0.
+    let retry = library
+        .apply_l0_projection_batch(
+            &[FactDelta {
+                slot: FactSlot::TrainingSchedule,
+                fact_key: "hill_day".into(),
+                action: FactDeltaAction::Set,
+                value: "Hill repeats on Thursday".into(),
+                source_turn_index: 1,
+                effective_date: "2026-01-22".into(),
+            }],
+            2,
+        )
+        .unwrap();
+    assert!(matches!(
+        retry,
+        L0ProjectionOutcome::Applied {
+            projected_through: 2,
+            active_facts: 2,
+            unverified_facts: 0,
+            ..
+        }
+    ));
+    assert_eq!(
+        library.memory_layer_state().unwrap().l0_projection_failures,
+        0
+    );
+}
+
+#[test]
+fn l0_marks_fact_whose_cited_source_does_not_support_it_as_unverified_and_withholds_claim() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(14)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    let turns = vec![
+        turn(
+            "2025-11-05",
+            "My sleep has been around 8 hours per night this week.",
+            "Great for recovery.",
+        ),
+        turn(
+            "2025-11-12",
+            "I run on Tuesday and Saturday mornings.",
+            "Noted.",
+        ),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+
+    // Fabricated delta claims Boston Marathon 2:55 while citing turn 0 (about sleep!).
+    let outcome = library
+        .apply_l0_projection_batch(
+            &[
+                FactDelta {
+                    slot: FactSlot::ActiveGoal,
+                    fact_key: "spring_goal".into(),
+                    action: FactDeltaAction::Set,
+                    value: "Boston Marathon on April 19, target 2:55".into(),
+                    source_turn_index: 0,
+                    effective_date: "2025-11-05".into(),
+                },
+                FactDelta {
+                    slot: FactSlot::TrainingSchedule,
+                    fact_key: "run_days".into(),
+                    action: FactDeltaAction::Set,
+                    value: "Runs on Tuesday and Saturday mornings".into(),
+                    source_turn_index: 1,
+                    effective_date: "2025-11-12".into(),
+                },
+            ],
+            2,
+        )
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        L0ProjectionOutcome::Applied {
+            active_facts: 1,
+            unverified_facts: 1,
+            ..
+        }
+    ));
+
+    let facts = library.verify_l0_sources().unwrap();
+    let goal = facts.iter().find(|f| f.fact_key == "spring_goal").unwrap();
+    assert_eq!(goal.status, FactStatus::Unverified);
+    let sched = facts.iter().find(|f| f.fact_key == "run_days").unwrap();
+    assert_eq!(sched.status, FactStatus::Active);
+
+    // Rendered prompt MUST NOT inject the unsupported "Boston Marathon / 2:55" claim!
+    let rendered = render_l0_prompt_view(&facts);
+    assert!(!rendered.contains("Boston Marathon"));
+    assert!(!rendered.contains("2:55"));
+    assert!(rendered.contains("[unverified | goal | spring_goal]"));
+    assert!(rendered.contains("Tuesday and Saturday"));
+}
+
+#[test]
+fn forget_handles_legacy_profile_and_echoed_turn_without_tombstones_and_documents_named_turn_limit()
+{
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(15)).unwrap();
+    library.ensure_memory_layers().unwrap();
+
+    let turns = vec![
+        turn("2025-11-08", "Targeting Cascade 50K on June 20.", "Great."),
+        turn(
+            "2025-11-10",
+            "Private: taking sertraline 50mg with Dr. Kowalski for winter anxiety.",
+            "Understood.",
+        ),
+        turn(
+            "2025-11-12",
+            "How long should easy runs be?",
+            "45 to 60 minutes.",
+        ),
+        turn(
+            "2025-11-20",
+            "Quick follow-up: does sertraline affect morning heart rate on easy runs?",
+            "Talk to Dr. Kowalski if you notice heart rate changes.",
+        ),
+    ];
+    library.append_conversation_turns(0, &turns).unwrap();
+    library
+        .save_conversation_summary(&ConversationSummary {
+            text: "Cascade 50K; takes sertraline 50mg (Dr. Kowalski).".into(),
+            turns_covered: 3,
+        })
+        .unwrap();
+    let rev = library.athlete_memory().unwrap().revision;
+    library
+        .save_athlete_memory(
+            "## Goals\n- Cascade 50K on 2026-06-20\n## Health and circumstances\n- Takes sertraline 50mg (Dr. Kowalski)",
+            rev,
+        )
+        .unwrap();
+    library.rebuild_memory_search_index().unwrap();
+
+    // 1. Named-turn-only forget suppresses turn 1 and fails closed on unlinked legacy profile,
+    //    but (documented limit) does NOT automatically detect echoing turn 3.
+    let named_report = library.forget_history_turns(&[1]).unwrap();
+    assert_eq!(named_report.suppressed_turns, vec![1]);
+    assert!(
+        library
+            .eligible_legacy_profile_for_model()
+            .unwrap()
+            .is_empty(),
+        "named-turn forget fails closed on unlinked legacy Markdown profile"
+    );
+    let hits_before_echo_scan = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "sertraline Kowalski".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 5,
+        })
+        .unwrap();
+    assert_eq!(
+        hits_before_echo_scan
+            .iter()
+            .map(|h| h.turn_index)
+            .collect::<Vec<_>>(),
+        vec![3],
+        "documented limit: named-turn forget leaves echoing turn 3 until matched"
+    );
+
+    // 2. Forget with transient scan suppresses echoing turn 3 AND scrubs legacy profile without
+    //    storing tombstones; survives relaunch and rebuild!
+    let echo_report = library
+        .forget_history_turns_and_echoes(&[1], &["sertraline", "kowalski"])
+        .unwrap();
+    assert_eq!(echo_report.suppressed_turns, vec![1, 3]);
+    assert_eq!(echo_report.legacy_lines_removed, 1);
+
+    drop(library);
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(15)).unwrap();
+    library.ensure_memory_layers().unwrap();
+    library.rebuild_memory_search_index().unwrap();
+
+    // Zero trace in search, windows, model conversation (incl. last_reply for routing), or legacy profile!
+    assert!(library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "sertraline Kowalski".into(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 5,
+        })
+        .unwrap()
+        .is_empty());
+    let model_conv = library.eligible_conversation_for_model().unwrap();
+    assert!(model_conv.summary.is_none());
+    assert!(model_conv
+        .turns
+        .iter()
+        .all(|t| !t.user.to_lowercase().contains("sertraline")));
+    let legacy = library.athlete_memory().unwrap().text;
+    assert!(legacy.contains("Cascade 50K"));
+    assert!(!legacy.to_lowercase().contains("sertraline"));
+    assert!(!legacy.to_lowercase().contains("kowalski"));
+    let eligible_for_extraction = library.eligible_history_turns().unwrap();
+    assert_eq!(
+        eligible_for_extraction
+            .iter()
+            .map(|(i, _)| *i)
+            .collect::<Vec<_>>(),
+        vec![0, 2]
+    );
 }
