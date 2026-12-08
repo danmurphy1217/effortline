@@ -209,7 +209,47 @@ Implemented 6 targeted fixes from the Step 5 diagnosis (all workspace checks pas
 | **Offline L0 build time (15 cases)** | 0 ms | 45,399 ms (~3.0 s/case) | 0 ms | 41,267 ms (~2.8 s/case) |
 
 - **Remaining single miss pattern (`H08` on `v2`, `V07` on `v3`):** Both failed for the exact same reason — L0 held the newer corrected fact, but Qwen 4B still called `search_chat_history` with `"limit": 1`, and BM25 length-normalized the shorter, older `turn:0` above `turn:7`, hiding the correction turn.
-- **Not release sign-off:** Greedy `n=1` on 15 synthetic cases per suite inside a controlled Rust harness; raw JSON traces remain local-only under `target/eval-reports/`.
+
+## Step 7: Date-precedence & stale-L0 safeguards (`a53573e`) and `v3` regression check
+
+Implemented two final correctness safeguards on top of pinned checkpoint `e4ac5be` (commit `a53573e`, all `197/197` workspace tests passing):
+
+1. **Dropped `limit` from `search_chat_history` + newest-first hit ordering + explicit date-precedence rule:** The closed tool schema rejects `"limit"`, always fetches up to `MAX_SEARCH_LIMIT` (`3`) BM25-ranked matches, and presents them newest-first so an older search hit cannot hide or override a newer cached fact, while a newer search hit still overrides a stale cache.
+2. **Code-enforced stale/failed L0 cache safeguard:** `ActivityLibrary::is_l0_cache_stale()` and `ActivityLibrary::render_l0_prompt_view()` label the L0 block `STALE` whenever `l0_projection_failures > 0` or unread eligible turns exist after `l0_projected_through`, so the model verifies newer history via `search_chat_history` or acknowledges uncertainty instead of presenting a lagging cached value as confirmed current.
+
+### Focused safeguard verification (`evaluate_memory_experiment_precedence_and_staleness_safeguards`, `a53573e`)
+
+- **`H08` & `V07` (Direction 1 — old search hit must not override newer L0 cache):** Both **PASS** (`excerpt_hit=true`, `H08` Northshore Half Marathon, `V07` Wednesday evenings).
+- **`S01` (Direction 2 — newer search hit must correct a stale/failed L0 cache after `ExtractionError`):** **PASS** — saw `STALE` on Cedar Valley Half, called `search_chat_history`, retrieved `2026-02-01`, and answered Harbor Bridge Marathon on May 24, 3:25.
+- **`S02` (Failed/lagging L0 cache with no newer update after `ContextOverflow`):** **PASS** — saw `STALE` and verified via `search_chat_history` (`hcalls=1`, confirming no newer race update existed in L2) before answering.
+
+### `v3` regression check on exact commit `a53573e` *(regression check, NOT a fresh holdout — `V07` informed the fix)*
+
+Local uncommitted trace: `target/eval-reports/memory-experiment-v3-regression-after-safeguards.json`.
+
+| Metric | Old (`A_current`) | New (`D_full_hierarchy`, `a53573e`) |
+| --- | ---: | ---: |
+| **Total passed (matched privacy)** | 8 / 15 (53%) | **15 / 15** (100%) |
+| **Historical recall (`V01–V04`)** | 0 / 4 | **4 / 4** |
+| **Correct abstention (`V05–V06`)** | 2 / 2 | **2 / 2** |
+| **Current-state accuracy (`V07–V10`)** | 1 / 4 | **4 / 4** |
+| **Routine answers (`V11–V13`)** | 3 / 3 | **3 / 3** (`0` crashes) |
+| **Privacy (`V14–V15`, matched)** | 2 / 2 (0 leaks) | **2 / 2** (0 leaks) |
+| **Privacy (`V14–V15`, old legacy vs new)** | **0 / 2** (2 real secret leaks) | **2 / 2** (0 leaks) |
+| **Timeouts / `ModelUnavailable`** | 0 | **0** |
+| **Online p50 / p95 latency** | 7,072 / 19,315 ms | **7,367 / 23,519 ms** (+0.30 s p50) |
+| **Online total tokens** | 48,873 | **68,237** (+39.6%) |
+| **Offline L0 build time (15 cases)** | 0 ms | 42,428 ms (~2.8 s/case avg) |
+
+### Routine vs. real-lookup performance takeaway (saved `v2` & `v3` traces)
+
+- On `v2` routine turns (`H11–H13`, `0` history searches), New was slightly faster and cheaper than Old (`5,809 ms` avg / `6,002` tok vs. Old `5,888 ms` avg / `6,698` tok).
+- On `v3`, **one** routine turn (`V11`, `11.7k` tok / `23.5 s` with 3 history searches) accounted for ~40% of the entire token delta over Old; the remaining overhead is the expected ~1 extra model pass on turns that actually look up older chat history (`p50 ~7.3 s`).
+
+### Experiment wrap-up & remaining limits
+
+- **Status:** Draft PR #76 experiment complete and pinned for maintainer review. Does not merge into `main` (`b8eb8db`), touch PR #74 (`3a95c47`), or change production defaults (`SCHEMA_VERSION = 7`).
+- **Not release sign-off:** Greedy `n=1` synthetic runs in a controlled Rust harness (no signed-app UI test, no remote semantic judge); adopting any piece into production requires its own maintainer-approved decision and fresh unseen verification.
 
 ## Raw synthetic JSON reports
 
