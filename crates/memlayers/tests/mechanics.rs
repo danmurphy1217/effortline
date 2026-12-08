@@ -4,10 +4,12 @@
 use memlayers::{
     AdmissionDecision, Authority, CacheEntry, CacheMutation, CachePolicy, DefaultCachePolicy,
     EntryStatus, EventId, EventRecord, FieldFilter, InMemoryEventLog, InvalidationDecision,
-    MarkdownViewRenderer, MatchedField, MemoryStore, RefreshOutcome, SearchOrdering, SearchPolicy,
-    SearchQuery,
+    MarkdownViewRenderer, MatchedField, MemoryError, MemoryStore, RefreshOutcome, SearchOrdering,
+    SearchPolicy, SearchQuery,
 };
 use rusqlite::Connection;
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
 use tempfile::tempdir;
 
 #[test]
@@ -426,4 +428,313 @@ fn clear_and_forget_stay_enforced_across_rebuilds_and_restart_without_tombstones
         .windows(b"zenith".len())
         .any(|w| w.eq_ignore_ascii_case(b"zenith")));
     assert!(Authority::PINNED > Authority::DERIVED);
+}
+
+#[test]
+fn two_stream_forget_rejects_stale_rebuild_and_isolates_sibling_stream() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("shared_streams.sqlite3");
+
+    let open_wal = |path: &std::path::Path| {
+        let conn = Connection::open(path).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;")
+            .unwrap();
+        conn
+    };
+
+    // Two distinct project streams sharing ONE SQLite DB with overlapping sequence numbers 0, 1, 2.
+    let mut log_a = InMemoryEventLog::new();
+    log_a.push(
+        "alpha:0",
+        "2026-01-10",
+        "lead",
+        "Confidential Alpha deal: Zenith buyout approved at $24M.",
+        None,
+    );
+    log_a.push(
+        "alpha:1",
+        "2026-01-18",
+        "lead",
+        "Alpha launch target is Q3 2026.",
+        None,
+    );
+    log_a.push(
+        "alpha:2",
+        "2026-02-01",
+        "eng",
+        "Alpha backend runs on Rust 1.90.",
+        None,
+    );
+
+    let mut log_b = InMemoryEventLog::new();
+    // Same seq=0 and seq=1 as Stream A!
+    log_b.push(
+        "beta:0",
+        "2026-01-05",
+        "lead",
+        "Beta primary database is Postgres 16.",
+        None,
+    );
+    log_b.push(
+        "beta:1",
+        "2026-01-20",
+        "lead",
+        "Beta release owner is Elena Vance.",
+        None,
+    );
+
+    let store_a = MemoryStore::new("project_alpha");
+    let store_b = MemoryStore::new("project_beta");
+    let policy = DefaultCachePolicy::new().with_lexical_grounding(1, 3);
+
+    let mut conn_main = open_wal(&db_path);
+    store_a.ensure_schema(&conn_main).unwrap();
+    store_b.ensure_schema(&conn_main).unwrap();
+
+    // Seed both streams' L1 FTS5 indexes and L0 caches before concurrent Forget.
+    assert_eq!(store_a.rebuild_index(&mut conn_main, &log_a).unwrap(), 3);
+    assert_eq!(store_b.rebuild_index(&mut conn_main, &log_b).unwrap(), 2);
+
+    let mutations_a = vec![
+        CacheMutation::derived_set(
+            "decision",
+            "deal_terms",
+            "Zenith buyout approved at $24M",
+            "2026-01-10",
+            0,
+        ),
+        CacheMutation::derived_set(
+            "deadline",
+            "launch_target",
+            "Alpha launch target is Q3 2026",
+            "2026-01-18",
+            1,
+        ),
+    ];
+    let mutations_b = vec![
+        CacheMutation::derived_set(
+            "decision",
+            "primary_db",
+            "Beta primary database is Postgres 16",
+            "2026-01-05",
+            0,
+        ),
+        CacheMutation::derived_set(
+            "owner",
+            "release_owner",
+            "Beta release owner is Elena Vance",
+            "2026-01-20",
+            1,
+        ),
+    ];
+    store_a
+        .apply_batch(&mut conn_main, &log_a, &policy, &mutations_a, 3)
+        .unwrap();
+    store_b
+        .apply_batch(&mut conn_main, &log_b, &policy, &mutations_b, 2)
+        .unwrap();
+
+    let state_b_before = store_b.state(&conn_main).unwrap();
+    let entries_b_before = store_b.entries(&conn_main).unwrap();
+
+    // Deterministic two-phase barrier choreography (zero sleeps!):
+    // 1. Worker A reads Stream A's L2 + revision BEFORE Forget, then waits at `after_read`.
+    // 2. Main thread runs Forget(seq=0) on Stream A, then waits at `after_forget`.
+    // 3. Worker A resumes and tries to publish its stale L1 index and stale L0 rebuild/batch,
+    //    which MUST fail with `MemoryError::StaleRevision`, then retries cleanly.
+    let after_read = Arc::new(Barrier::new(2));
+    let after_forget = Arc::new(Barrier::new(2));
+
+    let worker_db = db_path.clone();
+    let worker_log_a = log_a.clone();
+    let worker_store_a = store_a.clone();
+    let worker_mutations_a = mutations_a.clone();
+    let b_read = Arc::clone(&after_read);
+    let b_forget = Arc::clone(&after_forget);
+
+    let worker = std::thread::spawn(move || {
+        let mut conn_worker = Connection::open(&worker_db).unwrap();
+        conn_worker.busy_timeout(Duration::from_secs(5)).unwrap();
+        let worker_policy = DefaultCachePolicy::new().with_lexical_grounding(1, 3);
+
+        // Read Stream A BEFORE Forget happens.
+        let base_rev = worker_store_a.state(&conn_worker).unwrap().view_revision;
+        let prepared_index = worker_store_a
+            .begin_index_rebuild(&conn_worker, &worker_log_a)
+            .unwrap();
+        assert_eq!(prepared_index.event_count(), 3);
+        assert_eq!(prepared_index.base_revision(), base_rev);
+
+        // Pause here while main thread executes Forget(seq=0) on Stream A.
+        b_read.wait();
+        b_forget.wait();
+
+        // Resuming stale work built against `base_rev` MUST be rejected!
+        let stale_index_err = worker_store_a
+            .commit_index_rebuild(&mut conn_worker, &prepared_index)
+            .expect_err("stale L1 index rebuild must be rejected after Forget");
+        assert!(matches!(
+            stale_index_err,
+            MemoryError::StaleRevision { expected, actual } if expected == base_rev && actual > base_rev
+        ));
+
+        let stale_rebuild_err = worker_store_a
+            .rebuild_at_revision(
+                &mut conn_worker,
+                &worker_log_a,
+                &worker_policy,
+                &worker_mutations_a,
+                3,
+                base_rev,
+            )
+            .expect_err("stale L0 rebuild must be rejected after Forget");
+        assert!(matches!(
+            stale_rebuild_err,
+            MemoryError::StaleRevision { expected, actual } if expected == base_rev && actual > base_rev
+        ));
+
+        let stale_batch_err = worker_store_a
+            .apply_batch_at_revision(
+                &mut conn_worker,
+                &worker_log_a,
+                &worker_policy,
+                &worker_mutations_a,
+                3,
+                base_rev,
+            )
+            .expect_err("stale L0 batch must be rejected after Forget");
+        assert!(matches!(
+            stale_batch_err,
+            MemoryError::StaleRevision { expected, actual } if expected == base_rev && actual > base_rev
+        ));
+
+        // Clean retry after rejection succeeds and MUST NOT restore seq=0!
+        assert_eq!(
+            worker_store_a
+                .rebuild_index(&mut conn_worker, &worker_log_a)
+                .unwrap(),
+            2
+        );
+        let retried_entries = worker_store_a
+            .rebuild(
+                &mut conn_worker,
+                &worker_log_a,
+                &worker_policy,
+                &worker_mutations_a,
+                3,
+            )
+            .unwrap();
+        assert_eq!(retried_entries.len(), 1);
+        assert_eq!(retried_entries[0].key, "launch_target");
+    });
+
+    // Wait until Worker A has read seq=0 into memory.
+    after_read.wait();
+
+    // Forget seq=0 ("Zenith") in Stream A only.
+    let report_a = store_a
+        .forget_matching(
+            &mut conn_main,
+            &log_a,
+            &[0],
+            |e| e.content.to_lowercase().contains("zenith"),
+            |entry| entry.value.to_lowercase().contains("zenith"),
+        )
+        .unwrap();
+    assert_eq!(report_a.suppressed_seqs, vec![0]);
+    assert_eq!(report_a.purged_cache_entries, 1);
+
+    // Release Worker A to attempt stale publish + clean retry.
+    after_forget.wait();
+    worker.join().expect("worker thread completed cleanly");
+
+    // Checkpoint WAL and close all connections to simulate full restart.
+    conn_main
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(conn_main);
+
+    // Reopen fresh after restart and verify BOTH streams!
+    let conn_reopened = open_wal(&db_path);
+
+    // 1) Stream A's forgotten seq=0 is absent from history, window, search, and cache.
+    let eligible_a = store_a
+        .eligible_events_from(&conn_reopened, &log_a, 0)
+        .unwrap();
+    assert_eq!(
+        eligible_a.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let window_a = store_a
+        .read_eligible_window(&conn_reopened, &log_a, 0, 1)
+        .unwrap();
+    assert_eq!(window_a.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1]);
+    assert!(store_a
+        .search(
+            &conn_reopened,
+            &log_a,
+            &SearchQuery {
+                query: "Zenith buyout 24M".into(),
+                ..SearchQuery::default()
+            }
+        )
+        .unwrap()
+        .is_empty());
+    let entries_a = store_a.entries(&conn_reopened).unwrap();
+    assert_eq!(entries_a.len(), 1);
+    assert_eq!(entries_a[0].key, "launch_target");
+    assert!(entries_a[0].value.contains("Q3 2026"));
+
+    // 2) Stream A's unrelated facts remain searchable and intact.
+    let rust_hits_a = store_a
+        .search(
+            &conn_reopened,
+            &log_a,
+            &SearchQuery {
+                query: "Rust 1.90".into(),
+                ..SearchQuery::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(rust_hits_a.len(), 1);
+    assert_eq!(rust_hits_a[0].event_id, EventId::new("alpha:2"));
+
+    // 3) Stream B (overlapping seq=0 & seq=1!) is 100% UNCHANGED in state, search, and cache!
+    assert_eq!(store_b.state(&conn_reopened).unwrap(), state_b_before);
+    assert!(store_b
+        .suppressed_sequences(&conn_reopened)
+        .unwrap()
+        .is_empty());
+    assert_eq!(store_b.entries(&conn_reopened).unwrap(), entries_b_before);
+    let eligible_b = store_b
+        .eligible_events_from(&conn_reopened, &log_b, 0)
+        .unwrap();
+    assert_eq!(
+        eligible_b.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    let pg_hits_b = store_b
+        .search(
+            &conn_reopened,
+            &log_b,
+            &SearchQuery {
+                query: "Postgres 16".into(),
+                ..SearchQuery::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pg_hits_b.len(), 1);
+    assert_eq!(pg_hits_b[0].event_id, EventId::new("beta:0"));
+    assert!(pg_hits_b[0].excerpt.contains("Postgres 16"));
+
+    // 4) Zero leaked "zenith" bytes remain on disk in the database file.
+    conn_reopened
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(conn_reopened);
+    let raw = std::fs::read(&db_path).unwrap();
+    assert!(!raw
+        .windows(b"zenith".len())
+        .any(|w| w.eq_ignore_ascii_case(b"zenith")));
 }

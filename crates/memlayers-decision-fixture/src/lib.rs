@@ -22,16 +22,19 @@ const DECISION_NAMESPACE: &str = "project_decisions";
 
 const HOST_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS project_threads (
-    seq INTEGER PRIMARY KEY CHECK(seq >= 0),
-    event_id TEXT NOT NULL UNIQUE,
+    stream_id TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK(seq >= 0),
+    event_id TEXT NOT NULL,
     day TEXT NOT NULL,
     author TEXT NOT NULL,
     message TEXT NOT NULL,
-    follow_up TEXT
+    follow_up TEXT,
+    PRIMARY KEY (stream_id, seq),
+    UNIQUE (stream_id, event_id)
 );
 
 CREATE TABLE IF NOT EXISTS project_summary (
-    id INTEGER PRIMARY KEY CHECK(id = 1),
+    stream_id TEXT PRIMARY KEY,
     summary_text TEXT NOT NULL,
     events_covered INTEGER NOT NULL CHECK(events_covered >= 0)
 );
@@ -155,16 +158,21 @@ impl CachePolicy for DecisionCachePolicy {
     }
 }
 
-/// Zero-copy [`EventLog`] directly over `project_threads`.
-struct ProjectThreadLog<'a>(&'a Connection);
+/// Zero-copy [`EventLog`] directly over `project_threads` for one `stream_id`.
+struct ProjectThreadLog<'a> {
+    conn: &'a Connection,
+    stream_id: &'a str,
+}
 
 impl EventLog for ProjectThreadLog<'_> {
     type Error = rusqlite::Error;
 
     fn event_count(&self) -> Result<u64, Self::Error> {
-        let count: i64 = self
-            .0
-            .query_row("SELECT count(*) FROM project_threads", [], |row| row.get(0))?;
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM project_threads WHERE stream_id = ?1",
+            [self.stream_id],
+            |row| row.get(0),
+        )?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
@@ -172,20 +180,23 @@ impl EventLog for ProjectThreadLog<'_> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut stmt = self.0.prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT seq, event_id, day, author, message, follow_up \
-             FROM project_threads WHERE seq >= ?1 ORDER BY seq LIMIT ?2",
+             FROM project_threads WHERE stream_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![start_seq as i64, limit as i64], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
-        })?;
+        let rows = stmt.query_map(
+            params![self.stream_id, start_seq as i64, limit as i64],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )?;
         let mut out = Vec::new();
         for row in rows {
             let (seq, event_id, day, author, message, follow_up) = row?;
@@ -203,11 +214,11 @@ impl EventLog for ProjectThreadLog<'_> {
 
     fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
         let row: Option<(String, String, String, String, Option<String>)> = self
-            .0
+            .conn
             .query_row(
                 "SELECT event_id, day, author, message, follow_up \
-                 FROM project_threads WHERE seq = ?1",
-                [seq as i64],
+                 FROM project_threads WHERE stream_id = ?1 AND seq = ?2",
+                params![self.stream_id, seq as i64],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -233,11 +244,11 @@ impl EventLog for ProjectThreadLog<'_> {
 
     fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
         let row: Option<(i64, String, String, String, Option<String>)> = self
-            .0
+            .conn
             .query_row(
                 "SELECT seq, day, author, message, follow_up \
-                 FROM project_threads WHERE event_id = ?1",
-                [id.as_str()],
+                 FROM project_threads WHERE stream_id = ?1 AND event_id = ?2",
+                params![self.stream_id, id.as_str()],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -296,15 +307,22 @@ impl EventLog for SnapshotLog {
 /// Complete host repository for the minimal Project-Decision Assistant fixture.
 pub struct ProjectDecisionStore {
     conn: Connection,
+    stream_id: String,
     mem: MemoryStore,
 }
 
 impl ProjectDecisionStore {
-    /// Open or create a SQLite database backing both `project_threads` and `memlayers`.
+    /// Open or create a SQLite database backing the default `project_decisions` stream.
     pub fn open(path: &Path) -> Result<Self, MemoryError> {
+        Self::open_stream(path, DECISION_NAMESPACE)
+    }
+
+    /// Open or create a SQLite database scoped to a specific `stream_id` so multiple project
+    /// streams can safely coexist in one SQLite database with overlapping sequence numbers.
+    pub fn open_stream(path: &Path, stream_id: &str) -> Result<Self, MemoryError> {
         let conn = Connection::open(path)?;
         conn.execute_batch(HOST_SCHEMA_SQL)?;
-        let mem = MemoryStore::new(DECISION_NAMESPACE).with_search_policy(
+        let mem = MemoryStore::new(stream_id).with_search_policy(
             SearchPolicy::default()
                 .with_labels("Author", "Notes")
                 .with_max_hits(3)
@@ -312,8 +330,20 @@ impl ProjectDecisionStore {
                 .with_bm25_weights(2.0, 0.5)
                 .with_ordering(SearchOrdering::NewestFirst),
         );
+        let canonical_stream = mem.namespace().to_owned();
         mem.ensure_schema(&conn)?;
-        Ok(Self { conn, mem })
+        Ok(Self {
+            conn,
+            stream_id: canonical_stream,
+            mem,
+        })
+    }
+
+    fn thread_log(&self) -> ProjectThreadLog<'_> {
+        ProjectThreadLog {
+            conn: &self.conn,
+            stream_id: &self.stream_id,
+        }
     }
 
     /// Format stable host event ID (`"dec:<seq>"`).
@@ -322,24 +352,26 @@ impl ProjectDecisionStore {
     }
 
     fn snapshot_log(&self) -> Result<SnapshotLog, MemoryError> {
-        let direct = ProjectThreadLog(&self.conn);
+        let direct = self.thread_log();
         let total = direct.event_count()?;
         let events = direct.read_range(0, usize::try_from(total).unwrap_or(usize::MAX))?;
         Ok(SnapshotLog { events })
     }
 
-    /// Append raw thread messages into the host's L2 `project_threads` table.
+    /// Append raw thread messages into this stream's L2 `project_threads` rows.
     pub fn append_messages(&mut self, messages: &[ThreadMessage]) -> Result<u64, MemoryError> {
-        let mut next_seq = ProjectThreadLog(&self.conn).event_count()?;
+        let mut next_seq = self.thread_log().event_count()?;
+        let stream_id = self.stream_id.clone();
         let tx = self.conn.transaction()?;
         {
             let mut insert = tx.prepare(
-                "INSERT INTO project_threads (seq, event_id, day, author, message, follow_up) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO project_threads (stream_id, seq, event_id, day, author, message, follow_up) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for msg in messages {
                 let id = Self::event_id_for_seq(next_seq);
                 insert.execute(params![
+                    &stream_id,
                     next_seq as i64,
                     id.as_str(),
                     &msg.day,
@@ -354,39 +386,39 @@ impl ProjectDecisionStore {
         Ok(next_seq)
     }
 
-    /// Save a baseline rolling summary (used by the summary-baseline comparison arm).
+    /// Save a baseline rolling summary for this stream.
     pub fn save_summary(&mut self, text: &str, events_covered: u64) -> Result<(), MemoryError> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO project_summary (id, summary_text, events_covered) \
-             VALUES (1, ?1, ?2)",
-            params![text, events_covered as i64],
+            "INSERT OR REPLACE INTO project_summary (stream_id, summary_text, events_covered) \
+             VALUES (?1, ?2, ?3)",
+            params![&self.stream_id, text, events_covered as i64],
         )?;
         Ok(())
     }
 
-    /// Read the baseline summary (raw, for legacy summary baseline arm).
+    /// Read the baseline summary for this stream.
     pub fn raw_summary(&self) -> Result<Option<(String, u64)>, MemoryError> {
         let row: Option<(String, i64)> = self
             .conn
             .query_row(
-                "SELECT summary_text, events_covered FROM project_summary WHERE id = 1",
-                [],
+                "SELECT summary_text, events_covered FROM project_summary WHERE stream_id = ?1",
+                [&self.stream_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         Ok(row.map(|(text, covered)| (text, u64::try_from(covered).unwrap_or(0))))
     }
 
-    /// Read all raw thread messages (used by the baseline arm).
+    /// Read all raw thread messages for this stream.
     pub fn raw_messages(&self) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = ProjectThreadLog(&self.conn);
+        let log = self.thread_log();
         let total = log.event_count()?;
         Ok(log.read_range(0, usize::try_from(total).unwrap_or(usize::MAX))?)
     }
 
     /// Read eligible L2 events starting at `from_seq` (suppression enforced in code).
     pub fn eligible_events_from(&self, from_seq: u64) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = ProjectThreadLog(&self.conn);
+        let log = self.thread_log();
         self.mem.eligible_events_from(&self.conn, &log, from_seq)
     }
 
@@ -396,9 +428,36 @@ impl ProjectDecisionStore {
         center_seq: u64,
         radius: usize,
     ) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = ProjectThreadLog(&self.conn);
+        let log = self.thread_log();
         self.mem
             .read_eligible_window(&self.conn, &log, center_seq, radius)
+    }
+
+    /// Return all authoritative pinned ADRs stored in this stream (so both comparison arms
+    /// receive identical authoritative policy records).
+    pub fn pinned_adrs(&self) -> Result<Vec<CacheEntry>, MemoryError> {
+        Ok(self
+            .mem
+            .entries(&self.conn)?
+            .into_iter()
+            .filter(|e| e.pinned)
+            .collect())
+    }
+
+    /// Render authoritative pinned ADRs in a consistent Markdown section.
+    pub fn render_pinned_adrs(&self) -> Result<String, MemoryError> {
+        let pinned = self.pinned_adrs()?;
+        if pinned.is_empty() {
+            return Ok(String::new());
+        }
+        let mut out = String::from("## Authoritative policy records (locked ADRs)\n");
+        for entry in pinned {
+            out.push_str(&format!(
+                "- [{} | {} | {} | locked ADR] {}\n",
+                entry.category, entry.key, entry.effective_at, entry.value
+            ));
+        }
+        Ok(out)
     }
 
     /// Rebuild L1 FTS5 index strictly over currently eligible `project_threads` rows.
@@ -414,7 +473,7 @@ impl ProjectDecisionStore {
         from_date: Option<String>,
         to_date: Option<String>,
     ) -> Result<Vec<SearchHit>, MemoryError> {
-        let log = ProjectThreadLog(&self.conn);
+        let log = self.thread_log();
         self.mem.search(
             &self.conn,
             &log,
@@ -490,7 +549,7 @@ impl ProjectDecisionStore {
 
     /// Read current L0 snapshot (entries + explicit freshness).
     pub fn snapshot(&self) -> Result<ViewSnapshot, MemoryError> {
-        let log = ProjectThreadLog(&self.conn);
+        let log = self.thread_log();
         self.mem.snapshot(&self.conn, &log)
     }
 
@@ -516,7 +575,7 @@ impl ProjectDecisionStore {
 
     /// Clear all project memory before current log end (retains raw table, blocks model use).
     pub fn clear_memory(&mut self) -> Result<SuppressionReport, MemoryError> {
-        let total = ProjectThreadLog(&self.conn).event_count()?;
+        let total = self.thread_log().event_count()?;
         self.mem.clear_before(&mut self.conn, total)
     }
 

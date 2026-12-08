@@ -355,7 +355,9 @@ fn effortline_renderer() -> MarkdownViewRenderer {
 fn map_mem_error(err: MemoryError) -> LibraryError {
     match err {
         MemoryError::Database(db_err) => LibraryError::Database(db_err),
-        MemoryError::HostLog(_) | MemoryError::CorruptState => LibraryError::Incomplete,
+        MemoryError::HostLog(_) | MemoryError::CorruptState | MemoryError::StaleRevision { .. } => {
+            LibraryError::Incomplete
+        }
     }
 }
 

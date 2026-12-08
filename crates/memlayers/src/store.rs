@@ -13,13 +13,15 @@ use crate::search::{
 };
 use crate::suppression::{Eligibility, LayerState, SuppressionReport};
 use crate::MemoryError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, HashSet};
 
 /// Default view namespace when a host keeps a single L0 materialized view.
 pub const DEFAULT_NAMESPACE: &str = "default";
 
-const SCHEMA_SQL: &str = "
+const MAX_REBUILD_RETRIES: usize = 4;
+
+const SHARED_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS memlayers_state (
     namespace TEXT PRIMARY KEY,
     clear_before_seq INTEGER NOT NULL CHECK(clear_before_seq >= 0),
@@ -30,16 +32,9 @@ CREATE TABLE IF NOT EXISTS memlayers_state (
 );
 
 CREATE TABLE IF NOT EXISTS memlayers_suppressed (
-    seq INTEGER PRIMARY KEY CHECK(seq >= 0)
-);
-
--- Contentless FTS5 index: stores only inverted tokens and rowid (= L2 seq).
--- Host transcripts are NEVER duplicated in SQLite; every hit hydrates verbatim from EventLog.
-CREATE VIRTUAL TABLE IF NOT EXISTS memlayers_fts USING fts5(
-    primary_text,
-    secondary_text,
-    content='',
-    tokenize='porter unicode61'
+    namespace TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK(seq >= 0),
+    PRIMARY KEY (namespace, seq)
 );
 
 CREATE TABLE IF NOT EXISTS memlayers_l0_entries (
@@ -59,6 +54,66 @@ CREATE TABLE IF NOT EXISTS memlayers_l0_entries (
     PRIMARY KEY (namespace, entry_key)
 );
 ";
+
+/// Deterministic, SQL-safe, per-stream contentless FTS5 virtual table identifier.
+/// Every character is guaranteed to be ASCII `[a-z0-9_]`.
+fn fts_table_name(namespace: &str) -> String {
+    let clean: String = namespace
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let base = if clean.is_empty() {
+        DEFAULT_NAMESPACE.to_owned()
+    } else {
+        clean
+    };
+    if base.len() <= 48 {
+        format!("memlayers_fts_{base}")
+    } else {
+        let hash = fnv1a_64(namespace.as_bytes());
+        format!("memlayers_fts_{}_{hash:016x}", &base[..32])
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Snapshot of eligible L2 events captured before publishing an L1 FTS5 index rebuild.
+///
+/// Pairing [`MemoryStore::begin_index_rebuild`] with [`MemoryStore::commit_index_rebuild`]
+/// allows background or concurrent rebuilds to be fenced against [`LayerState::view_revision`]:
+/// if a `Clear`, `Forget`, or competing write advances the stream's revision in between,
+/// [`MemoryStore::commit_index_rebuild`] rejects publication with [`MemoryError::StaleRevision`].
+#[derive(Debug, Clone)]
+pub struct PreparedIndexRebuild {
+    namespace: String,
+    base_revision: i64,
+    events: Vec<EventRecord>,
+}
+
+impl PreparedIndexRebuild {
+    /// Stream namespace this rebuild was prepared for.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// Stream `view_revision` observed when L2 events were read.
+    pub fn base_revision(&self) -> i64 {
+        self.base_revision
+    }
+
+    /// Number of eligible events captured in this snapshot.
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+}
 
 /// Entry point for all three-layer memory mechanics over a host-provided SQLite (or SQLCipher)
 /// connection.
@@ -104,9 +159,21 @@ impl MemoryStore {
         &self.namespace
     }
 
-    /// Ensure the `memlayers_*` schema and namespace state row exist inside `conn`.
+    fn fts_table(&self) -> String {
+        fts_table_name(&self.namespace)
+    }
+
+    /// Ensure the shared `memlayers_*` tables, this stream's isolated contentless FTS5 table,
+    /// and this stream's state row exist inside `conn`.
     pub fn ensure_schema(&self, conn: &Connection) -> Result<(), MemoryError> {
-        conn.execute_batch(SCHEMA_SQL)?;
+        conn.execute_batch(SHARED_SCHEMA_SQL)?;
+        let fts = self.fts_table();
+        let create_fts = format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS {fts} USING fts5(\
+                primary_text, secondary_text, content='', tokenize='porter unicode61'\
+             );"
+        );
+        conn.execute_batch(&create_fts)?;
         conn.execute(
             "INSERT OR IGNORE INTO memlayers_state \
              (namespace, clear_before_seq, projected_through_seq, view_revision, projection_failures, last_failure_reason) \
@@ -121,9 +188,9 @@ impl MemoryStore {
         read_state(conn, &self.namespace)
     }
 
-    /// Read all suppressed sequences currently persisted (integer indices only).
+    /// Read all suppressed sequences currently persisted for this stream (integer indices only).
     pub fn suppressed_sequences(&self, conn: &Connection) -> Result<HashSet<u64>, MemoryError> {
-        suppressed_set(conn)
+        suppressed_set(conn, &self.namespace)
     }
 
     /// Return true if sequence `seq` is currently eligible for model use.
@@ -189,35 +256,77 @@ impl MemoryStore {
             .collect())
     }
 
-    // --- L1: Contentless FTS5 indexing & bounded search ---
+    // --- L1: Stream-isolated contentless FTS5 indexing & bounded search ---
 
-    /// Rebuild the contentless FTS5 index strictly from currently eligible L2 events.
+    /// Read currently eligible L2 events for this stream along with its `view_revision` fence,
+    /// preparing an index rebuild that [`Self::commit_index_rebuild`] will reject if the stream
+    /// changes before publication.
+    pub fn begin_index_rebuild<L: EventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+    ) -> Result<PreparedIndexRebuild, MemoryError> {
+        let state = read_state(conn, &self.namespace)?;
+        let eligible = self.eligible_events_from(conn, log, 0)?;
+        Ok(PreparedIndexRebuild {
+            namespace: self.namespace.clone(),
+            base_revision: state.view_revision,
+            events: eligible,
+        })
+    }
+
+    /// Atomically publish a prepared L1 index rebuild for this stream inside an `IMMEDIATE`
+    /// transaction. Rejects publication with [`MemoryError::StaleRevision`] if the stream's
+    /// `view_revision` advanced after [`Self::begin_index_rebuild`] read L2.
+    pub fn commit_index_rebuild(
+        &self,
+        conn: &mut Connection,
+        prepared: &PreparedIndexRebuild,
+    ) -> Result<usize, MemoryError> {
+        if prepared.namespace != self.namespace {
+            return Err(MemoryError::CorruptState);
+        }
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let fts = self.fts_table();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_state(&tx, &self.namespace)?;
+        if current.view_revision != prepared.base_revision {
+            return Err(MemoryError::StaleRevision {
+                expected: prepared.base_revision,
+                actual: current.view_revision,
+            });
+        }
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let indexed = write_fts_entries(&tx, &fts, &prepared.events, &eligibility)?;
+        tx.execute(
+            "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
+            params![&self.namespace, current.view_revision + 1],
+        )?;
+        tx.commit()?;
+        Ok(indexed)
+    }
+
+    /// Rebuild this stream's contentless FTS5 index strictly from currently eligible L2 events.
+    /// Automatically retries if a concurrent write advances `view_revision` mid-rebuild.
     /// Returns the number of indexed events.
     pub fn rebuild_index<L: EventLog>(
         &self,
         conn: &mut Connection,
         log: &L,
     ) -> Result<usize, MemoryError> {
-        let eligible = self.eligible_events_from(conn, log, 0)?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO memlayers_fts(memlayers_fts) VALUES('delete-all')",
-            [],
-        )?;
-        let mut indexed = 0usize;
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO memlayers_fts(rowid, primary_text, secondary_text) VALUES (?1, ?2, ?3)",
-            )?;
-            for event in &eligible {
-                let rowid = i64::try_from(event.seq).map_err(|_| MemoryError::CorruptState)?;
-                let secondary = event.secondary_content.as_deref().unwrap_or("");
-                insert.execute(params![rowid, event.content, secondary])?;
-                indexed += 1;
+        for attempt in 0..MAX_REBUILD_RETRIES {
+            let prepared = self.begin_index_rebuild(conn, log)?;
+            match self.commit_index_rebuild(conn, &prepared) {
+                Ok(count) => return Ok(count),
+                Err(MemoryError::StaleRevision { expected, actual }) => {
+                    if attempt + 1 == MAX_REBUILD_RETRIES {
+                        return Err(MemoryError::StaleRevision { expected, actual });
+                    }
+                }
+                Err(err) => return Err(err),
             }
         }
-        tx.commit()?;
-        Ok(indexed)
+        Err(MemoryError::CorruptState)
     }
 
     /// Bounded read-only L1 search over eligible L2 events.
@@ -313,13 +422,15 @@ impl MemoryStore {
         // Fetch a bounded candidate pool so post-filtering by timestamp/role/suppression still
         // yields up to `limit` hits cleanly without unbounded scans.
         let sql_limit = ((limit + eligibility.suppressed.len()) * 4).max(24) as i64;
-        let mut stmt = conn.prepare(
-            "SELECT rowid FROM memlayers_fts \
-             WHERE memlayers_fts MATCH ?1 \
+        let fts = self.fts_table();
+        let sql = format!(
+            "SELECT rowid FROM {fts} \
+             WHERE {fts} MATCH ?1 \
                AND rowid >= ?2 \
-             ORDER BY bm25(memlayers_fts, ?3, ?4), rowid DESC \
-             LIMIT ?5",
-        )?;
+             ORDER BY bm25({fts}, ?3, ?4), rowid DESC \
+             LIMIT ?5"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
             params![
                 fts_expr,
@@ -413,15 +524,17 @@ impl MemoryStore {
 
     // --- Suppression: Clear & Forget (zero tombstones persisted) ---
 
-    /// Clear all history strictly before `clear_before_seq` (typically `log.event_count()`),
-    /// purging L1 FTS5 and L0 entries atomically and advancing `projected_through_seq`.
+    /// Clear all history strictly before `clear_before_seq` (typically `log.event_count()`) for
+    /// this stream only, purging its L1 FTS5 and L0 entries atomically and advancing
+    /// `projected_through_seq`. Other streams in the same SQLite database are untouched.
     pub fn clear_before(
         &self,
         conn: &mut Connection,
         clear_before_seq: u64,
     ) -> Result<SuppressionReport, MemoryError> {
         conn.execute_batch("PRAGMA secure_delete = ON;")?;
-        let tx = conn.transaction()?;
+        let fts = self.fts_table();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let clear_i64 = i64::try_from(clear_before_seq).map_err(|_| MemoryError::CorruptState)?;
         let purged_cache_entries = tx.execute(
             "DELETE FROM memlayers_l0_entries WHERE namespace = ?1",
@@ -437,10 +550,8 @@ impl MemoryStore {
              WHERE namespace = ?1",
             params![&self.namespace, clear_i64],
         )?;
-        tx.execute(
-            "INSERT INTO memlayers_fts(memlayers_fts) VALUES('delete-all')",
-            [],
-        )?;
+        let clear_fts = format!("INSERT INTO {fts}({fts}) VALUES('delete-all')");
+        tx.execute(&clear_fts, [])?;
         let new_clear = read_state(&tx, &self.namespace)?.clear_before_seq;
         tx.commit()?;
         Ok(SuppressionReport {
@@ -450,7 +561,8 @@ impl MemoryStore {
         })
     }
 
-    /// Suppress specific named event sequences across L2 reads, L1 search/rebuilds, and L0 views.
+    /// Suppress specific named event sequences for this stream across L2 reads, L1
+    /// search/rebuilds, and L0 views.
     pub fn forget_sequences<L: EventLog>(
         &self,
         conn: &mut Connection,
@@ -460,9 +572,12 @@ impl MemoryStore {
         self.forget_matching(conn, log, sequences, |_| false, |_| false)
     }
 
-    /// Suppress named sequences plus any additional L2 events matched by a transient
-    /// `event_predicate` (evaluated once at forget time; **zero tombstones persisted**), purge
-    /// L0 entries citing suppressed events or matched by `entry_predicate`, and rebuild FTS5.
+    /// Suppress named sequences for this stream plus any additional L2 events matched by a
+    /// transient `event_predicate` (evaluated once at forget time; **zero tombstones persisted**),
+    /// purge L0 entries citing suppressed events or matched by `entry_predicate`, and atomically
+    /// rebuild this stream's FTS5 index inside one `IMMEDIATE` transaction.
+    ///
+    /// Other streams sharing the same SQLite database are completely unaffected.
     pub fn forget_matching<L, FE, FC>(
         &self,
         conn: &mut Connection,
@@ -479,16 +594,17 @@ impl MemoryStore {
         let total = log
             .event_count()
             .map_err(|err| MemoryError::HostLog(err.to_string()))?;
-        let mut to_suppress: Vec<u64> = named_sequences.to_vec();
-        if total > 0 {
+        let all = if total > 0 {
             let count = usize::try_from(total).unwrap_or(usize::MAX);
-            let all = log
-                .read_range(0, count)
-                .map_err(|err| MemoryError::HostLog(err.to_string()))?;
-            for event in &all {
-                if event_predicate(event) && !to_suppress.contains(&event.seq) {
-                    to_suppress.push(event.seq);
-                }
+            log.read_range(0, count)
+                .map_err(|err| MemoryError::HostLog(err.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut to_suppress: Vec<u64> = named_sequences.to_vec();
+        for event in &all {
+            if event_predicate(event) && !to_suppress.contains(&event.seq) {
+                to_suppress.push(event.seq);
             }
         }
         to_suppress.sort_unstable();
@@ -497,53 +613,53 @@ impl MemoryStore {
         // Collect stable EventIds for the suppressed sequences so L0 citations can be purged.
         let mut suppressed_ids = HashSet::new();
         for &seq in &to_suppress {
-            if let Some(event) = log
-                .get_by_seq(seq)
-                .map_err(|err| MemoryError::HostLog(err.to_string()))?
+            if let Some(event) = all
+                .iter()
+                .find(|e| e.seq == seq)
+                .cloned()
+                .or_else(|| log.get_by_seq(seq).ok().flatten())
             {
                 suppressed_ids.insert(event.id);
             }
         }
 
-        let purged_cache_entries;
-        let clear_before_seq;
         conn.execute_batch("PRAGMA secure_delete = ON;")?;
-        {
-            let tx = conn.transaction()?;
-            for &seq in &to_suppress {
-                let seq_i64 = i64::try_from(seq).map_err(|_| MemoryError::CorruptState)?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO memlayers_suppressed (seq) VALUES (?1)",
-                    [seq_i64],
-                )?;
-            }
-
-            let existing = read_l0_entries(&tx, &self.namespace)?;
-            let mut purged = 0usize;
-            for entry in existing {
-                let cites_suppressed = entry
-                    .source_ids
-                    .iter()
-                    .any(|id| suppressed_ids.contains(id));
-                if (!entry.pinned && cites_suppressed) || entry_predicate(&entry) {
-                    tx.execute(
-                        "DELETE FROM memlayers_l0_entries WHERE namespace = ?1 AND entry_key = ?2",
-                        params![&self.namespace, &entry.key],
-                    )?;
-                    purged += 1;
-                }
-            }
-            purged_cache_entries = purged;
-
+        let fts = self.fts_table();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for &seq in &to_suppress {
+            let seq_i64 = i64::try_from(seq).map_err(|_| MemoryError::CorruptState)?;
             tx.execute(
-                "UPDATE memlayers_state SET view_revision = view_revision + 1 WHERE namespace = ?1",
-                [&self.namespace],
+                "INSERT OR IGNORE INTO memlayers_suppressed (namespace, seq) VALUES (?1, ?2)",
+                params![&self.namespace, seq_i64],
             )?;
-            clear_before_seq = read_state(&tx, &self.namespace)?.clear_before_seq;
-            tx.commit()?;
         }
 
-        self.rebuild_index(conn, log)?;
+        let existing = read_l0_entries(&tx, &self.namespace)?;
+        let mut purged_cache_entries = 0usize;
+        for entry in existing {
+            let cites_suppressed = entry
+                .source_ids
+                .iter()
+                .any(|id| suppressed_ids.contains(id));
+            if (!entry.pinned && cites_suppressed) || entry_predicate(&entry) {
+                tx.execute(
+                    "DELETE FROM memlayers_l0_entries WHERE namespace = ?1 AND entry_key = ?2",
+                    params![&self.namespace, &entry.key],
+                )?;
+                purged_cache_entries += 1;
+            }
+        }
+
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let _ = write_fts_entries(&tx, &fts, &all, &eligibility)?;
+
+        tx.execute(
+            "UPDATE memlayers_state SET view_revision = view_revision + 1 WHERE namespace = ?1",
+            [&self.namespace],
+        )?;
+        let clear_before_seq = read_state(&tx, &self.namespace)?.clear_before_seq;
+        tx.commit()?;
+
         Ok(SuppressionReport {
             clear_before_seq,
             suppressed_seqs: to_suppress,
@@ -606,7 +722,7 @@ impl MemoryStore {
         reason: impl Into<String>,
     ) -> Result<RefreshOutcome, MemoryError> {
         let reason_str = reason.into();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE memlayers_state \
              SET projection_failures = projection_failures + 1, \
@@ -632,9 +748,10 @@ impl MemoryStore {
         policy: &P,
         mutation: &CacheMutation,
     ) -> Result<i64, MemoryError> {
-        let state = read_state(conn, &self.namespace)?;
-        let eligibility = load_eligibility(conn, &self.namespace)?;
-        let current_entries = read_l0_entries(conn, &self.namespace)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = read_state(&tx, &self.namespace)?;
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let current_entries = read_l0_entries(&tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = current_entries
             .into_iter()
             .map(|e| (e.key.clone(), e))
@@ -643,7 +760,6 @@ impl MemoryStore {
         let next_rev = state.view_revision + 1;
         apply_single_mutation(log, policy, &eligibility, mutation, next_rev, &mut by_key)?;
 
-        let tx = conn.transaction()?;
         write_l0_entries(&tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
@@ -653,12 +769,10 @@ impl MemoryStore {
         Ok(next_rev)
     }
 
-    /// Atomically apply an incremental batch of host-proposed L0 mutations up to `batch_end_seq`:
-    /// - Enforces suppression eligibility in code before any policy hook sees a mutation.
-    /// - Runs [`CachePolicy::admit`], [`CachePolicy::resolve_conflict`],
-    ///   [`CachePolicy::evaluate_invalidation`], and [`CachePolicy::verify_source`].
-    /// - Commits updated entries, advances `projected_through_seq`, and resets
-    ///   `projection_failures` to `0` in one SQLite transaction.
+    /// Atomically apply an incremental batch of host-proposed L0 mutations up to `batch_end_seq`.
+    /// Convenience wrapper over [`Self::apply_batch_at_revision`] using the stream's current
+    /// revision. Callers that run slow extraction after reading L2 should pass the revision
+    /// captured *before* reading L2 to [`Self::apply_batch_at_revision`].
     pub fn apply_batch<L: EventLog, P: CachePolicy>(
         &self,
         conn: &mut Connection,
@@ -667,15 +781,59 @@ impl MemoryStore {
         mutations: &[CacheMutation],
         batch_end_seq: u64,
     ) -> Result<RefreshOutcome, MemoryError> {
-        let state = read_state(conn, &self.namespace)?;
-        let eligibility = load_eligibility(conn, &self.namespace)?;
-        let batch_events = self
-            .eligible_events_from(conn, log, state.projected_through_seq)?
-            .into_iter()
-            .filter(|e| e.seq < batch_end_seq)
-            .collect::<Vec<_>>();
+        let expected_revision = read_state(conn, &self.namespace)?.view_revision;
+        self.apply_batch_at_revision(
+            conn,
+            log,
+            policy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )
+    }
 
-        let current_entries = read_l0_entries(conn, &self.namespace)?;
+    /// Revision-fenced version of [`Self::apply_batch`].
+    ///
+    /// Opens an `IMMEDIATE` transaction, verifies `view_revision == expected_revision` (failing
+    /// with [`MemoryError::StaleRevision`] if a concurrent `Clear`, `Forget`, or write happened
+    /// since L2 was read), enforces suppression eligibility inside the transaction, runs
+    /// [`CachePolicy`] hooks, and commits atomically.
+    pub fn apply_batch_at_revision<L: EventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+        expected_revision: i64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = read_state(&tx, &self.namespace)?;
+        if state.view_revision != expected_revision {
+            return Err(MemoryError::StaleRevision {
+                expected: expected_revision,
+                actual: state.view_revision,
+            });
+        }
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let total = log
+            .event_count()
+            .map_err(|err| MemoryError::HostLog(err.to_string()))?;
+        let start = state
+            .projected_through_seq
+            .max(eligibility.clear_before_seq);
+        let batch_events = if start < total {
+            let remaining = usize::try_from(total - start).unwrap_or(usize::MAX);
+            log.read_range(start, remaining)
+                .map_err(|err| MemoryError::HostLog(err.to_string()))?
+                .into_iter()
+                .filter(|e| eligibility.is_eligible(e.seq) && e.seq < batch_end_seq)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
+        let current_entries = read_l0_entries(&tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = current_entries
             .into_iter()
             .map(|e| (e.key.clone(), e))
@@ -734,7 +892,6 @@ impl MemoryStore {
         let new_projected = state.projected_through_seq.max(batch_end_seq);
         let projected_i64 = i64::try_from(new_projected).map_err(|_| MemoryError::CorruptState)?;
 
-        let tx = conn.transaction()?;
         write_l0_entries(&tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state \
@@ -768,6 +925,7 @@ impl MemoryStore {
 
     /// Atomically rebuild this L0 view from scratch, preserving `pinned` entries (unless removed
     /// by policy or suppression) and re-applying `mutations` up to `projected_through_seq`.
+    /// Convenience wrapper over [`Self::rebuild_at_revision`] using the stream's current revision.
     pub fn rebuild<L: EventLog, P: CachePolicy>(
         &self,
         conn: &mut Connection,
@@ -776,12 +934,43 @@ impl MemoryStore {
         mutations: &[CacheMutation],
         projected_through_seq: u64,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
-        let state = read_state(conn, &self.namespace)?;
-        let eligibility = load_eligibility(conn, &self.namespace)?;
+        let expected_revision = read_state(conn, &self.namespace)?.view_revision;
+        self.rebuild_at_revision(
+            conn,
+            log,
+            policy,
+            mutations,
+            projected_through_seq,
+            expected_revision,
+        )
+    }
+
+    /// Revision-fenced version of [`Self::rebuild`].
+    ///
+    /// Rejects publication with [`MemoryError::StaleRevision`] if the stream's `view_revision`
+    /// changed after the caller read L2 to build `mutations`.
+    pub fn rebuild_at_revision<L: EventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        projected_through_seq: u64,
+        expected_revision: i64,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = read_state(&tx, &self.namespace)?;
+        if state.view_revision != expected_revision {
+            return Err(MemoryError::StaleRevision {
+                expected: expected_revision,
+                actual: state.view_revision,
+            });
+        }
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
         let next_rev = state.view_revision + 1;
 
         // Seed with pinned entries that survive rebuilds.
-        let mut by_key: BTreeMap<String, CacheEntry> = read_l0_entries(conn, &self.namespace)?
+        let mut by_key: BTreeMap<String, CacheEntry> = read_l0_entries(&tx, &self.namespace)?
             .into_iter()
             .filter(|e| e.pinned)
             .map(|e| (e.key.clone(), e))
@@ -797,7 +986,6 @@ impl MemoryStore {
         let new_projected = projected_through_seq.max(state.clear_before_seq);
         let projected_i64 = i64::try_from(new_projected).map_err(|_| MemoryError::CorruptState)?;
 
-        let tx = conn.transaction()?;
         write_l0_entries(&tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state \
@@ -824,9 +1012,10 @@ impl MemoryStore {
         log: &L,
         policy: &P,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
-        let state = read_state(conn, &self.namespace)?;
-        let eligibility = load_eligibility(conn, &self.namespace)?;
-        let existing = read_l0_entries(conn, &self.namespace)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = read_state(&tx, &self.namespace)?;
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let existing = read_l0_entries(&tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = existing
             .iter()
             .cloned()
@@ -836,14 +1025,13 @@ impl MemoryStore {
         let next_rev = state.view_revision + 1;
         let changed = verify_map_in_place(log, policy, &eligibility, next_rev, &mut by_key)?;
         if changed {
-            let tx = conn.transaction()?;
             write_l0_entries(&tx, &self.namespace, &by_key)?;
             tx.execute(
                 "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
                 params![&self.namespace, next_rev],
             )?;
-            tx.commit()?;
         }
+        tx.commit()?;
         let mut out: Vec<CacheEntry> = by_key.into_values().collect();
         out.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.key.cmp(&b.key)));
         Ok(out)
@@ -1136,9 +1324,33 @@ fn read_state(conn: &Connection, namespace: &str) -> Result<LayerState, MemoryEr
     })
 }
 
-fn suppressed_set(conn: &Connection) -> Result<HashSet<u64>, MemoryError> {
-    let mut stmt = conn.prepare("SELECT seq FROM memlayers_suppressed")?;
-    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+fn write_fts_entries(
+    conn: &Connection,
+    fts_table: &str,
+    events: &[EventRecord],
+    eligibility: &Eligibility,
+) -> Result<usize, MemoryError> {
+    let delete_sql = format!("INSERT INTO {fts_table}({fts_table}) VALUES('delete-all')");
+    conn.execute(&delete_sql, [])?;
+    let insert_sql =
+        format!("INSERT INTO {fts_table}(rowid, primary_text, secondary_text) VALUES (?1, ?2, ?3)");
+    let mut insert = conn.prepare(&insert_sql)?;
+    let mut indexed = 0usize;
+    for event in events {
+        if !eligibility.is_eligible(event.seq) {
+            continue;
+        }
+        let rowid = i64::try_from(event.seq).map_err(|_| MemoryError::CorruptState)?;
+        let secondary = event.secondary_content.as_deref().unwrap_or("");
+        insert.execute(params![rowid, event.content, secondary])?;
+        indexed += 1;
+    }
+    Ok(indexed)
+}
+
+fn suppressed_set(conn: &Connection, namespace: &str) -> Result<HashSet<u64>, MemoryError> {
+    let mut stmt = conn.prepare("SELECT seq FROM memlayers_suppressed WHERE namespace = ?1")?;
+    let rows = stmt.query_map([namespace], |row| row.get::<_, i64>(0))?;
     let mut out = HashSet::new();
     for row in rows {
         out.insert(u64::try_from(row?).map_err(|_| MemoryError::CorruptState)?);
@@ -1148,7 +1360,7 @@ fn suppressed_set(conn: &Connection) -> Result<HashSet<u64>, MemoryError> {
 
 fn load_eligibility(conn: &Connection, namespace: &str) -> Result<Eligibility, MemoryError> {
     let state = read_state(conn, namespace)?;
-    let suppressed = suppressed_set(conn)?;
+    let suppressed = suppressed_set(conn, namespace)?;
     Ok(Eligibility {
         clear_before_seq: state.clear_before_seq,
         suppressed,

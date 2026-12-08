@@ -27,7 +27,7 @@ pub use search::{
     FieldFilter, MatchedField, SearchHit, SearchOrdering, SearchPolicy, SearchQuery,
     DEFAULT_MAX_EXCERPT_CHARS, DEFAULT_MAX_SEARCH_HITS,
 };
-pub use store::{MemoryStore, DEFAULT_NAMESPACE};
+pub use store::{MemoryStore, PreparedIndexRebuild, DEFAULT_NAMESPACE};
 pub use suppression::{LayerState, SuppressionReport};
 
 use std::fmt;
@@ -41,6 +41,9 @@ pub enum MemoryError {
     HostLog(String),
     /// Persisted internal state failed integrity or bounds conversion.
     CorruptState,
+    /// Optimistic concurrency check failed: the stream's view or suppression state changed
+    /// between reading L2 and publishing a cache/index update. Callers should re-read and retry.
+    StaleRevision { expected: i64, actual: i64 },
 }
 
 impl fmt::Display for MemoryError {
@@ -49,6 +52,10 @@ impl fmt::Display for MemoryError {
             Self::Database(err) => write!(f, "memlayers database error: {err}"),
             Self::HostLog(msg) => write!(f, "host event log error: {msg}"),
             Self::CorruptState => write!(f, "corrupt memlayers state"),
+            Self::StaleRevision { expected, actual } => write!(
+                f,
+                "stale memlayers revision: expected {expected}, actual {actual}"
+            ),
         }
     }
 }

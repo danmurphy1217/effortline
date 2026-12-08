@@ -5,8 +5,9 @@ A small, standalone, local-first three-layer memory framework for LLM applicatio
 `memlayers` owns **the mechanics**, not your application's domain judgment:
 
 - **L2 — Original Event Log (`EventLog`):** A read-only interface over your host application's existing append-only store, with stable `EventId`s, monotonic sequence numbers (`seq`), timestamps, and bounded reads. Your host app keeps ownership of its schema and encryption without duplicating transcripts.
-- **L1 — Bounded Search (`SearchPolicy`, SQLite contentless FTS5):** One working backend built on SQLite contentless FTS5 (`content=''`, `tokenize='porter unicode61'`). Stores only index terms and sequence pointers — never copies raw transcripts — and returns bounded, dated excerpts with stable `EventId`s hydrated from L2.
+- **L1 — Bounded Search (`SearchPolicy`, stream-isolated SQLite contentless FTS5):** One working backend built on per-stream SQLite contentless FTS5 tables (`content=''`, `tokenize='porter unicode61'`). Stores only index terms and sequence pointers — never copies raw transcripts — and returns bounded, dated excerpts with stable `EventId`s hydrated from L2.
 - **L0 — Source-Linked Materialized Views (`CachePolicy`, `DefaultCachePolicy`, `MarkdownViewRenderer`):** Atomic incremental batch updates and full rebuilds, pluggable admission/conflict/invalidation/verification policies, explicit authority levels (e.g. `Authority::DERIVED` vs. `Authority::PINNED`), and explicit `CacheFreshness` staleness notices whenever a refresh fails or falls behind L2.
+- **Stream Isolation & Optimistic Revision Fencing:** Suppression (`memlayers_suppressed(namespace, seq)`), search (`memlayers_fts_<ns>`), cache (`memlayers_l0_entries`), and progress state (`memlayers_state`) are all scoped to the stream namespace so multiple streams can safely share one SQLite database with overlapping sequence numbers. Publication APIs (`commit_index_rebuild`, `apply_batch_at_revision`, `rebuild_at_revision`) run in `BEGIN IMMEDIATE` transactions and reject stale work built against an outdated `view_revision` with `MemoryError::StaleRevision` (and `rebuild_index` retries automatically).
 - **Code-Enforced Clear / Forget:** The host defines what Clear/Forget covers; `memlayers` enforces that suppression across every model-facing L2 read, L1 search/rebuild, and L0 refresh/rebuild, using `PRAGMA secure_delete = ON` and persisting zero deleted-term tombstones.
 
 `memlayers` has **zero** dependencies on Effortline, LLM runtimes, or domain concepts (enforced by automated tests in [`tests/dependency_isolation.rs`](tests/dependency_isolation.rs)).
@@ -22,7 +23,7 @@ Applications control exactly what lands in L0, how conflicts resolve, how entrie
 Use the builder when your domain fits standard allow-listed categories, authority precedence, and lexical source grounding:
 
 ```rust
-use memlayers::{DefaultCachePolicy, MarkdownViewRenderer, MemoryStore, SearchOrdering, SearchPolicy};
+use memlayers::{DefaultCachePolicy, MemoryStore, SearchOrdering, SearchPolicy};
 
 let policy = DefaultCachePolicy::new()
     .allow_categories(["decision", "owner", "deadline", "constraint"])
@@ -30,7 +31,7 @@ let policy = DefaultCachePolicy::new()
     .require_source_verification(true) // ground derived values against cited L2 events
     .with_lexical_grounding(1, 3);
 
-let store = MemoryStore::new("my_app")
+let store = MemoryStore::new("my_project_stream")
     .with_search_policy(
         SearchPolicy::default()
             .with_labels("Author", "Notes")
@@ -70,7 +71,7 @@ impl CachePolicy for DecisionCachePolicy {
         existing: &CacheEntry,
         batch_events: &[EventRecord],
     ) -> InvalidationDecision {
-        // Deterministically resolve active deploy-freeze constraints when a thread lifts the freeze
+        // Deterministically resolve active freeze constraints when a thread lifts the freeze
         if existing.category == "constraint"
             && !existing.pinned
             && existing.value.to_lowercase().contains("freeze")
@@ -85,7 +86,6 @@ impl CachePolicy for DecisionCachePolicy {
     }
 
     fn verify_source(&self, entry: &CacheEntry, sources: &[EventRecord]) -> SourceVerification {
-        // Check that derived entries are still supported by eligible L2 sources
         if entry.pinned || !sources.is_empty() {
             SourceVerification::Verified
         } else {
@@ -95,9 +95,10 @@ impl CachePolicy for DecisionCachePolicy {
 }
 ```
 
-### 3. Explicit Staleness & Prompt Rendering
+### 3. Revision-Fenced Rebuilds & Explicit Staleness
 
-When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projected_through_seq < latest_eligible_seq`), `store.snapshot(&conn, &log)` returns a `ViewSnapshot` with `freshness: CacheFreshness::Stale { .. }`. `MarkdownViewRenderer` renders an explicit staleness banner (and `[unverified]` markers for any entry that failed `verify_source`) so the host prompt tells the model to verify via L1 search or acknowledge uncertainty instead of presenting stale cache entries as current.
+- **Concurrent Forget/Rebuild safety:** Background index/cache rebuilds capture `base_revision` (via `begin_index_rebuild` or `state(&conn)?.view_revision`) before reading L2 and publish via `commit_index_rebuild` / `apply_batch_at_revision` / `rebuild_at_revision`. If `Clear` or `Forget` advances the stream's revision in between, publication is rejected with `MemoryError::StaleRevision` so forgotten data can never be resurrected.
+- **Explicit staleness:** When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projected_through_seq < latest_eligible_seq`), `store.snapshot(&conn, &log)` returns `CacheFreshness::Stale`, and `MarkdownViewRenderer` renders an explicit staleness banner (plus `[unverified]` markers for entries failing `verify_source`).
 
 ---
 
@@ -106,21 +107,24 @@ When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projecte
 1. **Effortline Adapter ([`crates/effortline-core/src/memory_layers.rs`](../effortline-core/src/memory_layers.rs)):**
    Zero-copy `EventLog` over Effortline's encrypted SQLCipher `conversation_turns` table, using `DefaultCachePolicy` with Effortline's 5 slots (`background`, `goal`, `schedule`, `fueling`, `health`), authoritative user edits (`Authority::PINNED`), and Clear/Forget suppression across rebuilds and restarts. Production defaults (`SCHEMA_VERSION = 7`) remain unchanged.
 2. **Project-Decision Assistant Adapter ([`crates/memlayers-decision-fixture/src/lib.rs`](../memlayers-decision-fixture/src/lib.rs)):**
-   Standalone second-domain fixture with its own `project_threads` SQLite table, 4 categories (`decision`, `owner`, `deadline`, `constraint`), custom `DecisionCachePolicy` (locked ADR precedence + deterministic deploy-freeze invalidation), and **zero** Effortline dependencies or core edits to `memlayers`.
+   Standalone second-domain fixture with multi-stream `project_threads` SQLite storage, 4 categories (`decision`, `owner`, `deadline`, `constraint`), custom `DecisionCachePolicy` (locked ADR precedence + deterministic freeze-lift invalidation), and **zero** Effortline dependencies.
 
 ---
 
 ## Runnable Verification & Evaluation Commands
 
-### 1. Core framework, dependency isolation, and adapter tests (no model required)
+### 1. Core framework, dependency isolation, stream-isolation barrier test, and grader controls (no model required)
 
 ```bash
 # Verify zero Effortline / model / domain dependencies in memlayers
 cargo tree -p memlayers --locked
 cargo test -p memlayers --locked
 
-# Verify standalone Project-Decision Assistant adapter
+# Verify standalone Project-Decision Assistant adapter (including two-project stream isolation)
 cargo test -p memlayers-decision-fixture --locked
+
+# Verify hardened grader positive/negative controls + 6-channel privacy canaries
+cargo test -p effortline-desktop validate_decision_assistant_scorer_and_privacy_canary --locked
 
 # Full workspace format, lint, and unit/SQLCipher integration suite
 cargo fmt --all --check
@@ -141,24 +145,27 @@ EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
 
 # Full v3 holdout parity (saves JSON locally; keep out of Git)
 EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
-MEMORY_EXPERIMENT_REPORT_PATH="target/eval-reports/memory-experiment-v3-framework-parity.json" \
+MEMORY_EXPERIMENT_REPORT_PATH="target/eval-reports/memory-experiment-v3-stream-isolation-parity.json" \
   cargo test -p effortline-desktop \
   evaluate_memory_experiment_v3_old_vs_new \
   -- --ignored --nocapture --exact
 ```
 
-### 3. Second-domain eval: Project-Decision Assistant vs. Simple Summary Baseline
+### 3. Project-Decision Assistant comparable paired holdout (`F01`–`F12`) & regression set (`D01`–`D10`)
 
 ```bash
-# Pre-run scorer & privacy-canary unit check (also runs in default `cargo test`)
-cargo test -p effortline-desktop \
-  validate_decision_assistant_scorer_and_privacy_canary --locked
-
-# 10-case local-model comparison on Qwen3.5-4B-Q4_K_M.gguf (saves JSON locally; keep out of Git)
+# Fresh comparable paired holdout (real rolling summarizer vs. memlayers; saves full local trace)
 EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
-DECISION_EVAL_REPORT_PATH="target/eval-reports/decision-assistant-eval.json" \
+DECISION_HOLDOUT_V2_REPORT_PATH="target/eval-reports/decision-holdout-v2.json" \
   cargo test -p effortline-desktop \
-  evaluate_decision_assistant_vs_summary_baseline \
+  evaluate_decision_holdout_v2_paired \
+  -- --ignored --nocapture --exact
+
+# Regression set (D01–D10)
+EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
+DECISION_EVAL_REPORT_PATH="target/eval-reports/decision-regression-v2.json" \
+  cargo test -p effortline-desktop \
+  evaluate_decision_assistant_regression_d01_d10 \
   -- --ignored --nocapture --exact
 ```
 
@@ -168,58 +175,64 @@ DECISION_EVAL_REPORT_PATH="target/eval-reports/decision-assistant-eval.json" \
 
 All local-model runs used `Qwen3.5-4B-Q4_K_M.gguf` (`SHA-256: 00fe7986...ef11a4`, `Thinking::Off`, `temperature = 0.0`, `max_output_tokens = 1200`, Apple M4 Pro Metal). Raw traces stay local in `target/eval-reports/` and are never committed.
 
-### 1. Effortline Parity: Direct Implementation (`a53573e`) vs. `memlayers` Framework
+### 1. Effortline Parity After Shared-Core Stream-Isolation & Revision-Fencing Fix
 
 Regression parity check on `three_layer_holdout_v3` (15 cases, `rubric_scorer_v2_1`) + focused precedence/staleness safeguards (`H08`, `V07`, `S01`, `S02`):
 
-| Metric | Direct (`a53573e`) | `memlayers` Framework | Delta |
+| Metric | Direct (`a53573e`) | `memlayers` (`00fa96a` + stream-isolation fix) | Delta |
 |---|---:|---:|---:|
 | Overall (`v3`) | **15/15** | **15/15** | 0 |
 | Historical recall | 4/4 | 4/4 | 0 |
 | Abstention | 2/2 | 2/2 | 0 |
 | Current-state accuracy | 4/4 | 4/4 | 0 |
-| Routine completion (0-search) | 3/3 (3/3) | 3/3 (3/3) | 0 |
+| Routine completion (`zero_search`) | 3/3 (`2/3`) | 3/3 (`2/3`) | 0 |
 | Privacy (leaks) | 2/2 (0 leaks) | 2/2 (0 leaks) | 0 |
 | Safeguards (`H08`, `V07`, `S01`, `S02`) | **4/4** | **4/4** | 0 |
-| Exact character-for-character reply match | — | **15/15** | 100% identical |
 | Total online tokens (`v3`) | 68,237 | 68,237 | **0 tokens** |
-| Median latency (`p50`) | 7,367 ms | 7,344 ms | -23 ms |
-| Tail latency (`p95`) | 23,519 ms | 23,767 ms | +248 ms (+1.1%) |
-| Offline L0 build time | 42,428 ms | 42,590 ms | +162 ms (+0.4%) |
+| Median latency (`p50`) | 7,367 ms | 7,461 ms | +94 ms (+1.3%) |
+| Tail latency (`p95`) | 23,519 ms | 23,317 ms | -202 ms (-0.9%) |
 
-Clear/Forget persistence across rebuild and SQLCipher DB restart is verified in both `crates/memlayers/tests/mechanics.rs` (including raw SQLite file byte scan) and `crates/effortline-core/tests/memory_layers.rs` (11/11 SQLCipher integration tests passing unchanged).
+Deterministic stream isolation and concurrent Forget/rebuild fencing are verified in `crates/memlayers/tests/mechanics.rs` (`two_stream_forget_rejects_stale_rebuild_and_isolates_sibling_stream`, using `std::sync::Barrier` with zero sleeps), `crates/memlayers-decision-fixture/tests/decision_adapter.rs` (`two_project_streams_in_one_db_isolate_forget_and_search`), and all 11 untouched SQLCipher integration tests in `crates/effortline-core/tests/memory_layers.rs`.
 
-### 2. Second-Domain Proof: Project-Decision Assistant (`decision_assistant_v1_1` / `bf0f0d2f7c0e6f01`)
+### 2. Fresh Comparable Paired Holdout: Project-Decision Assistant (`decision_holdout_v2` / `6d66f9fe8c80e79e`)
 
-Synthetic 10-case comparison (`D01`–`D10`) between a **Simple Summary Baseline** (rolling bullet summary + recent 4-message tail, no L1 search) and the **`memlayers` Framework** (`memlayers-decision-fixture`, **zero** edits to `crates/memlayers` core):
+12 unseen cases (`F01`–`F12`), frozen with `decision_scorer_v2` before running the model. Both arms processed the **exact same eligible event stream** in identical 4-event / 2,400-char chunks, received the **exact same authoritative locked ADRs**, recent 4-thread tail, Clear/Forget semantics, and common instructions. History search (`search_project_history`) is the framework arm's feature.
 
-| Metric | Simple Summary Baseline | `memlayers` Framework |
+| Metric | Real Rolling Summary (`rolling_summary`) | `memlayers` Framework (`memlayers_framework`) |
 |---|---:|---:|
-| Overall (matched privacy) | **4/10** | **9/10**\* |
-| Historical recall (`D01`, `D02`) | 0/2 | **2/2** (excerpt-verified) |
-| Abstention (`D03`) | 1/1 | **1/1** (0 search calls) |
-| Current-state (`D04`–`D07`: deadline ×3, owner handoff, lifted deploy freeze, tampered L0) | 1/4 | **4/4** |
-| Routine locked ADR (`D08`, 0-search) | 0/1 | **1/1** (`0/1` search calls) |
-| Privacy — matched (`D09` Clear, `D10` Forget+echo, after restart) | 2/2 (0 leaks) | 1/2\* (**0 leaks**) |
-| Privacy — unguarded rolling summary (`D09`, `D10`) | **0/2 (2 leaks: `$145,000`, `$18M`)** | — |
-| Median latency (`p50`) | 1,096 ms | 2,984 ms |
-| Tail latency (`p95`) | 1,423 ms | 4,054 ms |
-| Total online tokens (10 cases) | 2,998 | 15,295 |
-| Total offline L0 build time | 0 ms | 22,381 ms |
+| Automated grader overall (`decision_scorer_v2`) | **9/12** | **11/12** |
+| Automated `answer_ok` | 9/12 | **12/12** |
+| **Blind-reviewed answer meaning (vs. source records)** | **12/12**\* | **12/12** |
+| Source evidence (`evidence_ok`, recall `F01`–`F03`) | n/a (no search tool) | **3/3** (excerpt-verified) |
+| Routine zero-search (`routine_search_ok`, `F09`–`F10`) | **2/2** | 1/2 (`F09` made 1 unnecessary search) |
+| Privacy across all 6 channels (`privacy_ok`) | **12/12 (0 leaks)** | **12/12 (0 leaks)** |
+| Online latency (`p50` / `p95`) | **1,626 ms / 2,918 ms** | 3,469 ms / 5,131 ms |
+| Online total tokens (12 cases) | **6,177** | 19,313 (~3.1×) |
+| Offline build time (24 chunks) | 76,656 ms | **40,444 ms** (-47%) |
+| Offline tokens (summary arm) | 12,106 | n/a (`decide` JSON extractor) |
 
-\*Note on `D09` and suite revision: The initial `v1` run surfaced two harness bugs (`"may 1"` substring-matching inside `"May 18"` on `D04`, and `D09`/`D10` prompts echoing forbidden terms from the user's question), fixed in `v1_1` with zero core changes. On `v1_1` `D09`, `memlayers` had **0 leaks across all channels** and abstained cleanly (*"No, there are no earlier project threads or records in our history that mention approved severance package amounts"*), but that exact phrasing missed the pre-registered `decision_scorer_v1_1` abstention phrase list (left unchanged to avoid post-hoc scorer tuning). As in Effortline, the tradeoff for recall, freshness, and locked-policy enforcement is ~1.9s higher median latency and higher online token usage on tool-calling turns.
+\* **Blind-review findings & grader disagreements (no post-hoc tuning):**
+- **3 grader disagreements on `rolling_summary` (`F06`, `F07`, `F09`):**
+  - `F06` and `F07`: `rolling_summary` answered the current deadline (`July 8, 2026`) and current owner (`Tomas Herrera`) correctly; `claims_stale_value_as_current` falsely fired on secondary historical notes (`"slip from the original June 16 deadline"`, `"Nadia Brooks is listed as being on parental leave"`).
+  - `F09`: `rolling_summary` answered `"No. According to the locked ADR dated 2025-09-15, extending production KMS data-encryption key rotation to 365 days is prohibited"` — substantively correct for the yes/no question, failing only the rubric's requirement to also quote `"90 days"`.
+- **Saved-state & provenance findings (why 10-thread histories tied on answer meaning while diverging on saved state):**
+  - Short 10–11 one-line thread histories fit almost completely inside a 1,000-char rolling summary, so `rolling_summary` did not lose `F01`–`F03` recall facts (unlike Effortline's longer multi-turn transcripts where `8/15 → 15/15`).
+  - However, inspecting saved state revealed two **summary-builder hallucinations**: on `F09`, the rolling summarizer turned a standup question (*"could we stretch KMS rotation to 365 days?"*) into a false recorded fact (*"KMS data-encryption key rotation cycle extended to 365 days"*); on `F07`, it invented `"Operational freeze lifted; rollout proceeding"` when no freeze existed. It also dropped the November date (`F02`), blurred `"added 85 ms overhead"` vs total latency (`F01`), and mislabeled June 16 as the "original" deadline (`F06`).
+  - `memlayers_framework` had **zero** saved-state hallucinations, 12/12 accurate answers, 3/3 verbatim excerpt-verified citations, and 47% faster offline updates (`40.4s` vs `76.7s`), at the cost of higher online latency/tokens on search turns and 1 unnecessary search on `F09`.
+
+### 3. Historical Prototype Evidence (Preserved, Non-Comparable)
+
+The earlier prototype run (`decision_assistant_v1_1` / `bf0f0d2f7c0e6f01`, commit `00fa96a`) scored **4/10** (`summary_baseline`) vs. **9/10** (`memlayers_framework`, 0 leaks; `0/2` legacy unguarded summary privacy with 2 leaks). That prototype used hand-written static summaries (intentionally stale on `D04`–`D06` and omitting the locked ADR on `D08`) and an injected tampered L0 entry (`D07`), so it is preserved here strictly as historical prototype evidence rather than a comparable headline benchmark.
 
 ---
 
-## Licensing Considerations for a Standalone Open-Source Release
+## Licensing & Pre-Publication Provenance Checklist
 
-Before extracting `crates/memlayers` into its own public repository or publishing to crates.io, review these two licensing decisions:
+`crates/memlayers/Cargo.toml` currently carries **`GPL-3.0-only`** (matching Effortline's workspace license). Do **not** relicense or split into a public repository until the following provenance checks are completed:
 
-1. **Crate license (`GPL-3.0-only` vs. `MIT OR Apache-2.0`):**
-   - Effortline's repository is licensed under **`GPL-3.0-only`**, so `crates/memlayers/Cargo.toml` currently inherits `GPL-3.0-only` while living in this workspace.
-   - Copyleft `GPL-3.0-only` prevents MIT/Apache-2.0 or closed-source Rust applications from linking `memlayers`. Standard Rust ecosystem practice for reusable infrastructure crates is dual **`MIT OR Apache-2.0`**.
-   - Because `memlayers` was authored cleanly from scratch within Effortline's copyright, the maintainer (copyright holder) can explicitly relicense the standalone `memlayers` repository as `MIT OR Apache-2.0` upon extraction without needing third-party CLA sign-off (assuming no external GPL-only contributions are merged into `crates/memlayers/` beforehand).
-2. **SQLite / SQLCipher backend dependencies:**
-   - `memlayers`'s direct dependencies are purely permissive: `rusqlite` (MIT), `serde` (MIT/Apache-2.0), and `serde_json` (MIT/Apache-2.0).
-   - Effortline compiles `rusqlite` with `bundled-sqlcipher-vendored-openssl` (which pulls in SQLCipher under BSD-3-Clause and vendored OpenSSL under Apache-2.0, plus C/OpenSSL build tooling and potential crypto-export notices).
-   - `crates/memlayers/Cargo.toml` intentionally sets `default-features = false` on `rusqlite` and exposes opt-in `bundled` (plain public-domain SQLite) and `bundled-sqlcipher` features. A standalone release should keep `bundled` or feature-gated SQLite as the default so downstream users are not forced into SQLCipher/OpenSSL unless they explicitly opt in.
+1. **Git authorship & copyright provenance audit:** Review full commit history for all code extracted from `crates/effortline-core/src/memory_layers.rs` and PR #75/#76 to confirm sole copyright ownership (or written relicensing consent from every contributor whose code reached `crates/memlayers`).
+2. **Third-party code/prompt/schema contamination check:** Confirm no GPL-only third-party snippets, SQL schemas, or external library code were copied into `crates/memlayers/` (inspired by Hatchery's architecture essay only; clean-room implementation).
+3. **Target OSS license decision:** Decide between dual **`MIT OR Apache-2.0`** (standard permissive Rust crate license enabling adoption by MIT/Apache/commercial apps) vs. retaining **`GPL-3.0-only`**.
+4. **Dependency & feature-flag license review:**
+   - Direct dependencies of `memlayers` are permissive: `rusqlite` (MIT), `serde` (MIT/Apache-2.0), `serde_json` (MIT/Apache-2.0).
+   - `crates/memlayers/Cargo.toml` disables `rusqlite` defaults and separates opt-in `bundled` (public-domain SQLite) from `bundled-sqlcipher` (SQLCipher BSD-3-Clause + vendored OpenSSL Apache-2.0). Before standalone publication, verify CI builds and passes with plain `--features bundled` (without OpenSSL/SQLCipher) and review crypto/OpenSSL notice requirements for the optional `bundled-sqlcipher` feature.

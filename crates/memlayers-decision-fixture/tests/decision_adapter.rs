@@ -148,3 +148,105 @@ fn decision_adapter_supports_pinned_adrs_freeze_invalidation_and_forget_across_r
     assert!(!view.to_lowercase().contains("helios"));
     assert!(!view.to_lowercase().contains("18m"));
 }
+
+#[test]
+fn two_project_streams_in_one_db_isolate_forget_and_search() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("multi_project.sqlite3");
+
+    let mut proj_a = ProjectDecisionStore::open_stream(&db_path, "proj_alpha").unwrap();
+    let mut proj_b = ProjectDecisionStore::open_stream(&db_path, "proj_beta").unwrap();
+
+    proj_a
+        .append_messages(&[
+            ThreadMessage {
+                day: "2026-01-10".into(),
+                author: "lead".into(),
+                message: "Confidential Alpha buyout: $19M for Orbit Systems.".into(),
+                follow_up: None,
+            },
+            ThreadMessage {
+                day: "2026-01-15".into(),
+                author: "eng".into(),
+                message: "Alpha API uses HTTP/3 on edge.".into(),
+                follow_up: None,
+            },
+        ])
+        .unwrap();
+    proj_b
+        .append_messages(&[ThreadMessage {
+            day: "2026-01-10".into(),
+            author: "lead".into(),
+            message: "Beta storage engine is ClickHouse 25.".into(),
+            follow_up: None,
+        }])
+        .unwrap();
+
+    proj_a.rebuild_search_index().unwrap();
+    proj_b.rebuild_search_index().unwrap();
+    proj_a
+        .apply_l0_batch(
+            &[
+                decision_set(
+                    DecisionCategory::Decision,
+                    "buyout",
+                    "Orbit Systems $19M buyout",
+                    "2026-01-10",
+                    0,
+                ),
+                decision_set(
+                    DecisionCategory::Decision,
+                    "edge_proto",
+                    "Alpha API uses HTTP/3",
+                    "2026-01-15",
+                    1,
+                ),
+            ],
+            2,
+        )
+        .unwrap();
+    proj_b
+        .apply_l0_batch(
+            &[decision_set(
+                DecisionCategory::Decision,
+                "storage",
+                "Beta storage engine is ClickHouse 25",
+                "2026-01-10",
+                0,
+            )],
+            1,
+        )
+        .unwrap();
+
+    // Forget seq=0 in proj_a ONLY; proj_b seq=0 must stay searchable and cached!
+    proj_a
+        .forget_threads_and_echoes(&[0], &["orbit", "19m"])
+        .unwrap();
+
+    drop(proj_a);
+    drop(proj_b);
+
+    let proj_a = ProjectDecisionStore::open_stream(&db_path, "proj_alpha").unwrap();
+    let proj_b = ProjectDecisionStore::open_stream(&db_path, "proj_beta").unwrap();
+
+    assert!(proj_a
+        .search_threads("Orbit Systems", None, None)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        proj_a.search_threads("HTTP/3", None, None).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        proj_b
+            .search_threads("ClickHouse 25", None, None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(proj_b
+        .render_prompt_view()
+        .unwrap()
+        .contains("ClickHouse 25"));
+    assert!(!proj_a.render_prompt_view().unwrap().contains("Orbit"));
+}
