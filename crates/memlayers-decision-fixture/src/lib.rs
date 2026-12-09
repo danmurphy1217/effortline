@@ -2,7 +2,7 @@
 //!
 //! Demonstrates plugging a completely different domain (engineering decisions, owners, changing
 //! deadlines, superseded constraints, and locked ADRs) into `memlayers` with:
-//! - Its own L2 SQLite table (`project_threads`) implementing [`memlayers::EventLog`] directly.
+//! - Its own L2 SQLite table (`project_threads`) implementing [`memlayers::SqlEventLog`] directly.
 //! - Its own L0 schema ([`DecisionCategory`]) and custom [`DecisionCachePolicy`] implementing
 //!   [`memlayers::CachePolicy`] (category allow-list, locked ADR precedence, custom freeze-lift
 //!   invalidation, and lexical source grounding).
@@ -10,10 +10,10 @@
 
 use memlayers::{
     lexical_source_support, AdmissionDecision, Authority, CacheEntry, CacheMutation, CachePolicy,
-    ConflictResolution, EntryStatus, EventId, EventLog, EventRecord, FieldFilter,
-    InvalidationDecision, MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction,
-    PreparedIndexRebuild, RefreshOutcome, SearchHit, SearchOrdering, SearchPolicy, SearchQuery,
-    SourceVerification, SuppressionReport, ViewSnapshot,
+    ConflictResolution, EntryStatus, EventId, EventRecord, FieldFilter, InvalidationDecision,
+    MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction, PreparedIndexRebuild,
+    RefreshOutcome, SearchHit, SearchOrdering, SearchPolicy, SearchQuery, SourceVerification,
+    SqlEventLog, SuppressionReport, ViewSnapshot,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -160,17 +160,22 @@ impl CachePolicy for DecisionCachePolicy {
     }
 }
 
-/// Zero-copy [`EventLog`] directly over `project_threads` for one `stream_id`.
-struct ProjectThreadLog<'a> {
-    conn: &'a Connection,
+/// Zero-copy [`SqlEventLog`] directly over `project_threads` for one `stream_id`.
+struct ProjectThreadSqlLog<'a> {
     stream_id: &'a str,
 }
 
-impl EventLog for ProjectThreadLog<'_> {
+impl<'a> ProjectThreadSqlLog<'a> {
+    const fn new(stream_id: &'a str) -> Self {
+        Self { stream_id }
+    }
+}
+
+impl SqlEventLog for ProjectThreadSqlLog<'_> {
     type Error = rusqlite::Error;
 
-    fn event_count(&self) -> Result<u64, Self::Error> {
-        let count: i64 = self.conn.query_row(
+    fn event_count(&self, conn: &Connection) -> Result<u64, Self::Error> {
+        let count: i64 = conn.query_row(
             "SELECT count(*) FROM project_threads WHERE stream_id = ?1",
             [self.stream_id],
             |row| row.get(0),
@@ -178,11 +183,16 @@ impl EventLog for ProjectThreadLog<'_> {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
-    fn read_range(&self, start_seq: u64, limit: usize) -> Result<Vec<EventRecord>, Self::Error> {
+    fn read_range(
+        &self,
+        conn: &Connection,
+        start_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, Self::Error> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = conn.prepare(
             "SELECT seq, event_id, day, author, message, follow_up \
              FROM project_threads WHERE stream_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
         )?;
@@ -214,9 +224,8 @@ impl EventLog for ProjectThreadLog<'_> {
         Ok(out)
     }
 
-    fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
-        let row: Option<(String, String, String, String, Option<String>)> = self
-            .conn
+    fn get_by_seq(&self, conn: &Connection, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
+        let row: Option<(String, String, String, String, Option<String>)> = conn
             .query_row(
                 "SELECT event_id, day, author, message, follow_up \
                  FROM project_threads WHERE stream_id = ?1 AND seq = ?2",
@@ -244,9 +253,12 @@ impl EventLog for ProjectThreadLog<'_> {
         )
     }
 
-    fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
-        let row: Option<(i64, String, String, String, Option<String>)> = self
-            .conn
+    fn get_by_id(
+        &self,
+        conn: &Connection,
+        id: &EventId,
+    ) -> Result<Option<EventRecord>, Self::Error> {
+        let row: Option<(i64, String, String, String, Option<String>)> = conn
             .query_row(
                 "SELECT seq, day, author, message, follow_up \
                  FROM project_threads WHERE stream_id = ?1 AND event_id = ?2",
@@ -272,37 +284,6 @@ impl EventLog for ProjectThreadLog<'_> {
                 secondary_content: follow_up,
             }),
         )
-    }
-}
-
-struct SnapshotLog {
-    events: Vec<EventRecord>,
-}
-
-impl EventLog for SnapshotLog {
-    type Error = std::convert::Infallible;
-
-    fn event_count(&self) -> Result<u64, Self::Error> {
-        Ok(self.events.len() as u64)
-    }
-
-    fn read_range(&self, start_seq: u64, limit: usize) -> Result<Vec<EventRecord>, Self::Error> {
-        let start = usize::try_from(start_seq).unwrap_or(self.events.len());
-        if start >= self.events.len() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let end = start.saturating_add(limit).min(self.events.len());
-        Ok(self.events[start..end].to_vec())
-    }
-
-    fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(usize::try_from(seq)
-            .ok()
-            .and_then(|i| self.events.get(i).cloned()))
-    }
-
-    fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(self.events.iter().find(|e| &e.id == id).cloned())
     }
 }
 
@@ -378,8 +359,8 @@ impl ProjectDecisionStore {
 
     /// Capture eligible L2 events and current `view_revision` before async index rebuild work.
     pub fn begin_search_index_rebuild(&self) -> Result<PreparedIndexRebuild, MemoryError> {
-        let log = self.thread_log();
-        self.mem.begin_index_rebuild(&self.conn, &log)
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.begin_index_rebuild_sql(&self.conn, &log)
     }
 
     /// Commit a previously prepared L1 index rebuild, rejecting stale work with
@@ -388,14 +369,9 @@ impl ProjectDecisionStore {
         &mut self,
         prepared: &PreparedIndexRebuild,
     ) -> Result<usize, MemoryError> {
-        self.mem.commit_index_rebuild(&mut self.conn, prepared)
-    }
-
-    fn thread_log(&self) -> ProjectThreadLog<'_> {
-        ProjectThreadLog {
-            conn: &self.conn,
-            stream_id: &self.stream_id,
-        }
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem
+            .commit_index_rebuild_sql(&mut self.conn, &log, prepared)
     }
 
     /// Format stable host event ID (`"dec:<seq>"`).
@@ -403,16 +379,9 @@ impl ProjectDecisionStore {
         EventId::new(format!("dec:{seq}"))
     }
 
-    fn snapshot_log(&self) -> Result<SnapshotLog, MemoryError> {
-        let direct = self.thread_log();
-        let total = direct.event_count()?;
-        let events = direct.read_range(0, usize::try_from(total).unwrap_or(usize::MAX))?;
-        Ok(SnapshotLog { events })
-    }
-
     /// Append raw thread messages into this stream's L2 `project_threads` rows.
     pub fn append_messages(&mut self, messages: &[ThreadMessage]) -> Result<u64, MemoryError> {
-        let mut next_seq = self.thread_log().event_count()?;
+        let mut next_seq = ProjectThreadSqlLog::new(&self.stream_id).event_count(&self.conn)?;
         let stream_id = self.stream_id.clone();
         let tx = self.conn.transaction()?;
         {
@@ -463,15 +432,16 @@ impl ProjectDecisionStore {
 
     /// Read all raw thread messages for this stream.
     pub fn raw_messages(&self) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = self.thread_log();
-        let total = log.event_count()?;
-        Ok(log.read_range(0, usize::try_from(total).unwrap_or(usize::MAX))?)
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        let total = log.event_count(&self.conn)?;
+        Ok(log.read_range(&self.conn, 0, usize::try_from(total).unwrap_or(usize::MAX))?)
     }
 
     /// Read eligible L2 events starting at `from_seq` (suppression enforced in code).
     pub fn eligible_events_from(&self, from_seq: u64) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = self.thread_log();
-        self.mem.eligible_events_from(&self.conn, &log, from_seq)
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem
+            .eligible_events_from_sql(&self.conn, &log, from_seq)
     }
 
     /// Read an adjacent window of eligible L2 events (suppression enforced in code).
@@ -480,9 +450,9 @@ impl ProjectDecisionStore {
         center_seq: u64,
         radius: usize,
     ) -> Result<Vec<EventRecord>, MemoryError> {
-        let log = self.thread_log();
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
         self.mem
-            .read_eligible_window(&self.conn, &log, center_seq, radius)
+            .read_eligible_window_sql(&self.conn, &log, center_seq, radius)
     }
 
     /// Return all authoritative pinned ADRs stored in this stream (so both comparison arms
@@ -514,8 +484,8 @@ impl ProjectDecisionStore {
 
     /// Rebuild L1 FTS5 index strictly over currently eligible `project_threads` rows.
     pub fn rebuild_search_index(&mut self) -> Result<usize, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.mem.rebuild_index(&mut self.conn, &log)
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.rebuild_index_sql(&mut self.conn, &log)
     }
 
     /// Run bounded L1 search over eligible project threads (top-3 BM25 sorted newest-first).
@@ -525,8 +495,8 @@ impl ProjectDecisionStore {
         from_date: Option<String>,
         to_date: Option<String>,
     ) -> Result<Vec<SearchHit>, MemoryError> {
-        let log = self.thread_log();
-        self.mem.search(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.search_sql(
             &self.conn,
             &log,
             &SearchQuery {
@@ -548,11 +518,11 @@ impl ProjectDecisionStore {
         value: &str,
         effective_date: &str,
     ) -> Result<i64, MemoryError> {
-        let log = self.snapshot_log()?;
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
         let mutation =
             CacheMutation::pinned_set(category.as_str(), key, value, effective_date, "locked ADR");
         self.mem
-            .save_entry(&mut self.conn, &log, &DecisionCachePolicy, &mutation)
+            .save_entry_sql(&mut self.conn, &log, &DecisionCachePolicy, &mutation)
     }
 
     /// Incrementally commit L0 mutations up to `batch_end_seq`.
@@ -561,8 +531,8 @@ impl ProjectDecisionStore {
         mutations: &[CacheMutation],
         batch_end_seq: u64,
     ) -> Result<RefreshOutcome, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.mem.apply_batch(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.apply_batch_sql(
             &mut self.conn,
             &log,
             &DecisionCachePolicy,
@@ -580,8 +550,8 @@ impl ProjectDecisionStore {
         batch_end_seq: u64,
         expected_revision: i64,
     ) -> Result<RefreshOutcome, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.mem.apply_batch_at_revision(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.apply_batch_at_revision_sql(
             &mut self.conn,
             &log,
             &DecisionCachePolicy,
@@ -602,8 +572,8 @@ impl ProjectDecisionStore {
         mutations: &[CacheMutation],
         projected_through_seq: u64,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.mem.rebuild(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.rebuild_sql(
             &mut self.conn,
             &log,
             &DecisionCachePolicy,
@@ -620,8 +590,8 @@ impl ProjectDecisionStore {
         projected_through_seq: u64,
         expected_revision: i64,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.mem.rebuild_at_revision(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.rebuild_at_revision_sql(
             &mut self.conn,
             &log,
             &DecisionCachePolicy,
@@ -633,15 +603,15 @@ impl ProjectDecisionStore {
 
     /// Verify all derived L0 entries against eligible L2 thread messages.
     pub fn verify_l0_sources(&mut self) -> Result<Vec<CacheEntry>, MemoryError> {
-        let log = self.snapshot_log()?;
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
         self.mem
-            .verify_sources(&mut self.conn, &log, &DecisionCachePolicy)
+            .verify_sources_sql(&mut self.conn, &log, &DecisionCachePolicy)
     }
 
     /// Read current L0 snapshot (entries + explicit freshness).
     pub fn snapshot(&self) -> Result<ViewSnapshot, MemoryError> {
-        let log = self.thread_log();
-        self.mem.snapshot(&self.conn, &log)
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.snapshot_sql(&self.conn, &log)
     }
 
     /// Render the project-decision L0 prompt view with explicit staleness/unverified notices.
@@ -692,7 +662,7 @@ impl ProjectDecisionStore {
 
     /// Clear all project memory before current log end (retains raw table, blocks model use).
     pub fn clear_memory(&mut self) -> Result<SuppressionReport, MemoryError> {
-        let total = self.thread_log().event_count()?;
+        let total = ProjectThreadSqlLog::new(&self.stream_id).event_count(&self.conn)?;
         self.mem.clear_before(&mut self.conn, total)
     }
 
@@ -707,8 +677,8 @@ impl ProjectDecisionStore {
             .map(|t| t.trim().to_lowercase())
             .filter(|t| !t.is_empty())
             .collect();
-        let log = self.snapshot_log()?;
-        self.mem.forget_matching(
+        let log = ProjectThreadSqlLog::new(&self.stream_id);
+        self.mem.forget_matching_sql(
             &mut self.conn,
             &log,
             named_seqs,

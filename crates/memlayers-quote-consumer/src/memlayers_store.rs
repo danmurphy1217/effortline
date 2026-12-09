@@ -12,9 +12,9 @@ use crate::events::{
 };
 use memlayers::{
     lexical_source_support, AdmissionDecision, CacheEntry, CacheMutation, CachePolicy,
-    ConflictResolution, EventId, EventLog, EventRecord, FieldFilter, InvalidationDecision,
+    ConflictResolution, EventId, EventRecord, FieldFilter, InvalidationDecision,
     MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction, PreparedIndexRebuild,
-    RefreshOutcome, SearchOrdering, SearchPolicy, SearchQuery, SourceVerification,
+    RefreshOutcome, SearchOrdering, SearchPolicy, SearchQuery, SourceVerification, SqlEventLog,
     SuppressionReport, ViewSnapshot,
 };
 use rusqlite::Connection;
@@ -197,13 +197,16 @@ fn overlap_count(a: &[String], b: &[String]) -> usize {
     a.iter().filter(|tok| b.contains(tok)).count()
 }
 
-/// Zero-copy [`EventLog`] adapter over `quote_events` for one `stream_id`.
-struct QuoteEventLog<'a> {
-    conn: &'a Connection,
+/// Zero-copy [`SqlEventLog`] adapter over `quote_events` for one `stream_id`.
+struct QuoteSqlLog<'a> {
     stream_id: &'a str,
 }
 
-impl QuoteEventLog<'_> {
+impl<'a> QuoteSqlLog<'a> {
+    fn new(stream_id: &'a str) -> Self {
+        Self { stream_id }
+    }
+
     fn to_record(row: QuoteEventRow) -> EventRecord {
         EventRecord {
             id: EventId::new(row.event_id),
@@ -216,60 +219,37 @@ impl QuoteEventLog<'_> {
     }
 }
 
-impl EventLog for QuoteEventLog<'_> {
+impl SqlEventLog for QuoteSqlLog<'_> {
     type Error = rusqlite::Error;
 
-    fn event_count(&self) -> Result<u64, Self::Error> {
-        count_quote_events(self.conn, self.stream_id)
+    fn event_count(&self, conn: &Connection) -> Result<u64, Self::Error> {
+        count_quote_events(conn, self.stream_id)
     }
 
-    fn read_range(&self, start_seq: u64, limit: usize) -> Result<Vec<EventRecord>, Self::Error> {
+    fn read_range(
+        &self,
+        conn: &Connection,
+        start_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, Self::Error> {
         Ok(
-            read_quote_events_range(self.conn, self.stream_id, start_seq, limit)?
+            read_quote_events_range(conn, self.stream_id, start_seq, limit)?
                 .into_iter()
                 .map(Self::to_record)
                 .collect(),
         )
     }
 
-    fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(get_quote_event_by_seq(self.conn, self.stream_id, seq)?.map(Self::to_record))
+    fn get_by_seq(&self, conn: &Connection, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
+        Ok(get_quote_event_by_seq(conn, self.stream_id, seq)?.map(Self::to_record))
     }
 
-    fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(get_quote_event_by_id(self.conn, self.stream_id, id.as_str())?.map(Self::to_record))
-    }
-}
-
-/// Owned snapshot needed because `MemoryStore` write APIs borrow `&mut Connection` alongside `&EventLog`.
-struct SnapshotLog {
-    events: Vec<EventRecord>,
-}
-
-impl EventLog for SnapshotLog {
-    type Error = std::convert::Infallible;
-
-    fn event_count(&self) -> Result<u64, Self::Error> {
-        Ok(self.events.len() as u64)
-    }
-
-    fn read_range(&self, start_seq: u64, limit: usize) -> Result<Vec<EventRecord>, Self::Error> {
-        let start = usize::try_from(start_seq).unwrap_or(self.events.len());
-        if start >= self.events.len() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let end = start.saturating_add(limit).min(self.events.len());
-        Ok(self.events[start..end].to_vec())
-    }
-
-    fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(usize::try_from(seq)
-            .ok()
-            .and_then(|i| self.events.get(i).cloned()))
-    }
-
-    fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
-        Ok(self.events.iter().find(|e| &e.id == id).cloned())
+    fn get_by_id(
+        &self,
+        conn: &Connection,
+        id: &EventId,
+    ) -> Result<Option<EventRecord>, Self::Error> {
+        Ok(get_quote_event_by_id(conn, self.stream_id, id.as_str())?.map(Self::to_record))
     }
 }
 
@@ -327,32 +307,18 @@ impl MemlayersQuoteStore {
         &self.memory
     }
 
-    fn log(&self) -> QuoteEventLog<'_> {
-        QuoteEventLog {
-            conn: &self.conn,
-            stream_id: &self.stream_id,
-        }
-    }
-
-    fn snapshot_log(&self) -> Result<SnapshotLog, MemoryError> {
-        let log = self.log();
-        let total = log.event_count()?;
-        let events = log.read_range(0, usize::try_from(total).unwrap_or(usize::MAX))?;
-        Ok(SnapshotLog { events })
-    }
-
     pub fn append_event(&mut self, event: &QuoteEvent) -> Result<(u64, String), MemoryError> {
         let (seq, event_id) = append_quote_event(&self.conn, &self.stream_id, event)?;
         Ok((seq, event_id))
     }
 
     pub fn rebuild_search_index(&mut self) -> Result<usize, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.memory.rebuild_index(&mut self.conn, &log)
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.rebuild_index_sql(&mut self.conn, &log)
     }
 
     pub fn pin_contract_rule(&mut self, rule: &AuthoritativeRule) -> Result<i64, MemoryError> {
-        let log = self.snapshot_log()?;
+        let log = QuoteSqlLog::new(&self.stream_id);
         let mutation = CacheMutation::pinned_set(
             rule.category.clone(),
             rule.key.clone(),
@@ -361,12 +327,12 @@ impl MemlayersQuoteStore {
             "contract_rule",
         );
         self.memory
-            .save_entry(&mut self.conn, &log, &self.policy, &mutation)
+            .save_entry_sql(&mut self.conn, &log, &self.policy, &mutation)
     }
 
     pub fn eligible_events(&self, limit: usize) -> Result<Vec<QuoteEventRow>, MemoryError> {
-        let log = self.log();
-        let records = self.memory.eligible_events_from(&self.conn, &log, 0)?;
+        let log = QuoteSqlLog::new(&self.stream_id);
+        let records = self.memory.eligible_events_from_sql(&self.conn, &log, 0)?;
         let mut out = Vec::with_capacity(records.len().min(limit));
         for rec in records.into_iter().take(limit) {
             if let Some(row) = get_quote_event_by_seq(&self.conn, &self.stream_id, rec.seq)? {
@@ -385,8 +351,8 @@ impl MemlayersQuoteStore {
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<QuoteSearchHit>, MemoryError> {
-        let log = self.log();
-        let hits = self.memory.search(
+        let log = QuoteSqlLog::new(&self.stream_id);
+        let hits = self.memory.search_sql(
             &self.conn,
             &log,
             &SearchQuery {
@@ -419,8 +385,8 @@ impl MemlayersQuoteStore {
         mutations: &[CacheMutation],
         projected_through_seq: u64,
     ) -> Result<RefreshOutcome, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.memory.apply_batch(
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.apply_batch_sql(
             &mut self.conn,
             &log,
             &self.policy,
@@ -435,8 +401,8 @@ impl MemlayersQuoteStore {
         mutations: &[CacheMutation],
         projected_through_seq: u64,
     ) -> Result<RefreshOutcome, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.memory.apply_batch_at_revision(
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.apply_batch_at_revision_sql(
             &mut self.conn,
             &log,
             &self.policy,
@@ -452,8 +418,8 @@ impl MemlayersQuoteStore {
         mutations: &[CacheMutation],
         projected_through_seq: u64,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
-        let log = self.snapshot_log()?;
-        self.memory.rebuild_at_revision(
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.rebuild_at_revision_sql(
             &mut self.conn,
             &log,
             &self.policy,
@@ -464,9 +430,9 @@ impl MemlayersQuoteStore {
     }
 
     pub fn verify_l0_sources(&mut self) -> Result<Vec<CacheEntry>, MemoryError> {
-        let log = self.snapshot_log()?;
+        let log = QuoteSqlLog::new(&self.stream_id);
         self.memory
-            .verify_sources(&mut self.conn, &log, &self.policy)
+            .verify_sources_sql(&mut self.conn, &log, &self.policy)
     }
 
     pub fn record_refresh_failure(&mut self, reason: &str) -> Result<RefreshOutcome, MemoryError> {
@@ -474,8 +440,8 @@ impl MemlayersQuoteStore {
     }
 
     pub fn snapshot(&self) -> Result<ViewSnapshot, MemoryError> {
-        let log = self.log();
-        self.memory.snapshot(&self.conn, &log)
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.snapshot_sql(&self.conn, &log)
     }
 
     pub fn render_prompt_view(
@@ -499,15 +465,17 @@ impl MemlayersQuoteStore {
     }
 
     pub fn begin_search_index_rebuild(&self) -> Result<PreparedIndexRebuild, MemoryError> {
-        let log = self.log();
-        self.memory.begin_index_rebuild(&self.conn, &log)
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.begin_index_rebuild_sql(&self.conn, &log)
     }
 
     pub fn commit_search_index_rebuild(
         &mut self,
         prepared: &PreparedIndexRebuild,
     ) -> Result<usize, MemoryError> {
-        self.memory.commit_index_rebuild(&mut self.conn, prepared)
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory
+            .commit_index_rebuild_sql(&mut self.conn, &log, prepared)
     }
 
     pub fn clear_before(&mut self, seq: u64) -> Result<SuppressionReport, MemoryError> {
@@ -524,8 +492,8 @@ impl MemlayersQuoteStore {
             .map(|t| t.trim().to_lowercase())
             .filter(|t| !t.is_empty())
             .collect();
-        let log = self.snapshot_log()?;
-        self.memory.forget_matching(
+        let log = QuoteSqlLog::new(&self.stream_id);
+        self.memory.forget_matching_sql(
             &mut self.conn,
             &log,
             seqs,

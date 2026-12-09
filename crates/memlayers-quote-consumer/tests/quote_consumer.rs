@@ -92,6 +92,8 @@ fn dependency_isolation_no_effortline_or_decision_fixture() {
             "effortline",
             "decision_fixture",
             "can_answer_directly_from_cache",
+            "snapshotlog",
+            "snapshot_log",
         ] {
             assert!(
                 !lower_body.contains(forbidden),

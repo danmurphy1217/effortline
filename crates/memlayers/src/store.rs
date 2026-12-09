@@ -6,7 +6,7 @@ use crate::cache::{
     CachePolicy, ConflictResolution, EntryStatus, InvalidationDecision, MutationAction,
     RefreshOutcome, SourceVerification, ViewSnapshot,
 };
-use crate::event_log::{EventId, EventLog, EventRecord};
+use crate::event_log::{EventId, EventLog, EventRecord, SqlEventLog};
 use crate::search::{
     build_fts_query, extract_search_terms, format_paired_excerpt, truncate_chars, FieldFilter,
     MatchedField, SearchHit, SearchOrdering, SearchPolicy, SearchQuery,
@@ -85,16 +85,57 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Zero-copy bridge binding a [`SqlEventLog`] to an active SQLite connection or transaction.
+struct BoundSqlLog<'a, L: SqlEventLog> {
+    conn: &'a Connection,
+    log: &'a L,
+}
+
+impl<L: SqlEventLog> EventLog for BoundSqlLog<'_, L> {
+    type Error = L::Error;
+
+    fn event_count(&self) -> Result<u64, Self::Error> {
+        self.log.event_count(self.conn)
+    }
+
+    fn read_range(&self, start_seq: u64, limit: usize) -> Result<Vec<EventRecord>, Self::Error> {
+        self.log.read_range(self.conn, start_seq, limit)
+    }
+
+    fn get_by_seq(&self, seq: u64) -> Result<Option<EventRecord>, Self::Error> {
+        self.log.get_by_seq(self.conn, seq)
+    }
+
+    fn get_by_id(&self, id: &EventId) -> Result<Option<EventRecord>, Self::Error> {
+        self.log.get_by_id(self.conn, id)
+    }
+
+    fn read_window(&self, center_seq: u64, radius: usize) -> Result<Vec<EventRecord>, Self::Error> {
+        self.log.read_window(self.conn, center_seq, radius)
+    }
+}
+
 /// Snapshot of eligible L2 events captured before publishing an L1 FTS5 index rebuild.
 ///
-/// Pairing [`MemoryStore::begin_index_rebuild`] with [`MemoryStore::commit_index_rebuild`]
-/// allows background or concurrent rebuilds to be fenced against [`LayerState::view_revision`]:
-/// if a `Clear`, `Forget`, or competing write advances the stream's revision in between,
-/// [`MemoryStore::commit_index_rebuild`] rejects publication with [`MemoryError::StaleRevision`].
+/// Pairing [`MemoryStore::begin_index_rebuild`] (or [`MemoryStore::begin_index_rebuild_sql`]) with
+/// [`MemoryStore::commit_index_rebuild`] (or [`MemoryStore::commit_index_rebuild_sql`]) fences
+/// background or concurrent rebuilds against [`LayerState::view_revision`]: if a `Clear`,
+/// `Forget`, or competing write advances the stream's revision in between, publication fails with
+/// [`MemoryError::StaleRevision`].
+///
+/// **Concurrent append semantics:** `PreparedIndexRebuild` covers eligible L2 events in
+/// `0..self.covered_through_seq()` observed at prepare time.
+/// - [`MemoryStore::commit_index_rebuild`] publishes strictly those captured events; any event
+///   appended concurrently at `seq >= covered_through_seq()` is outside the prepared snapshot and
+///   requires a follow-up rebuild or incremental index.
+/// - [`MemoryStore::commit_index_rebuild_sql`] atomically publishes the captured snapshot **and**
+///   catches up any eligible events concurrently appended at `seq >= covered_through_seq()` inside
+///   the same `IMMEDIATE` transaction (while still rejecting stale `view_revision`).
 #[derive(Debug, Clone)]
 pub struct PreparedIndexRebuild {
     namespace: String,
     base_revision: i64,
+    covered_through_seq: u64,
     events: Vec<EventRecord>,
 }
 
@@ -107,6 +148,11 @@ impl PreparedIndexRebuild {
     /// Stream `view_revision` observed when L2 events were read.
     pub fn base_revision(&self) -> i64 {
         self.base_revision
+    }
+
+    /// Exclusive upper bound (`event_count`) of the L2 log captured at prepare time (`0..N`).
+    pub fn covered_through_seq(&self) -> u64 {
+        self.covered_through_seq
     }
 
     /// Number of eligible events captured in this snapshot.
@@ -267,17 +313,35 @@ impl MemoryStore {
         log: &L,
     ) -> Result<PreparedIndexRebuild, MemoryError> {
         let state = read_state(conn, &self.namespace)?;
+        let covered_through_seq = log
+            .event_count()
+            .map_err(|err| MemoryError::HostLog(err.to_string()))?;
         let eligible = self.eligible_events_from(conn, log, 0)?;
         Ok(PreparedIndexRebuild {
             namespace: self.namespace.clone(),
             base_revision: state.view_revision,
+            covered_through_seq,
             events: eligible,
         })
+    }
+
+    /// Connection-backed variant of [`Self::begin_index_rebuild`] for SQLite hosts.
+    pub fn begin_index_rebuild_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+    ) -> Result<PreparedIndexRebuild, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.begin_index_rebuild(conn, &bound)
     }
 
     /// Atomically publish a prepared L1 index rebuild for this stream inside an `IMMEDIATE`
     /// transaction. Rejects publication with [`MemoryError::StaleRevision`] if the stream's
     /// `view_revision` advanced after [`Self::begin_index_rebuild`] read L2.
+    ///
+    /// Covers strictly the eligible events in `0..prepared.covered_through_seq()` captured at
+    /// prepare time. Use [`Self::commit_index_rebuild_sql`] on SQLite hosts to also index any
+    /// eligible events concurrently appended at `seq >= prepared.covered_through_seq()`.
     pub fn commit_index_rebuild(
         &self,
         conn: &mut Connection,
@@ -304,6 +368,107 @@ impl MemoryStore {
         )?;
         tx.commit()?;
         Ok(indexed)
+    }
+
+    /// Connection-backed variant of [`Self::commit_index_rebuild`].
+    ///
+    /// Inside one `IMMEDIATE` transaction, verifies `view_revision == prepared.base_revision`
+    /// (failing with [`MemoryError::StaleRevision`] if `Clear`/`Forget` or another write
+    /// intervened), indexes the captured events in `0..prepared.covered_through_seq()`, **and**
+    /// atomically catches up any eligible L2 events concurrently appended at
+    /// `seq >= prepared.covered_through_seq()` by reading directly through `&*tx`.
+    pub fn commit_index_rebuild_sql<L: SqlEventLog>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        prepared: &PreparedIndexRebuild,
+    ) -> Result<usize, MemoryError> {
+        if prepared.namespace != self.namespace {
+            return Err(MemoryError::CorruptState);
+        }
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let fts = self.fts_table();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_state(&tx, &self.namespace)?;
+        if current.view_revision != prepared.base_revision {
+            return Err(MemoryError::StaleRevision {
+                expected: prepared.base_revision,
+                actual: current.view_revision,
+            });
+        }
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let tail = self.eligible_events_from(&tx, &bound, prepared.covered_through_seq)?;
+        let mut combined = prepared.events.clone();
+        for event in tail {
+            if !combined.iter().any(|existing| existing.seq == event.seq) {
+                combined.push(event);
+            }
+        }
+        let indexed = write_fts_entries(&tx, &fts, &combined, &eligibility)?;
+        tx.execute(
+            "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
+            params![&self.namespace, current.view_revision + 1],
+        )?;
+        tx.commit()?;
+        Ok(indexed)
+    }
+
+    /// Connection-backed atomic L1 index rebuild reading canonical L2 rows directly through the
+    /// active `IMMEDIATE` write transaction (zero full-log copies outside the transaction).
+    pub fn rebuild_index_sql<L: SqlEventLog>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+    ) -> Result<usize, MemoryError> {
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let fts = self.fts_table();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_state(&tx, &self.namespace)?;
+        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let eligible = self.eligible_events_from(&tx, &bound, 0)?;
+        let indexed = write_fts_entries(&tx, &fts, &eligible, &eligibility)?;
+        tx.execute(
+            "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
+            params![&self.namespace, current.view_revision + 1],
+        )?;
+        tx.commit()?;
+        Ok(indexed)
+    }
+
+    /// Connection-backed variant of [`Self::eligible_events_from`] for SQLite hosts.
+    pub fn eligible_events_from_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+        from_seq: u64,
+    ) -> Result<Vec<EventRecord>, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.eligible_events_from(conn, &bound, from_seq)
+    }
+
+    /// Connection-backed variant of [`Self::read_eligible_window`] for SQLite hosts.
+    pub fn read_eligible_window_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+        center_seq: u64,
+        radius: usize,
+    ) -> Result<Vec<EventRecord>, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.read_eligible_window(conn, &bound, center_seq, radius)
+    }
+
+    /// Connection-backed variant of [`Self::search`] for SQLite hosts.
+    pub fn search_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+        query: &SearchQuery,
+    ) -> Result<Vec<SearchHit>, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.search(conn, &bound, query)
     }
 
     /// Rebuild this stream's contentless FTS5 index strictly from currently eligible L2 events.
@@ -572,6 +737,47 @@ impl MemoryStore {
         self.forget_matching(conn, log, sequences, |_| false, |_| false)
     }
 
+    /// Connection-backed variant of [`Self::forget_sequences`] reading L2 through the active
+    /// `IMMEDIATE` transaction.
+    pub fn forget_sequences_sql<L: SqlEventLog>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        sequences: &[u64],
+    ) -> Result<SuppressionReport, MemoryError> {
+        self.forget_matching_sql(conn, log, sequences, |_| false, |_| false)
+    }
+
+    /// Connection-backed variant of [`Self::forget_matching`] reading canonical L2 rows directly
+    /// through the active `IMMEDIATE` write transaction (eliminating full-log copies and TOCTOU
+    /// windows between L2 scan and suppression write).
+    pub fn forget_matching_sql<L, FE, FC>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        named_sequences: &[u64],
+        event_predicate: FE,
+        entry_predicate: FC,
+    ) -> Result<SuppressionReport, MemoryError>
+    where
+        L: SqlEventLog,
+        FE: Fn(&EventRecord) -> bool,
+        FC: Fn(&CacheEntry) -> bool,
+    {
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let report = self.forget_matching_in_tx(
+            &tx,
+            &bound,
+            named_sequences,
+            event_predicate,
+            entry_predicate,
+        )?;
+        tx.commit()?;
+        Ok(report)
+    }
+
     /// Suppress named sequences for this stream plus any additional L2 events matched by a
     /// transient `event_predicate` (evaluated once at forget time; **zero tombstones persisted**),
     /// purge L0 entries citing suppressed events or matched by `entry_predicate`, and atomically
@@ -581,6 +787,32 @@ impl MemoryStore {
     pub fn forget_matching<L, FE, FC>(
         &self,
         conn: &mut Connection,
+        log: &L,
+        named_sequences: &[u64],
+        event_predicate: FE,
+        entry_predicate: FC,
+    ) -> Result<SuppressionReport, MemoryError>
+    where
+        L: EventLog,
+        FE: Fn(&EventRecord) -> bool,
+        FC: Fn(&CacheEntry) -> bool,
+    {
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let report = self.forget_matching_in_tx(
+            &tx,
+            log,
+            named_sequences,
+            event_predicate,
+            entry_predicate,
+        )?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    fn forget_matching_in_tx<L, FE, FC>(
+        &self,
+        tx: &Connection,
         log: &L,
         named_sequences: &[u64],
         event_predicate: FE,
@@ -623,9 +855,7 @@ impl MemoryStore {
             }
         }
 
-        conn.execute_batch("PRAGMA secure_delete = ON;")?;
         let fts = self.fts_table();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for &seq in &to_suppress {
             let seq_i64 = i64::try_from(seq).map_err(|_| MemoryError::CorruptState)?;
             tx.execute(
@@ -634,7 +864,7 @@ impl MemoryStore {
             )?;
         }
 
-        let existing = read_l0_entries(&tx, &self.namespace)?;
+        let existing = read_l0_entries(tx, &self.namespace)?;
         let mut purged_cache_entries = 0usize;
         for entry in existing {
             let cites_suppressed = entry
@@ -650,15 +880,14 @@ impl MemoryStore {
             }
         }
 
-        let eligibility = load_eligibility(&tx, &self.namespace)?;
-        let _ = write_fts_entries(&tx, &fts, &all, &eligibility)?;
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let _ = write_fts_entries(tx, &fts, &all, &eligibility)?;
 
         tx.execute(
             "UPDATE memlayers_state SET view_revision = view_revision + 1 WHERE namespace = ?1",
             [&self.namespace],
         )?;
-        let clear_before_seq = read_state(&tx, &self.namespace)?.clear_before_seq;
-        tx.commit()?;
+        let clear_before_seq = read_state(tx, &self.namespace)?.clear_before_seq;
 
         Ok(SuppressionReport {
             clear_before_seq,
@@ -739,6 +968,26 @@ impl MemoryStore {
         })
     }
 
+    /// Connection-backed variant of [`Self::freshness`] for SQLite hosts.
+    pub fn freshness_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+    ) -> Result<CacheFreshness, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.freshness(conn, &bound)
+    }
+
+    /// Connection-backed variant of [`Self::snapshot`] for SQLite hosts.
+    pub fn snapshot_sql<L: SqlEventLog>(
+        &self,
+        conn: &Connection,
+        log: &L,
+    ) -> Result<ViewSnapshot, MemoryError> {
+        let bound = BoundSqlLog { conn, log };
+        self.snapshot(conn, &bound)
+    }
+
     /// Persist a standalone entry directly (for example a pinned human edit or locked ADR) without
     /// advancing `projected_through_seq`. Returns the updated view revision.
     pub fn save_entry<L: EventLog, P: CachePolicy>(
@@ -749,9 +998,36 @@ impl MemoryStore {
         mutation: &CacheMutation,
     ) -> Result<i64, MemoryError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let state = read_state(&tx, &self.namespace)?;
-        let eligibility = load_eligibility(&tx, &self.namespace)?;
-        let current_entries = read_l0_entries(&tx, &self.namespace)?;
+        let next_rev = self.save_entry_in_tx(&tx, log, policy, mutation)?;
+        tx.commit()?;
+        Ok(next_rev)
+    }
+
+    /// Connection-backed variant of [`Self::save_entry`] reading canonical L2 rows through `&*tx`.
+    pub fn save_entry_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutation: &CacheMutation,
+    ) -> Result<i64, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let next_rev = self.save_entry_in_tx(&tx, &bound, policy, mutation)?;
+        tx.commit()?;
+        Ok(next_rev)
+    }
+
+    fn save_entry_in_tx<L: EventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+        mutation: &CacheMutation,
+    ) -> Result<i64, MemoryError> {
+        let state = read_state(tx, &self.namespace)?;
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let current_entries = read_l0_entries(tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = current_entries
             .into_iter()
             .map(|e| (e.key.clone(), e))
@@ -760,12 +1036,11 @@ impl MemoryStore {
         let next_rev = state.view_revision + 1;
         apply_single_mutation(log, policy, &eligibility, mutation, next_rev, &mut by_key)?;
 
-        write_l0_entries(&tx, &self.namespace, &by_key)?;
+        write_l0_entries(tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
             params![&self.namespace, next_rev],
         )?;
-        tx.commit()?;
         Ok(next_rev)
     }
 
@@ -792,6 +1067,26 @@ impl MemoryStore {
         )
     }
 
+    /// Connection-backed variant of [`Self::apply_batch`] reading canonical L2 rows through `&*tx`.
+    pub fn apply_batch_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let expected_revision = read_state(conn, &self.namespace)?.view_revision;
+        self.apply_batch_at_revision_sql(
+            conn,
+            log,
+            policy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )
+    }
+
     /// Revision-fenced version of [`Self::apply_batch`].
     ///
     /// Opens an `IMMEDIATE` transaction, verifies `view_revision == expected_revision` (failing
@@ -808,14 +1103,60 @@ impl MemoryStore {
         expected_revision: i64,
     ) -> Result<RefreshOutcome, MemoryError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let state = read_state(&tx, &self.namespace)?;
+        let outcome = self.apply_batch_in_tx(
+            &tx,
+            log,
+            policy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    /// Connection-backed variant of [`Self::apply_batch_at_revision`] reading canonical L2 rows
+    /// directly through the active `IMMEDIATE` write transaction (`&*tx`).
+    pub fn apply_batch_at_revision_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+        expected_revision: i64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let outcome = self.apply_batch_in_tx(
+            &tx,
+            &bound,
+            policy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    fn apply_batch_in_tx<L: EventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+        expected_revision: i64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let state = read_state(tx, &self.namespace)?;
         if state.view_revision != expected_revision {
             return Err(MemoryError::StaleRevision {
                 expected: expected_revision,
                 actual: state.view_revision,
             });
         }
-        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let eligibility = load_eligibility(tx, &self.namespace)?;
         let total = log
             .event_count()
             .map_err(|err| MemoryError::HostLog(err.to_string()))?;
@@ -833,7 +1174,7 @@ impl MemoryStore {
             Vec::new()
         };
 
-        let current_entries = read_l0_entries(&tx, &self.namespace)?;
+        let current_entries = read_l0_entries(tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = current_entries
             .into_iter()
             .map(|e| (e.key.clone(), e))
@@ -892,7 +1233,7 @@ impl MemoryStore {
         let new_projected = state.projected_through_seq.max(batch_end_seq);
         let projected_i64 = i64::try_from(new_projected).map_err(|_| MemoryError::CorruptState)?;
 
-        write_l0_entries(&tx, &self.namespace, &by_key)?;
+        write_l0_entries(tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state \
              SET projected_through_seq = ?2, \
@@ -902,7 +1243,6 @@ impl MemoryStore {
              WHERE namespace = ?1",
             params![&self.namespace, projected_i64, next_rev],
         )?;
-        tx.commit()?;
 
         let active_entries = by_key
             .values()
@@ -945,6 +1285,26 @@ impl MemoryStore {
         )
     }
 
+    /// Connection-backed variant of [`Self::rebuild`] reading canonical L2 rows through `&*tx`.
+    pub fn rebuild_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        projected_through_seq: u64,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let expected_revision = read_state(conn, &self.namespace)?.view_revision;
+        self.rebuild_at_revision_sql(
+            conn,
+            log,
+            policy,
+            mutations,
+            projected_through_seq,
+            expected_revision,
+        )
+    }
+
     /// Revision-fenced version of [`Self::rebuild`].
     ///
     /// Rejects publication with [`MemoryError::StaleRevision`] if the stream's `view_revision`
@@ -959,18 +1319,64 @@ impl MemoryStore {
         expected_revision: i64,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let state = read_state(&tx, &self.namespace)?;
+        let out = self.rebuild_in_tx(
+            &tx,
+            log,
+            policy,
+            mutations,
+            projected_through_seq,
+            expected_revision,
+        )?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Connection-backed variant of [`Self::rebuild_at_revision`] reading canonical L2 rows
+    /// directly through `&*tx`.
+    pub fn rebuild_at_revision_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        projected_through_seq: u64,
+        expected_revision: i64,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let out = self.rebuild_in_tx(
+            &tx,
+            &bound,
+            policy,
+            mutations,
+            projected_through_seq,
+            expected_revision,
+        )?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    fn rebuild_in_tx<L: EventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        projected_through_seq: u64,
+        expected_revision: i64,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let state = read_state(tx, &self.namespace)?;
         if state.view_revision != expected_revision {
             return Err(MemoryError::StaleRevision {
                 expected: expected_revision,
                 actual: state.view_revision,
             });
         }
-        let eligibility = load_eligibility(&tx, &self.namespace)?;
+        let eligibility = load_eligibility(tx, &self.namespace)?;
         let next_rev = state.view_revision + 1;
 
         // Seed with pinned entries that survive rebuilds.
-        let mut by_key: BTreeMap<String, CacheEntry> = read_l0_entries(&tx, &self.namespace)?
+        let mut by_key: BTreeMap<String, CacheEntry> = read_l0_entries(tx, &self.namespace)?
             .into_iter()
             .filter(|e| e.pinned)
             .map(|e| (e.key.clone(), e))
@@ -986,7 +1392,7 @@ impl MemoryStore {
         let new_projected = projected_through_seq.max(state.clear_before_seq);
         let projected_i64 = i64::try_from(new_projected).map_err(|_| MemoryError::CorruptState)?;
 
-        write_l0_entries(&tx, &self.namespace, &by_key)?;
+        write_l0_entries(tx, &self.namespace, &by_key)?;
         tx.execute(
             "UPDATE memlayers_state \
              SET projected_through_seq = ?2, \
@@ -996,7 +1402,6 @@ impl MemoryStore {
              WHERE namespace = ?1",
             params![&self.namespace, projected_i64, next_rev],
         )?;
-        tx.commit()?;
 
         let mut out: Vec<CacheEntry> = by_key.into_values().collect();
         out.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.key.cmp(&b.key)));
@@ -1013,9 +1418,35 @@ impl MemoryStore {
         policy: &P,
     ) -> Result<Vec<CacheEntry>, MemoryError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let state = read_state(&tx, &self.namespace)?;
-        let eligibility = load_eligibility(&tx, &self.namespace)?;
-        let existing = read_l0_entries(&tx, &self.namespace)?;
+        let out = self.verify_sources_in_tx(&tx, log, policy)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Connection-backed variant of [`Self::verify_sources`] reading canonical L2 rows through
+    /// `&*tx`.
+    pub fn verify_sources_sql<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        conn: &mut Connection,
+        log: &L,
+        policy: &P,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound = BoundSqlLog { conn: &tx, log };
+        let out = self.verify_sources_in_tx(&tx, &bound, policy)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    fn verify_sources_in_tx<L: EventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let state = read_state(tx, &self.namespace)?;
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let existing = read_l0_entries(tx, &self.namespace)?;
         let mut by_key: BTreeMap<String, CacheEntry> = existing
             .iter()
             .cloned()
@@ -1025,13 +1456,12 @@ impl MemoryStore {
         let next_rev = state.view_revision + 1;
         let changed = verify_map_in_place(log, policy, &eligibility, next_rev, &mut by_key)?;
         if changed {
-            write_l0_entries(&tx, &self.namespace, &by_key)?;
+            write_l0_entries(tx, &self.namespace, &by_key)?;
             tx.execute(
                 "UPDATE memlayers_state SET view_revision = ?2 WHERE namespace = ?1",
                 params![&self.namespace, next_rev],
             )?;
         }
-        tx.commit()?;
         let mut out: Vec<CacheEntry> = by_key.into_values().collect();
         out.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.key.cmp(&b.key)));
         Ok(out)

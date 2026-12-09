@@ -22,7 +22,7 @@ pub use cache::{
     InvalidationDecision, MarkdownViewRenderer, MutationAction, RefreshOutcome, SourceVerification,
     ViewSnapshot, DEFAULT_MAX_VIEW_CHARS,
 };
-pub use event_log::{EventId, EventLog, EventRecord, InMemoryEventLog};
+pub use event_log::{EventId, EventLog, EventRecord, InMemoryEventLog, SqlEventLog};
 pub use search::{
     FieldFilter, MatchedField, SearchHit, SearchOrdering, SearchPolicy, SearchQuery,
     DEFAULT_MAX_EXCERPT_CHARS, DEFAULT_MAX_SEARCH_HITS,
