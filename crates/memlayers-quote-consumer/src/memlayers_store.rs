@@ -7,12 +7,12 @@
 use crate::events::{
     append_quote_event, count_quote_events, ensure_quote_events_table, get_quote_event_by_id,
     get_quote_event_by_seq, open_wal_connection, read_quote_events_range, AuthoritativeRule,
-    QuoteEvent, QuoteEventRow, QuoteSearchHit, QUOTE_SEARCH_MAX_EXCERPT_CHARS,
+    QuoteEvent, QuoteEventKind, QuoteEventRow, QuoteSearchHit, QUOTE_SEARCH_MAX_EXCERPT_CHARS,
     QUOTE_SEARCH_MAX_HITS,
 };
 use memlayers::{
     lexical_source_support, AdmissionDecision, CacheEntry, CacheMutation, CachePolicy,
-    ConflictResolution, EventId, EventRecord, FieldFilter, InvalidationDecision,
+    ConflictResolution, EntryStatus, EventId, EventRecord, FieldFilter, InvalidationDecision,
     MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction, PreparedIndexRebuild,
     RefreshOutcome, SearchOrdering, SearchPolicy, SearchQuery, SourceVerification, SqlEventLog,
     SuppressionReport, ViewSnapshot,
@@ -20,6 +20,9 @@ use memlayers::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Metadata tag marking a mutation backed by an explicit regrant/approval/extension event.
+pub const EXPLICIT_REGRANT_TAG: &str = "explicit_regrant";
 
 /// Domain-specific L0 categories for quote histories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,12 +93,54 @@ impl CachePolicy for QuoteCachePolicy {
         if incoming.authority < existing.authority {
             return ConflictResolution::KeepExisting;
         }
+        if incoming.action == MutationAction::Set
+            && matches!(
+                existing.status,
+                EntryStatus::Resolved | EntryStatus::Invalidated
+            )
+            && incoming.authority <= existing.authority
+        {
+            return ConflictResolution::KeepExisting;
+        }
         match incoming.action {
             MutationAction::Set => ConflictResolution::Supersede,
             MutationAction::Resolve => ConflictResolution::Resolve,
             MutationAction::Invalidate => ConflictResolution::Invalidate,
             MutationAction::Remove => ConflictResolution::Remove,
         }
+    }
+
+    fn authorize_reopen(
+        &self,
+        existing: &CacheEntry,
+        incoming: &CacheMutation,
+        sources: &[EventRecord],
+    ) -> ConflictResolution {
+        if incoming.authority < existing.authority {
+            return ConflictResolution::KeepExisting;
+        }
+        if incoming.action == MutationAction::Set
+            && matches!(
+                existing.status,
+                EntryStatus::Resolved | EntryStatus::Invalidated
+            )
+            && incoming.authority <= existing.authority
+        {
+            if incoming.metadata.as_deref() != Some(EXPLICIT_REGRANT_TAG) {
+                return ConflictResolution::KeepExisting;
+            }
+            let max_existing_seq = max_quote_seq(&existing.source_ids);
+            let has_newer_regrant_source = sources.iter().any(|src| {
+                is_explicit_regrant_source(&src.content)
+                    && max_existing_seq.is_none_or(|existing_max| src.seq > existing_max)
+            });
+            return if has_newer_regrant_source {
+                ConflictResolution::Supersede
+            } else {
+                ConflictResolution::KeepExisting
+            };
+        }
+        self.resolve_conflict(existing, incoming)
     }
 
     fn evaluate_invalidation(
@@ -151,7 +196,117 @@ impl CachePolicy for QuoteCachePolicy {
     }
 }
 
-fn significant_tokens(text: &str) -> Vec<String> {
+fn max_quote_seq(source_ids: &[EventId]) -> Option<u64> {
+    source_ids
+        .iter()
+        .filter_map(|id| id.as_str().strip_prefix("qt:")?.parse::<u64>().ok())
+        .max()
+}
+
+fn is_explicit_regrant_source(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with("[ONE_OFF_EXCEPTION]")
+        || trimmed.starts_with("[APPROVAL]")
+        || (trimmed.starts_with("[VALIDITY_NOTICE]") && trimmed.contains("EXTENDED"))
+}
+
+fn is_regrant_event_row(row: &QuoteEventRow) -> bool {
+    match row.kind_tag.as_str() {
+        "one_off_exception" | "approval" => true,
+        "validity_notice" => match row.parse_kind() {
+            Ok(QuoteEventKind::ValidityNotice {
+                revoked_or_expired, ..
+            }) => !revoked_or_expired,
+            _ => row.primary_text.contains("EXTENDED"),
+        },
+        _ => false,
+    }
+}
+
+/// Typed LLM-proposed quote cache update validated before entering `memlayers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawLlmQuoteUpdate {
+    pub category: String,
+    pub key: String,
+    pub action: String,
+    pub value: String,
+    pub seq: u64,
+}
+
+/// Validate and convert raw LLM-proposed updates against the current `batch` of L2 quote events:
+/// - Accepts a mutation ONLY when `item.seq` belongs to `batch`.
+/// - Derives `effective_at` strictly from the matching [`QuoteEventRow::day`] in `batch`.
+/// - Verifies lexical source support ([`lexical_source_support`]) for `"upsert"` actions against
+///   that matching event's `primary_text` + `details_text` + `day`, dropping unsupported updates.
+/// - Attaches [`EXPLICIT_REGRANT_TAG`] ONLY when the cited event is `"one_off_exception"`,
+///   `"approval"`, or an `"EXTENDED"` `"validity_notice"`, NEVER `"general_note"`.
+/// - Maps `"revoke"` -> [`CacheMutation::derived_resolve`] and `"upsert"` ->
+///   [`CacheMutation::derived_set`], ordered stably by ascending `seq`.
+pub fn filter_and_build_guarded_llm_mutations(
+    updates: &[RawLlmQuoteUpdate],
+    batch: &[QuoteEventRow],
+) -> Vec<CacheMutation> {
+    let mut accepted: Vec<(u64, CacheMutation)> = Vec::new();
+    for item in updates {
+        let Some(row) = batch.iter().find(|r| r.seq == item.seq) else {
+            continue;
+        };
+        let action = item.action.trim().to_ascii_lowercase();
+        let category = item.category.trim();
+        let key = item.key.trim();
+        let value = item.value.trim();
+
+        match action.as_str() {
+            "upsert" => {
+                if value.is_empty() {
+                    continue;
+                }
+                let cat_lower = category.to_ascii_lowercase();
+                let kind_ok = match cat_lower.as_str() {
+                    "approval" => row.kind_tag == "approval",
+                    "exception" => {
+                        row.kind_tag == "one_off_exception"
+                            || (row.kind_tag == "validity_notice"
+                                && row.primary_text.contains("EXTENDED"))
+                    }
+                    _ => true,
+                };
+                if !kind_ok {
+                    continue;
+                }
+                let source_text = match row.details_text.as_deref() {
+                    Some(details) if !details.trim().is_empty() => {
+                        format!("{} {}", row.primary_text, details)
+                    }
+                    _ => row.primary_text.clone(),
+                };
+                if !claimed_dates_grounded(value, &row.day, &source_text) {
+                    continue;
+                }
+                if !lexical_source_support(value, &source_text, &row.day, 1, 3) {
+                    continue;
+                }
+                let mut mutation =
+                    CacheMutation::derived_set(category, key, value, row.day.clone(), row.seq);
+                if is_regrant_event_row(row) {
+                    mutation = mutation.with_metadata(EXPLICIT_REGRANT_TAG);
+                }
+                accepted.push((row.seq, mutation));
+            }
+            "revoke" => {
+                let mutation =
+                    CacheMutation::derived_resolve(category, key, value, row.day.clone(), row.seq);
+                accepted.push((row.seq, mutation));
+            }
+            _ => continue,
+        }
+    }
+    accepted.sort_by_key(|(seq, _)| *seq);
+    accepted.into_iter().map(|(_, m)| m).collect()
+}
+
+pub(crate) fn significant_tokens(text: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "the",
         "and",
@@ -193,7 +348,36 @@ fn significant_tokens(text: &str) -> Vec<String> {
     out
 }
 
-fn overlap_count(a: &[String], b: &[String]) -> usize {
+/// Verify that any explicit `YYYY-MM-DD` date written inside an extracted `value` actually
+/// appears in the cited source event's `day` or verbatim text.
+fn claimed_dates_grounded(value: &str, source_day: &str, source_text: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10 {
+        return true;
+    }
+    let mut i = 0;
+    while i + 10 <= bytes.len() {
+        let slice = &bytes[i..i + 10];
+        let is_date = slice[0..4].iter().all(u8::is_ascii_digit)
+            && slice[4] == b'-'
+            && slice[5..7].iter().all(u8::is_ascii_digit)
+            && slice[7] == b'-'
+            && slice[8..10].iter().all(u8::is_ascii_digit);
+        if is_date {
+            if let Ok(date_str) = std::str::from_utf8(slice) {
+                if source_day != date_str && !source_text.contains(date_str) {
+                    return false;
+                }
+            }
+            i += 10;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+pub(crate) fn overlap_count(a: &[String], b: &[String]) -> usize {
     a.iter().filter(|tok| b.contains(tok)).count()
 }
 
@@ -442,6 +626,50 @@ impl MemlayersQuoteStore {
     pub fn snapshot(&self) -> Result<ViewSnapshot, MemoryError> {
         let log = QuoteSqlLog::new(&self.stream_id);
         self.memory.snapshot_sql(&self.conn, &log)
+    }
+
+    /// Read actual persisted `(entry_key, status, effective_at, value)` rows directly from
+    /// `memlayers_l0_entries` for this stream's namespace (used for post-reopen privacy checks).
+    pub fn persisted_l0_rows(&self) -> Result<Vec<(String, String, String, String)>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT entry_key, status, effective_at, value \
+             FROM memlayers_l0_entries \
+             WHERE namespace = ?1 \
+             ORDER BY entry_key",
+        )?;
+        let rows = stmt.query_map([self.memory.namespace()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn total_event_count(&self) -> Result<u64, MemoryError> {
+        Ok(count_quote_events(&self.conn, &self.stream_id)?)
+    }
+
+    pub(crate) fn eligible_events_in_range(
+        &self,
+        start_seq: u64,
+        end_seq_exclusive: u64,
+    ) -> Result<Vec<QuoteEventRow>, MemoryError> {
+        let log = QuoteSqlLog::new(&self.stream_id);
+        let records = self
+            .memory
+            .eligible_events_from_sql(&self.conn, &log, start_seq)?;
+        let mut out = Vec::new();
+        for rec in records {
+            if rec.seq >= end_seq_exclusive {
+                continue;
+            }
+            if let Some(row) = get_quote_event_by_seq(&self.conn, &self.stream_id, rec.seq)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
     pub fn render_prompt_view(

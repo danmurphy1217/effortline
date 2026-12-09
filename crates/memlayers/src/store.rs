@@ -1525,7 +1525,16 @@ fn apply_single_mutation<L: EventLog, P: CachePolicy>(
     }
 
     if let Some(existing_entry) = by_key.get(&key).cloned() {
-        match policy.resolve_conflict(&existing_entry, &effective_mutation) {
+        let resolution = if effective_mutation.action == MutationAction::Set
+            && matches!(
+                existing_entry.status,
+                EntryStatus::Resolved | EntryStatus::Invalidated
+            ) {
+            policy.authorize_reopen(&existing_entry, &effective_mutation, &source_events)
+        } else {
+            policy.resolve_conflict(&existing_entry, &effective_mutation)
+        };
+        match resolution {
             ConflictResolution::KeepExisting => return Ok(true),
             ConflictResolution::Remove => {
                 by_key.remove(&key);

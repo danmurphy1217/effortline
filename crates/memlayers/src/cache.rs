@@ -94,14 +94,22 @@ pub struct CacheEntry {
 }
 
 /// Requested state transition for one L0 cache entry.
+///
+/// **Model-facing prompt guidance:** When exposing L0 mutations in an LLM JSON schema, prefer the
+/// unambiguous verbs **`"upsert"`** (mapped to [`MutationAction::Set`]) and **`"revoke"`**
+/// (mapped to [`MutationAction::Resolve`] or [`MutationAction::Invalidate`]). Smaller local models
+/// frequently misread the English word `"resolve"` as *"settled / approved"* and accidentally emit
+/// it for brand-new active facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutationAction {
-    /// Insert or replace the entry as `Active`.
+    /// Insert or replace the entry as `Active` (recommended model-facing verb: `"upsert"`).
     Set,
-    /// Mark the entry `Resolved` while preserving supersession lineage.
+    /// Mark an existing entry `Resolved` while preserving supersession lineage (recommended
+    /// model-facing verb: `"revoke"`).
     Resolve,
-    /// Mark the entry `Invalidated` while preserving lineage.
+    /// Mark an existing entry `Invalidated` while preserving lineage (recommended model-facing
+    /// verb: `"revoke"`).
     Invalidate,
     /// Delete the entry from L0 entirely.
     Remove,
@@ -188,6 +196,18 @@ impl CacheMutation {
             source_seqs: Vec::new(),
             metadata: None,
         }
+    }
+
+    /// Attach optional opaque host metadata (for example an explicit regrant tag).
+    pub fn with_metadata(mut self, metadata: impl Into<String>) -> Self {
+        self.metadata = Some(metadata.into());
+        self
+    }
+
+    /// Override mutation authority level.
+    pub fn with_authority(mut self, authority: Authority) -> Self {
+        self.authority = authority;
+        self
     }
 }
 
@@ -326,6 +346,21 @@ pub trait CachePolicy {
         }
     }
 
+    /// Optional hook evaluated when an incoming [`MutationAction::Set`] attempts to reopen an
+    /// existing entry whose status is [`EntryStatus::Resolved`] or [`EntryStatus::Invalidated`].
+    ///
+    /// Receives the verified L2 `sources` cited by `incoming` so host policies can block
+    /// accidental reopening from casual mentions while authorizing a genuine, later,
+    /// source-backed regrant. Defaults to delegating to [`Self::resolve_conflict`].
+    fn authorize_reopen(
+        &self,
+        existing: &CacheEntry,
+        incoming: &CacheMutation,
+        _sources: &[EventRecord],
+    ) -> ConflictResolution {
+        self.resolve_conflict(existing, incoming)
+    }
+
     /// Optional custom invalidation hook evaluated for each existing active entry whenever a new
     /// batch of eligible L2 events is processed (e.g. expiry, superseded topics, or domain rules).
     fn evaluate_invalidation(
@@ -353,6 +388,8 @@ pub trait CachePolicy {
 pub struct DefaultCachePolicy {
     allowed_categories: Option<HashSet<String>>,
     respect_higher_authority: bool,
+    block_reopening_closed: bool,
+    regrant_metadata: Option<String>,
     lexical_grounding: Option<(usize, usize)>,
     max_entries: Option<usize>,
 }
@@ -362,6 +399,8 @@ impl Default for DefaultCachePolicy {
         Self {
             allowed_categories: None,
             respect_higher_authority: true,
+            block_reopening_closed: false,
+            regrant_metadata: None,
             lexical_grounding: None,
             max_entries: None,
         }
@@ -369,7 +408,8 @@ impl Default for DefaultCachePolicy {
 }
 
 impl DefaultCachePolicy {
-    /// Start with default settings: allow any non-empty category, respect higher authority.
+    /// Start with default settings: allow any non-empty category, respect higher authority,
+    /// reject `Resolve`/`Invalidate` on missing keys.
     pub fn new() -> Self {
         Self::default()
     }
@@ -396,6 +436,24 @@ impl DefaultCachePolicy {
         self
     }
 
+    /// Opt-in guard blocking lower- or equal-authority `Set` updates from reopening
+    /// [`EntryStatus::Resolved`] or [`EntryStatus::Invalidated`] entries.
+    ///
+    /// Higher-authority mutations (e.g. [`Authority::PINNED`]) can still reopen closed entries,
+    /// and a host can additionally authorize source-backed equal-authority regrants via
+    /// [`Self::with_regrant_metadata`] or by overriding [`CachePolicy::authorize_reopen`].
+    pub fn block_reopening_closed(mut self, enabled: bool) -> Self {
+        self.block_reopening_closed = enabled;
+        self
+    }
+
+    /// Allow an equal-authority `Set` mutation to reopen a `Resolved`/`Invalidated` entry when
+    /// `mutation.metadata` matches `tag` **and** its cited L2 source events pass verification.
+    pub fn with_regrant_metadata(mut self, tag: impl Into<String>) -> Self {
+        self.regrant_metadata = Some(tag.into());
+        self
+    }
+
     /// Enable reusable lexical grounding verification (`numerator / denominator` salient token
     /// overlap against cited L2 source text; e.g. `(1, 3)` requires at least 1/3 salient tokens).
     pub fn with_lexical_grounding(mut self, numerator: usize, denominator: usize) -> Self {
@@ -411,7 +469,7 @@ impl DefaultCachePolicy {
 }
 
 impl CachePolicy for DefaultCachePolicy {
-    fn admit(&self, mutation: &CacheMutation, _existing: Option<&CacheEntry>) -> AdmissionDecision {
+    fn admit(&self, mutation: &CacheMutation, existing: Option<&CacheEntry>) -> AdmissionDecision {
         let cat = normalize_key(&mutation.category);
         let key = normalize_key(&mutation.key);
         if cat.is_empty() || key.is_empty() {
@@ -421,6 +479,14 @@ impl CachePolicy for DefaultCachePolicy {
             if !allowed.contains(&cat) {
                 return AdmissionDecision::Reject;
             }
+        }
+        // Reject closing/invalidating a key that does not exist in L0.
+        if matches!(
+            mutation.action,
+            MutationAction::Resolve | MutationAction::Invalidate
+        ) && existing.is_none()
+        {
+            return AdmissionDecision::Reject;
         }
         if mutation.action == MutationAction::Set && mutation.value.trim().is_empty() {
             return AdmissionDecision::Reject;
@@ -436,12 +502,67 @@ impl CachePolicy for DefaultCachePolicy {
         if self.respect_higher_authority && incoming.authority < existing.authority {
             return ConflictResolution::KeepExisting;
         }
+        if self.block_reopening_closed
+            && incoming.action == MutationAction::Set
+            && matches!(
+                existing.status,
+                EntryStatus::Resolved | EntryStatus::Invalidated
+            )
+            && incoming.authority <= existing.authority
+        {
+            return ConflictResolution::KeepExisting;
+        }
         match incoming.action {
             MutationAction::Set => ConflictResolution::Supersede,
             MutationAction::Resolve => ConflictResolution::Resolve,
             MutationAction::Invalidate => ConflictResolution::Invalidate,
             MutationAction::Remove => ConflictResolution::Remove,
         }
+    }
+
+    fn authorize_reopen(
+        &self,
+        existing: &CacheEntry,
+        incoming: &CacheMutation,
+        sources: &[EventRecord],
+    ) -> ConflictResolution {
+        if self.respect_higher_authority && incoming.authority < existing.authority {
+            return ConflictResolution::KeepExisting;
+        }
+        if self.block_reopening_closed
+            && incoming.action == MutationAction::Set
+            && matches!(
+                existing.status,
+                EntryStatus::Resolved | EntryStatus::Invalidated
+            )
+            && incoming.authority <= existing.authority
+        {
+            let tag_matches = self
+                .regrant_metadata
+                .as_deref()
+                .is_some_and(|tag| incoming.metadata.as_deref() == Some(tag));
+            if tag_matches && !sources.is_empty() {
+                let probe = CacheEntry {
+                    category: normalize_key(&incoming.category),
+                    key: normalize_key(&incoming.key),
+                    value: incoming.value.trim().to_owned(),
+                    effective_at: incoming.effective_at.clone(),
+                    status: EntryStatus::Active,
+                    authority: incoming.authority,
+                    pinned: incoming.pinned,
+                    provenance_label: incoming.provenance_label.clone(),
+                    source_ids: sources.iter().map(|s| s.id.clone()).collect(),
+                    supersedes: Vec::new(),
+                    revision: existing.revision + 1,
+                    metadata: incoming.metadata.clone(),
+                };
+                if self.verify_source(&probe, sources) == SourceVerification::Verified {
+                    return ConflictResolution::Supersede;
+                }
+            }
+            return ConflictResolution::KeepExisting;
+        }
+        self.resolve_conflict(existing, incoming)
     }
 
     fn verify_source(&self, entry: &CacheEntry, sources: &[EventRecord]) -> SourceVerification {

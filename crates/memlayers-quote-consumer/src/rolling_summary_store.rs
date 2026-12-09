@@ -203,6 +203,38 @@ impl RollingSummaryQuoteStore {
         )?)
     }
 
+    /// Read the actual persisted `quote_summary_state.summary_text` and
+    /// `quote_summary_rules.rule_text` rows directly from SQLite for this stream
+    /// (used for post-reopen privacy verification).
+    pub fn persisted_summary_and_rules_raw(&self) -> Result<String, SummaryStoreError> {
+        let summary: String = self.conn.query_row(
+            "SELECT summary_text FROM quote_summary_state WHERE stream_id = ?1",
+            [&self.stream_id],
+            |row| row.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT rule_key, rule_text FROM quote_summary_rules \
+             WHERE stream_id = ?1 ORDER BY rule_key",
+        )?;
+        let rows = stmt.query_map([&self.stream_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = String::new();
+        if !summary.is_empty() {
+            out.push_str(&summary);
+        }
+        for row in rows {
+            let (key, text) = row?;
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&key);
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        Ok(out)
+    }
+
     pub fn save_summary_at_revision(
         &mut self,
         expected_revision: i64,
