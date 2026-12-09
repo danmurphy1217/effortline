@@ -10,6 +10,27 @@ Follow the agent guidance published by the model labs, not habits that work agai
 
 Add prompt text only when a repeatable failure shows that the model needs guidance. First remove or revise a rule that already covers the behavior. Keep each rule in one place. Do not add text to work around a bug, an evaluation problem, a provider setting, or an open product decision.
 
+## Remove structure the model no longer needs
+
+Harness structure has a goldilocks zone, and it moves as models improve. A rule that patched a gap in an older model becomes cost without benefit in a newer one. Re-audit prompts and harness rules when the model changes, and remove what no longer earns its place. Measure the change with evaluations before and after, and compare score and cost, not score alone.
+
+Avoid these patterns unless an evaluation on the current model shows they help:
+
+- **Verification rituals.** Telling the model to double-check its work, or to look something up again after it already did. Check finished work once against clear completion criteria instead.
+- **Redundant review.** A reviewer that checks every tool call or intermediate step. Review the finished result, not each step.
+- **Reasoning scaffolds.** Tags or tools that tell the model to think out loud, when the model already reasons between tool calls.
+- **Fixed process guidance.** Prescribing the steps to a task. Give the goal, the reasons behind it, and the completion criteria. Prescribe steps only when their order or completeness matters.
+- **Narrow, overlapping tools.** Prefer a few broad tools with simple interfaces. Keep a narrow tool only when it enforces a boundary or testing shows it helps.
+- **Mandatory delegation.** Offer a specialist or a tool, do not require the model to use it. Let the model divide work by the context each part needs.
+- **Boosters.** IMPORTANT, MUST, CRITICAL, or "be extra careful" add effort without a calibrated signal. Use a real effort control instead, or state the completion criterion.
+- **Hidden resource signals.** When a limit bounds the model's work, show it the limit. A budget too small for the task makes the model stop early.
+
+For each rule kept, say when it applies and why.
+
+This guidance comes from frontier-model labs. Effortline's local model is smaller, so a pattern that is dead weight on a frontier model may still be load-bearing here. Do not remove a rule on the article's say-so. Remove it only when the local evaluation shows no loss.
+
+Source: Anthropic, "Unhobbling agent harnesses", https://claude.dev/blog/unhobbling-agent-harnesses/, 2026-12-08.
+
 ## Write for people
 
 Prompts and tool context can appear in model replies. Use clear words that are safe to show to users. Name tools and fields for their meaning. Explain internal terms when they cannot be avoided. Write short, direct instructions that describe the result you want and how to recognize it. Avoid repeated rules, slogans, and examples unless an evaluation shows they improve the result.
