@@ -4,8 +4,8 @@
 use memlayers::{
     AdmissionDecision, Authority, CacheEntry, CacheMutation, CachePolicy, DefaultCachePolicy,
     EntryStatus, EventId, EventRecord, FieldFilter, InMemoryEventLog, InvalidationDecision,
-    MarkdownViewRenderer, MatchedField, MemoryError, MemoryStore, RefreshOutcome, SearchOrdering,
-    SearchPolicy, SearchQuery,
+    MarkdownViewRenderer, MatchedField, MemoryError, MemoryStore, MutationAction, RefreshOutcome,
+    SearchOrdering, SearchPolicy, SearchQuery,
 };
 use rusqlite::Connection;
 use std::sync::{Arc, Barrier};
@@ -737,4 +737,166 @@ fn two_stream_forget_rejects_stale_rebuild_and_isolates_sibling_stream() {
     assert!(!raw
         .windows(b"zenith".len())
         .any(|w| w.eq_ignore_ascii_case(b"zenith")));
+}
+
+#[test]
+fn default_policy_lifecycle_guards_block_missing_close_and_accidental_reopen() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let store = MemoryStore::new("lifecycle_guard");
+    store.ensure_schema(&conn).unwrap();
+
+    let mut log = InMemoryEventLog::new();
+    log.push(
+        "ev:0",
+        "2026-01-05",
+        "Finance",
+        "Granted $3,200 CAM waiver for Eval Lot 1 only.",
+        None,
+    );
+    log.push(
+        "ev:1",
+        "2026-01-28",
+        "Finance",
+        "Revoked Eval Lot 1 CAM waiver; standard fee applies.",
+        None,
+    );
+    log.push(
+        "ev:2",
+        "2026-02-10",
+        "Sales",
+        "Buyer asked whether the Eval Lot 1 CAM waiver still applies.",
+        None,
+    );
+    log.push(
+        "ev:3",
+        "2026-03-01",
+        "Finance",
+        "Explicitly regranted $3,200 CAM waiver for PO-9900.",
+        None,
+    );
+
+    let policy = DefaultCachePolicy::new()
+        .allow_categories(["exception", "constraint"])
+        .block_reopening_closed(true)
+        .with_regrant_metadata("explicit_regrant")
+        .with_lexical_grounding(1, 3);
+
+    // 1) Resolve / Invalidate on missing keys must be rejected by DefaultCachePolicy.
+    let missing_close = vec![
+        CacheMutation::derived_resolve("exception", "missing_waiver", "closed", "2026-01-05", 0),
+        CacheMutation {
+            category: "constraint".into(),
+            key: "missing_constraint".into(),
+            action: MutationAction::Invalidate,
+            value: "invalidated".into(),
+            effective_at: "2026-01-05".into(),
+            authority: Authority::DERIVED,
+            pinned: false,
+            provenance_label: "derived".into(),
+            source_seqs: vec![0],
+            metadata: None,
+        },
+    ];
+    let outcome0 = store
+        .apply_batch(&mut conn, &log, &policy, &missing_close, 1)
+        .unwrap();
+    assert!(matches!(
+        outcome0,
+        RefreshOutcome::Applied {
+            active_entries: 0,
+            rejected_mutations: 2,
+            ..
+        }
+    ));
+
+    // 2) Pin an authoritative rule and verify derived updates cannot touch it.
+    let pinned = CacheMutation::pinned_set(
+        "constraint",
+        "standard_policy",
+        "Standard fee applies unless written waiver exists.",
+        "2025-09-01",
+        "contract_rule",
+    );
+    store.save_entry(&mut conn, &log, &policy, &pinned).unwrap();
+
+    // 3) Grant and revoke in the same batch -> ends Resolved (not Active).
+    let grant_and_revoke = vec![
+        CacheMutation::derived_set(
+            "exception",
+            "cam_waiver",
+            "Granted $3,200 CAM waiver for Eval Lot 1 only",
+            "2026-01-05",
+            0,
+        ),
+        CacheMutation::derived_resolve(
+            "exception",
+            "cam_waiver",
+            "Revoked Eval Lot 1 CAM waiver",
+            "2026-01-28",
+            1,
+        ),
+        CacheMutation::derived_set(
+            "constraint",
+            "standard_policy",
+            "Derived attempt to overwrite pinned rule",
+            "2026-01-28",
+            1,
+        ),
+    ];
+    store
+        .apply_batch(&mut conn, &log, &policy, &grant_and_revoke, 2)
+        .unwrap();
+    let entries_after_revoke = store.entries(&conn).unwrap();
+    let waiver = entries_after_revoke
+        .iter()
+        .find(|e| e.key == "cam_waiver")
+        .unwrap();
+    assert_eq!(waiver.status, EntryStatus::Resolved);
+    let rule = entries_after_revoke
+        .iter()
+        .find(|e| e.key == "standard_policy")
+        .unwrap();
+    assert!(rule.pinned);
+    assert!(rule.value.contains("Standard fee applies"));
+
+    // 4) Casual inquiry (equal-authority derived Set without explicit_regrant) CANNOT reopen!
+    let accidental_reopen = vec![CacheMutation::derived_set(
+        "exception",
+        "cam_waiver",
+        "Eval Lot 1 CAM waiver still applies",
+        "2026-02-10",
+        2,
+    )];
+    store
+        .apply_batch(&mut conn, &log, &policy, &accidental_reopen, 3)
+        .unwrap();
+    let waiver_still_closed = store
+        .entries(&conn)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.key == "cam_waiver")
+        .unwrap();
+    assert_eq!(waiver_still_closed.status, EntryStatus::Resolved);
+
+    // 5) Explicit source-backed regrant (matching metadata + grounded in seq=3) DOES reopen!
+    let explicit_regrant = vec![CacheMutation::derived_set(
+        "exception",
+        "cam_waiver",
+        "Explicitly regranted $3,200 CAM waiver for PO-9900",
+        "2026-03-01",
+        3,
+    )
+    .with_metadata("explicit_regrant")];
+    store
+        .apply_batch(&mut conn, &log, &policy, &explicit_regrant, 4)
+        .unwrap();
+    let waiver_regranted = store
+        .entries(&conn)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.key == "cam_waiver")
+        .unwrap();
+    assert_eq!(waiver_regranted.status, EntryStatus::Active);
+    assert_eq!(waiver_regranted.effective_at, "2026-03-01");
+    assert_eq!(waiver_regranted.source_ids, vec![EventId::new("ev:3")]);
 }

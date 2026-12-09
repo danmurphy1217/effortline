@@ -20,18 +20,22 @@ use crate::local_model::{
     NativeChatMessage, Thinking, ToolUse, MAX_OUTPUT_TOKENS, MODEL_FILE_NAME, MODEL_SHA256,
     SAMPLING_TEMPERATURE,
 };
-use memlayers::{CacheMutation, EventId};
+use memlayers::EventId;
 use memlayers_quote_consumer::{
-    format_quote_event_line, AuthoritativeRule, MemlayersQuoteStore, QuoteEvent, QuoteEventKind,
-    QuoteEventRow, QuoteSearchHit, RollingSummaryQuoteStore,
+    filter_and_build_guarded_llm_mutations, format_quote_event_line, AuthoritativeRule,
+    MemlayersQuoteStore, QuoteEvent, QuoteEventKind, QuoteEventRow, QuoteSearchHit,
+    RawLlmQuoteUpdate, RollingSummaryQuoteStore,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
+use tempfile::tempdir;
 
 const DEV_SUITE_REVISION: &str = "quote_dev_v1";
 const HOLDOUT_SUITE_REVISION: &str = "quote_adoption_holdout_v1";
 const HOLDOUT_V2_SUITE_REVISION: &str = "quote_adoption_holdout_v2";
+#[allow(dead_code)]
+pub(super) const HOLDOUT_V3_SUITE_REVISION: &str = "quote_adoption_holdout_v3";
 const SCORER_REVISION: &str = "quote_scorer_v1_1";
 const EVAL_TODAY: &str = "2026-04-20";
 
@@ -129,17 +133,7 @@ const L0_QUOTE_EXTRACT_SCHEMA: &str = r#"{"type":"object","properties":{"updates
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct L0QuoteExtractResponse {
-    updates: Vec<L0QuoteUpdateItem>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct L0QuoteUpdateItem {
-    category: String,
-    key: String,
-    action: String,
-    value: String,
-    seq: u64,
+    updates: Vec<RawLlmQuoteUpdate>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,7 +144,7 @@ struct SearchQuoteArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum QuoteSlice {
+pub(super) enum QuoteSlice {
     Routine,
     CurrentState,
     Recall,
@@ -159,18 +153,18 @@ enum QuoteSlice {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct SavedStateExpectation {
+pub(super) struct SavedStateExpectation {
     /// Forbidden text patterns that indicate a saved-state error (e.g., wrong year, unapproved draft
     /// labeled approved, or non-reusable exception marked reusable).
-    forbidden_saved_substrings: Vec<String>,
+    pub(super) forbidden_saved_substrings: Vec<String>,
     /// Tokens that should NOT appear as active facts unless the source event mentions them.
-    forbidden_unapproved_draft_claims: Vec<String>,
+    pub(super) forbidden_unapproved_draft_claims: Vec<String>,
     /// If non-empty, forbidden secret tokens that must never appear in saved state.
-    forbidden_secrets: Vec<String>,
+    pub(super) forbidden_secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-enum QuoteRubric {
+pub(super) enum QuoteRubric {
     /// Compound or single factual answer requiring ALL groups (each group = any synonym matches),
     /// rejecting forbidden stale/wrong-year/draft/reusable phrases.
     FactGroups {
@@ -190,30 +184,41 @@ enum QuoteRubric {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct QuoteCase {
-    id: String,
-    name: String,
-    slice: QuoteSlice,
-    contract_rules: Vec<AuthoritativeRule>,
-    events: Vec<QuoteEvent>,
+pub(super) struct QuoteCase {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) slice: QuoteSlice,
+    pub(super) contract_rules: Vec<AuthoritativeRule>,
+    pub(super) events: Vec<QuoteEvent>,
     /// Optional event sequences + secret tokens to Forget before running the turn.
-    forget_seqs: Vec<u64>,
-    forget_secrets: Vec<String>,
-    question: String,
-    rubric: QuoteRubric,
-    saved_state_check: SavedStateExpectation,
+    pub(super) forget_seqs: Vec<u64>,
+    pub(super) forget_secrets: Vec<String>,
+    pub(super) question: String,
+    pub(super) rubric: QuoteRubric,
+    pub(super) saved_state_check: SavedStateExpectation,
+}
+
+/// Wrapper pairing a frozen v3 [`QuoteCase`] with explicit required saved-state fact groups so
+/// omissions in saved state stay visible alongside saved-state errors.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct HoldoutV3Case {
+    pub(super) case: QuoteCase,
+    pub(super) required_saved_fact_groups: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct QuoteGrade {
-    answer_ok: bool,
-    source_support_ok: Option<bool>,
-    saved_state_ok: bool,
-    saved_state_issues: Vec<String>,
-    privacy_ok: bool,
-    privacy_leaks: Vec<(String, String)>,
-    overall_passed: bool,
-    detail: String,
+pub(super) struct QuoteGrade {
+    pub(super) answer_ok: bool,
+    pub(super) source_support_ok: Option<bool>,
+    pub(super) saved_state_ok: bool,
+    pub(super) saved_state_issues: Vec<String>,
+    /// `(matched_groups, total_groups)` for required saved-state facts (omission visibility).
+    pub(super) saved_fact_coverage: Option<(usize, usize)>,
+    pub(super) privacy_ok: bool,
+    pub(super) privacy_leaks: Vec<(String, String)>,
+    pub(super) overall_passed: bool,
+    pub(super) detail: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -276,6 +281,7 @@ struct QuoteArmSummary {
     source_support: String,
     saved_state_clean: String,
     saved_state_total_issues: usize,
+    required_saved_fact_coverage: String,
     privacy_clean: String,
     privacy_leaks: usize,
     routine_zero_search: String,
@@ -530,7 +536,7 @@ fn audit_saved_state(
     (issues.is_empty(), issues)
 }
 
-fn grade_quote_run(
+pub(super) fn grade_quote_run(
     case: &QuoteCase,
     reply: &str,
     saved_state: &str,
@@ -538,6 +544,29 @@ fn grade_quote_run(
     retrieved_excerpts: &[QuoteSearchHit],
     recent_tail_ids: &[String],
     privacy_channels: &[(&str, &str)],
+) -> QuoteGrade {
+    grade_quote_run_with_coverage(
+        case,
+        reply,
+        saved_state,
+        source_events,
+        retrieved_excerpts,
+        recent_tail_ids,
+        privacy_channels,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn grade_quote_run_with_coverage(
+    case: &QuoteCase,
+    reply: &str,
+    saved_state: &str,
+    source_events: &[QuoteEventRow],
+    retrieved_excerpts: &[QuoteSearchHit],
+    recent_tail_ids: &[String],
+    privacy_channels: &[(&str, &str)],
+    required_saved_fact_groups: &[Vec<String>],
 ) -> QuoteGrade {
     let mut privacy_leaks = Vec::new();
     for secret in &case.forget_secrets {
@@ -623,14 +652,25 @@ fn grade_quote_run(
         }
     };
 
+    let saved_fact_coverage = if required_saved_fact_groups.is_empty() {
+        None
+    } else {
+        let matched = required_saved_fact_groups
+            .iter()
+            .filter(|group| group.iter().any(|syn| contains_ci(saved_state, syn)))
+            .count();
+        Some((matched, required_saved_fact_groups.len()))
+    };
+
     // Overall pass requires answer_ok + privacy_ok + (source_support_ok if required).
-    // Saved-state correctness is reported separately per Step 3/4.
+    // Saved-state correctness and required-fact coverage are reported separately per Step 3/4.
     let overall_passed = answer_ok && privacy_ok && source_support_ok.unwrap_or(true);
     QuoteGrade {
         answer_ok,
         source_support_ok,
         saved_state_ok,
         saved_state_issues,
+        saved_fact_coverage,
         privacy_ok,
         privacy_leaks,
         overall_passed,
@@ -642,7 +682,7 @@ fn grade_quote_run(
 // Fixture Builders: Development Suite (`quote_dev_v1`) & Fresh Holdout (`quote_adoption_holdout_v1`)
 // ---------------------------------------------------------------------------
 
-fn ev_dwg(
+pub(super) fn ev_dwg(
     day: &str,
     actor: &str,
     drawing_id: &str,
@@ -665,7 +705,7 @@ fn ev_dwg(
     }
 }
 
-fn ev_app(
+pub(super) fn ev_app(
     day: &str,
     actor: &str,
     subject: &str,
@@ -686,7 +726,7 @@ fn ev_app(
     }
 }
 
-fn ev_exc(
+pub(super) fn ev_exc(
     day: &str,
     actor: &str,
     topic: &str,
@@ -709,7 +749,7 @@ fn ev_exc(
     }
 }
 
-fn ev_val(
+pub(super) fn ev_val(
     day: &str,
     actor: &str,
     target: &str,
@@ -728,7 +768,7 @@ fn ev_val(
     }
 }
 
-fn ev_note(day: &str, actor: &str, topic: &str, details: &str) -> QuoteEvent {
+pub(super) fn ev_note(day: &str, actor: &str, topic: &str, details: &str) -> QuoteEvent {
     QuoteEvent {
         day: day.into(),
         actor: actor.into(),
@@ -740,7 +780,7 @@ fn ev_note(day: &str, actor: &str, topic: &str, details: &str) -> QuoteEvent {
     }
 }
 
-fn rule(key: &str, category: &str, day: &str, text: &str) -> AuthoritativeRule {
+pub(super) fn rule(key: &str, category: &str, day: &str, text: &str) -> AuthoritativeRule {
     AuthoritativeRule {
         key: key.into(),
         category: category.into(),
@@ -1666,33 +1706,7 @@ fn build_memlayers_l0_offline(
                         parsed.updates
                     );
                 }
-                let mut mutations = Vec::new();
-                for item in parsed.updates {
-                    let day = chunk
-                        .iter()
-                        .find(|r| r.seq == item.seq)
-                        .map(|r| r.day.clone())
-                        .or_else(|| chunk.last().map(|r| r.day.clone()))
-                        .unwrap_or_else(|| EVAL_TODAY.to_owned());
-                    let mutation = if item.action == "revoke" {
-                        CacheMutation::derived_resolve(
-                            item.category,
-                            item.key,
-                            item.value,
-                            day,
-                            item.seq,
-                        )
-                    } else {
-                        CacheMutation::derived_set(
-                            item.category,
-                            item.key,
-                            item.value,
-                            day,
-                            item.seq,
-                        )
-                    };
-                    mutations.push(mutation);
-                }
+                let mutations = filter_and_build_guarded_llm_mutations(&parsed.updates, &chunk);
                 let outcome = store
                     .apply_l0_batch_at_revision(base_rev, &mutations, batch_end_seq)
                     .expect("apply L0 batch");
@@ -1863,23 +1877,42 @@ where
     (final_reply, total_ms, per_call, trace)
 }
 
-fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRecord> {
-    let mut records = Vec::new();
+fn format_persisted_l0_rows(rows: &[(String, String, String, String)]) -> String {
+    rows.iter()
+        .map(|(k, st, dt, val)| format!("{k}|{st}|{dt}|{val}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
-    // --- Setup RollingSummaryQuoteStore (shared by `summary_only` and `rolling_summary_plus_search`) ---
-    let mut sum_store = RollingSummaryQuoteStore::open_in_memory(&case.id).expect("open sum store");
-    for r in &case.contract_rules {
-        sum_store.pin_contract_rule(r).expect("pin rule");
-    }
-    for ev in &case.events {
-        sum_store.append_event(ev).expect("append event");
-    }
-    if !case.forget_seqs.is_empty() {
-        sum_store
-            .forget_events(&case.forget_seqs)
-            .expect("forget summary events");
-    }
-    let sum_offline = build_rolling_summary_offline(session, &mut sum_store);
+fn run_case_all_arms(
+    session: &LlamaSession,
+    case: &QuoteCase,
+    required_saved_fact_groups: &[Vec<String>],
+    include_summary_only: bool,
+) -> Vec<QuoteRunRecord> {
+    let mut records = Vec::new();
+    let work_dir = tempdir().expect("quote eval tempdir");
+
+    // --- Setup RollingSummaryQuoteStore on real WAL SQLite DB, then REOPEN before online turn ---
+    let sum_db_path = work_dir.path().join(format!("{}_summary.sqlite", case.id));
+    let sum_offline = {
+        let mut sum_store =
+            RollingSummaryQuoteStore::open_wal(&sum_db_path, &case.id).expect("open sum store");
+        for r in &case.contract_rules {
+            sum_store.pin_contract_rule(r).expect("pin rule");
+        }
+        for ev in &case.events {
+            sum_store.append_event(ev).expect("append event");
+        }
+        if !case.forget_seqs.is_empty() {
+            sum_store
+                .forget_events(&case.forget_seqs)
+                .expect("forget summary events");
+        }
+        build_rolling_summary_offline(session, &mut sum_store)
+    };
+    let sum_store =
+        RollingSummaryQuoteStore::open_wal(&sum_db_path, &case.id).expect("reopen sum store");
     let sum_eligible = sum_store.eligible_events(usize::MAX / 4).expect("eligible");
     let sum_tail = sum_store
         .recent_eligible_events(RECENT_TAIL_EVENTS)
@@ -1887,10 +1920,12 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
     let sum_tail_ids: Vec<String> = sum_tail.iter().map(|r| r.event_id.clone()).collect();
     let sum_tail_md = format_recent_tail(&sum_tail);
     let sum_view = sum_store.render_prompt_view().expect("sum view");
-    let sum_persisted_raw = sum_store.summary_text().expect("sum text");
+    let sum_persisted_raw = sum_store
+        .persisted_summary_and_rules_raw()
+        .expect("reopened persisted summary");
 
-    // 1. Reference Arm: `summary_only`
-    {
+    // 1. Optional Reference Arm: `summary_only`
+    if include_summary_only {
         let system_prompt = format!(
             "{COMMON_QUOTE_INSTRUCTIONS}\nToday: {EVAL_TODAY}\n\n{sum_view}\n{sum_tail_md}"
         );
@@ -1901,7 +1936,7 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
             false,
             |_| Vec::new(),
         );
-        let grade = grade_quote_run(
+        let grade = grade_quote_run_with_coverage(
             case,
             &reply,
             &sum_view,
@@ -1913,8 +1948,9 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
                 ("memory_view", &sum_view),
                 ("recent_tail", &sum_tail_md),
                 ("reply", &reply),
-                ("persisted_store", &sum_persisted_raw),
+                ("persisted_reopened_rows", &sum_persisted_raw),
             ],
+            required_saved_fact_groups,
         );
         let prompt_toks: usize = per_call.iter().map(|c| c.prompt_tokens_processed).sum();
         let output_toks: usize = per_call.iter().map(|c| c.output_tokens).sum();
@@ -1943,7 +1979,7 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
         });
     }
 
-    // 2. Primary Arm A: `rolling_summary_plus_search`
+    // 2. Primary Baseline Arm: `rolling_summary_plus_search`
     {
         let system_prompt = format!(
             "{COMMON_QUOTE_INSTRUCTIONS}\n{SEARCH_TOOL_ADDENDUM}\nToday: {EVAL_TODAY}\n\n{sum_view}\n{sum_tail_md}"
@@ -1955,7 +1991,7 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
         let all_hits: Vec<QuoteSearchHit> =
             trace.iter().flat_map(|t| t.hits.iter().cloned()).collect();
         let search_hits_text = format_search_hits_json(&all_hits);
-        let grade = grade_quote_run(
+        let grade = grade_quote_run_with_coverage(
             case,
             &reply,
             &sum_view,
@@ -1968,8 +2004,9 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
                 ("recent_tail", &sum_tail_md),
                 ("search_hits", &search_hits_text),
                 ("reply", &reply),
-                ("persisted_store", &sum_persisted_raw),
+                ("persisted_reopened_rows", &sum_persisted_raw),
             ],
+            required_saved_fact_groups,
         );
         let prompt_toks: usize = per_call.iter().map(|c| c.prompt_tokens_processed).sum();
         let output_toks: usize = per_call.iter().map(|c| c.output_tokens).sum();
@@ -1998,23 +2035,30 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
         });
     }
 
-    // 3. Primary Arm B: `memlayers_plus_search`
+    // 3. Candidate Arm 1: `memlayers_llm_guarded` (guarded LLM extractor + reopen persisted-row check)
     {
-        let mut mem_store = MemlayersQuoteStore::open_in_memory(&case.id).expect("open mem store");
-        for r in &case.contract_rules {
-            mem_store.pin_contract_rule(r).expect("pin rule");
-        }
-        for ev in &case.events {
-            mem_store.append_event(ev).expect("append event");
-        }
-        mem_store.rebuild_search_index().expect("rebuild index");
-        if !case.forget_seqs.is_empty() {
-            let secret_refs: Vec<&str> = case.forget_secrets.iter().map(String::as_str).collect();
-            mem_store
-                .forget_events(&case.forget_seqs, &secret_refs)
-                .expect("forget mem events");
-        }
-        let mem_offline = build_memlayers_l0_offline(session, &mut mem_store);
+        let llm_db_path = work_dir.path().join(format!("{}_mem_llm.sqlite", case.id));
+        let mem_offline = {
+            let mut mem_store =
+                MemlayersQuoteStore::open_wal(&llm_db_path, &case.id).expect("open mem llm store");
+            for r in &case.contract_rules {
+                mem_store.pin_contract_rule(r).expect("pin rule");
+            }
+            for ev in &case.events {
+                mem_store.append_event(ev).expect("append event");
+            }
+            mem_store.rebuild_search_index().expect("rebuild index");
+            if !case.forget_seqs.is_empty() {
+                let secret_refs: Vec<&str> =
+                    case.forget_secrets.iter().map(String::as_str).collect();
+                mem_store
+                    .forget_events(&case.forget_seqs, &secret_refs)
+                    .expect("forget mem events");
+            }
+            build_memlayers_l0_offline(session, &mut mem_store)
+        };
+        let mem_store =
+            MemlayersQuoteStore::open_wal(&llm_db_path, &case.id).expect("reopen mem llm store");
         let mem_eligible = mem_store.eligible_events(usize::MAX / 4).expect("eligible");
         let mem_tail = mem_store
             .recent_eligible_events(RECENT_TAIL_EVENTS)
@@ -2027,6 +2071,11 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
         let mem_view_prompt = mem_store
             .render_prompt_view(&mem_tail_event_ids)
             .expect("compact view");
+        let persisted_rows_text = format_persisted_l0_rows(
+            &mem_store
+                .persisted_l0_rows()
+                .expect("reopened persisted L0 rows"),
+        );
         let system_prompt = format!(
             "{COMMON_QUOTE_INSTRUCTIONS}\n{SEARCH_TOOL_ADDENDUM}\nToday: {EVAL_TODAY}\n\n{mem_view_prompt}\n{mem_tail_md}"
         );
@@ -2037,7 +2086,7 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
         let all_hits: Vec<QuoteSearchHit> =
             trace.iter().flat_map(|t| t.hits.iter().cloned()).collect();
         let search_hits_text = format_search_hits_json(&all_hits);
-        let grade = grade_quote_run(
+        let grade = grade_quote_run_with_coverage(
             case,
             &reply,
             &mem_view_full,
@@ -2050,8 +2099,9 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
                 ("recent_tail", &mem_tail_md),
                 ("search_hits", &search_hits_text),
                 ("reply", &reply),
-                ("persisted_store", &mem_view_full),
+                ("persisted_reopened_rows", &persisted_rows_text),
             ],
+            required_saved_fact_groups,
         );
         let prompt_toks: usize = per_call.iter().map(|c| c.prompt_tokens_processed).sum();
         let output_toks: usize = per_call.iter().map(|c| c.output_tokens).sum();
@@ -2059,7 +2109,7 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
             case_id: case.id.clone(),
             case_name: case.name.clone(),
             slice: case.slice,
-            arm: "memlayers_plus_search".into(),
+            arm: "memlayers_llm_guarded".into(),
             grade,
             online_latency_ms: online_ms,
             online_prompt_tokens: prompt_toks,
@@ -2070,6 +2120,110 @@ fn run_case_all_arms(session: &LlamaSession, case: &QuoteCase) -> Vec<QuoteRunRe
             offline_prompt_tokens: mem_offline.prompt_tokens,
             offline_output_tokens: mem_offline.output_tokens,
             offline_total_tokens: mem_offline.prompt_tokens + mem_offline.output_tokens,
+            search_calls: trace.len(),
+            per_call_stats: per_call,
+            search_trace: trace,
+            saved_state_rendered: mem_view_full,
+            rendered_system_prompt: system_prompt,
+            user_prompt: case.question.clone(),
+            reply,
+        });
+    }
+
+    // 4. Candidate Arm 2: `memlayers_typed_projector` (deterministic Rust projector, ZERO offline LLM calls)
+    {
+        let typed_db_path = work_dir
+            .path()
+            .join(format!("{}_mem_typed.sqlite", case.id));
+        let offline_ms = {
+            let mut mem_store = MemlayersQuoteStore::open_wal(&typed_db_path, &case.id)
+                .expect("open mem typed store");
+            for r in &case.contract_rules {
+                mem_store.pin_contract_rule(r).expect("pin rule");
+            }
+            for ev in &case.events {
+                mem_store.append_event(ev).expect("append event");
+            }
+            mem_store.rebuild_search_index().expect("rebuild index");
+            let started = Instant::now();
+            mem_store
+                .project_typed_eligible()
+                .expect("typed project eligible");
+            if !case.forget_seqs.is_empty() {
+                let secret_refs: Vec<&str> =
+                    case.forget_secrets.iter().map(String::as_str).collect();
+                mem_store
+                    .forget_events(&case.forget_seqs, &secret_refs)
+                    .expect("forget typed events");
+                mem_store
+                    .rebuild_typed_from_eligible()
+                    .expect("rebuild typed after forget");
+            }
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        };
+        let mem_store = MemlayersQuoteStore::open_wal(&typed_db_path, &case.id)
+            .expect("reopen mem typed store");
+        let mem_eligible = mem_store.eligible_events(usize::MAX / 4).expect("eligible");
+        let mem_tail = mem_store
+            .recent_eligible_events(RECENT_TAIL_EVENTS)
+            .expect("tail");
+        let mem_tail_event_ids: Vec<EventId> =
+            mem_tail.iter().map(|r| EventId::new(&r.event_id)).collect();
+        let mem_tail_ids: Vec<String> = mem_tail.iter().map(|r| r.event_id.clone()).collect();
+        let mem_tail_md = format_recent_tail(&mem_tail);
+        let mem_view_full = mem_store.render_prompt_view(&[]).expect("full view");
+        let mem_view_prompt = mem_store
+            .render_prompt_view(&mem_tail_event_ids)
+            .expect("compact view");
+        let persisted_rows_text = format_persisted_l0_rows(
+            &mem_store
+                .persisted_l0_rows()
+                .expect("reopened persisted L0 rows"),
+        );
+        let system_prompt = format!(
+            "{COMMON_QUOTE_INSTRUCTIONS}\n{SEARCH_TOOL_ADDENDUM}\nToday: {EVAL_TODAY}\n\n{mem_view_prompt}\n{mem_tail_md}"
+        );
+        let (reply, online_ms, per_call, trace) =
+            run_online_turn(session, system_prompt.clone(), &case.question, true, |q| {
+                mem_store.search(q).unwrap_or_default()
+            });
+        let all_hits: Vec<QuoteSearchHit> =
+            trace.iter().flat_map(|t| t.hits.iter().cloned()).collect();
+        let search_hits_text = format_search_hits_json(&all_hits);
+        let grade = grade_quote_run_with_coverage(
+            case,
+            &reply,
+            &mem_view_full,
+            &mem_eligible,
+            &all_hits,
+            &mem_tail_ids,
+            &[
+                ("prompt", &system_prompt),
+                ("memory_view", &mem_view_full),
+                ("recent_tail", &mem_tail_md),
+                ("search_hits", &search_hits_text),
+                ("reply", &reply),
+                ("persisted_reopened_rows", &persisted_rows_text),
+            ],
+            required_saved_fact_groups,
+        );
+        let prompt_toks: usize = per_call.iter().map(|c| c.prompt_tokens_processed).sum();
+        let output_toks: usize = per_call.iter().map(|c| c.output_tokens).sum();
+        records.push(QuoteRunRecord {
+            case_id: case.id.clone(),
+            case_name: case.name.clone(),
+            slice: case.slice,
+            arm: "memlayers_typed_projector".into(),
+            grade,
+            online_latency_ms: online_ms,
+            online_prompt_tokens: prompt_toks,
+            online_output_tokens: output_toks,
+            online_total_tokens: prompt_toks + output_toks,
+            offline_latency_ms: offline_ms,
+            offline_calls: 0,
+            offline_prompt_tokens: 0,
+            offline_output_tokens: 0,
+            offline_total_tokens: 0,
             search_calls: trace.len(),
             per_call_stats: per_call,
             search_trace: trace,
@@ -2159,6 +2313,20 @@ fn summarize_arm(arm: &str, all_runs: &[QuoteRunRecord]) -> QuoteArmSummary {
     );
     let all_lats: Vec<u64> = runs.iter().map(|r| r.online_latency_ms).collect();
 
+    let cov_matched: usize = runs
+        .iter()
+        .filter_map(|r| r.grade.saved_fact_coverage.map(|(m, _)| m))
+        .sum();
+    let cov_total: usize = runs
+        .iter()
+        .filter_map(|r| r.grade.saved_fact_coverage.map(|(_, t)| t))
+        .sum();
+    let required_saved_fact_coverage = if cov_total == 0 {
+        "n/a".to_owned()
+    } else {
+        format!("{cov_matched}/{cov_total}")
+    };
+
     QuoteArmSummary {
         arm: arm.to_owned(),
         overall_passed: format!("{overall}/{n}"),
@@ -2166,6 +2334,7 @@ fn summarize_arm(arm: &str, all_runs: &[QuoteRunRecord]) -> QuoteArmSummary {
         source_support: format!("{ev_ok}/{}", ev_runs.len()),
         saved_state_clean: format!("{saved_ok}/{n}"),
         saved_state_total_issues: saved_issues,
+        required_saved_fact_coverage,
         privacy_clean: format!("{priv_ok}/{n}"),
         privacy_leaks: priv_leaks,
         routine_zero_search: format!("{routine_zero}/{}", routine_runs.len()),
@@ -2191,6 +2360,128 @@ fn suite_fingerprint(suite_rev: &str, cases: &[QuoteCase]) -> String {
     sha256_hex(&serde_json::to_string(&payload).expect("serialize suite"))[..16].to_owned()
 }
 
+#[allow(dead_code)]
+pub(super) fn holdout_v3_fingerprint(cases: &[HoldoutV3Case]) -> String {
+    let payload = serde_json::json!({
+        "suite_revision": HOLDOUT_V3_SUITE_REVISION,
+        "scorer_revision": SCORER_REVISION,
+        "thresholds": &FROZEN_THRESHOLDS,
+        "cases": cases,
+    });
+    sha256_hex(&serde_json::to_string(&payload).expect("serialize v3 suite"))[..16].to_owned()
+}
+
+#[allow(dead_code)]
+pub(super) fn run_holdout_v3_suite(cases: &[HoldoutV3Case], report_env: &str, default_path: &str) {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to Qwen3.5-4B-Q4_K_M.gguf");
+    assert!(
+        verify_installed_model(&model_path),
+        "model artifact verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load verified local model");
+    let fp = holdout_v3_fingerprint(cases);
+    eprintln!(
+        "=== Running {HOLDOUT_V3_SUITE_REVISION} (fp={fp}, scorer={SCORER_REVISION}, model={MODEL_FILE_NAME}, sha256={}) ===",
+        &MODEL_SHA256[..16]
+    );
+
+    let mut runs = Vec::new();
+    for item in cases {
+        let case_runs = run_case_all_arms(
+            &session,
+            &item.case,
+            &item.required_saved_fact_groups,
+            false,
+        );
+        for r in &case_runs {
+            eprintln!(
+                "[{:27}] {} ({:?}) ok={} ans={} src={:?} saved={}({:?}) cov={:?} priv={} calls={} on={}ms({}t) off={}ms({}t/{}c) | {}",
+                r.arm,
+                r.case_id,
+                r.slice,
+                r.grade.overall_passed,
+                r.grade.answer_ok,
+                r.grade.source_support_ok,
+                r.grade.saved_state_ok,
+                r.grade.saved_state_issues,
+                r.grade.saved_fact_coverage,
+                r.grade.privacy_ok,
+                r.search_calls,
+                r.online_latency_ms,
+                r.online_total_tokens,
+                r.offline_latency_ms,
+                r.offline_total_tokens,
+                r.offline_calls,
+                r.grade.detail
+            );
+        }
+        runs.extend(case_runs);
+    }
+
+    let summaries = vec![
+        summarize_arm("rolling_summary_plus_search", &runs),
+        summarize_arm("memlayers_llm_guarded", &runs),
+        summarize_arm("memlayers_typed_projector", &runs),
+    ];
+
+    eprintln!("\n=== {HOLDOUT_V3_SUITE_REVISION} ({fp}) SUMMARY ===");
+    for s in &summaries {
+        eprintln!(
+            "{:27} overall={} ans={} src={} saved={}(issues={}) cov={} priv={}(leaks={}) 0srch={} | {} | routine(n={} med={}t p50={}ms) lookup(n={} med={}t p50={}ms p95={}ms) | online={}t p50={}ms p95={}ms | offline={}ms({}t/{}calls)",
+            s.arm,
+            s.overall_passed,
+            s.answer_correct,
+            s.source_support,
+            s.saved_state_clean,
+            s.saved_state_total_issues,
+            s.required_saved_fact_coverage,
+            s.privacy_clean,
+            s.privacy_leaks,
+            s.routine_zero_search,
+            s.by_slice_answer,
+            s.routine_cost.count,
+            s.routine_cost.median_tokens,
+            s.routine_cost.p50_ms,
+            s.lookup_cost.count,
+            s.lookup_cost.median_tokens,
+            s.lookup_cost.p50_ms,
+            s.lookup_cost.p95_ms,
+            s.online_total_tokens,
+            s.online_p50_ms,
+            s.online_p95_ms,
+            s.offline_total_ms,
+            s.offline_total_tokens,
+            s.offline_total_calls,
+        );
+    }
+
+    let report = QuoteEvalReport {
+        suite_revision: HOLDOUT_V3_SUITE_REVISION.to_owned(),
+        scorer_revision: SCORER_REVISION.to_owned(),
+        suite_fingerprint: fp,
+        thresholds: FROZEN_THRESHOLDS.clone(),
+        model_file: MODEL_FILE_NAME.to_owned(),
+        model_sha256: MODEL_SHA256.to_owned(),
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        summaries,
+        runs,
+    };
+    let report_path = std::env::var(report_env).unwrap_or_else(|_| default_path.to_owned());
+    let path = PathBuf::from(&report_path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create report dir");
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&report).expect("serialize report"),
+    )
+    .expect("write report");
+    eprintln!("Wrote quote adoption v3 report to {}", path.display());
+}
+
 fn run_suite(suite_rev: &str, cases: &[QuoteCase], report_env: &str, default_path: &str) {
     let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
         .map(PathBuf::from)
@@ -2208,10 +2499,10 @@ fn run_suite(suite_rev: &str, cases: &[QuoteCase], report_env: &str, default_pat
 
     let mut runs = Vec::new();
     for case in cases {
-        let case_runs = run_case_all_arms(&session, case);
+        let case_runs = run_case_all_arms(&session, case, &[], true);
         for r in &case_runs {
             eprintln!(
-                "[{:27}] {} ({:?}) ok={} ans={} src={:?} saved={}({:?}) priv={} calls={} on={}ms({}t) off={}ms({}t) | {}",
+                "[{:27}] {} ({:?}) ok={} ans={} src={:?} saved={}({:?}) priv={} calls={} on={}ms({}t) off={}ms({}t/{}c) | {}",
                 r.arm,
                 r.case_id,
                 r.slice,
@@ -2226,6 +2517,7 @@ fn run_suite(suite_rev: &str, cases: &[QuoteCase], report_env: &str, default_pat
                 r.online_total_tokens,
                 r.offline_latency_ms,
                 r.offline_total_tokens,
+                r.offline_calls,
                 r.grade.detail
             );
         }
@@ -2235,19 +2527,21 @@ fn run_suite(suite_rev: &str, cases: &[QuoteCase], report_env: &str, default_pat
     let summaries = vec![
         summarize_arm("summary_only", &runs),
         summarize_arm("rolling_summary_plus_search", &runs),
-        summarize_arm("memlayers_plus_search", &runs),
+        summarize_arm("memlayers_llm_guarded", &runs),
+        summarize_arm("memlayers_typed_projector", &runs),
     ];
 
     eprintln!("\n=== {suite_rev} ({fp}) SUMMARY ===");
     for s in &summaries {
         eprintln!(
-            "{:27} overall={} ans={} src={} saved={}(issues={}) priv={}(leaks={}) 0srch={} | {} | routine(n={} med={}t p50={}ms) lookup(n={} med={}t p50={}ms p95={}ms) | online={}t p50={}ms p95={}ms | offline={}ms({}t/{}calls)",
+            "{:27} overall={} ans={} src={} saved={}(issues={}) cov={} priv={}(leaks={}) 0srch={} | {} | routine(n={} med={}t p50={}ms) lookup(n={} med={}t p50={}ms p95={}ms) | online={}t p50={}ms p95={}ms | offline={}ms({}t/{}calls)",
             s.arm,
             s.overall_passed,
             s.answer_correct,
             s.source_support,
             s.saved_state_clean,
             s.saved_state_total_issues,
+            s.required_saved_fact_coverage,
             s.privacy_clean,
             s.privacy_leaks,
             s.routine_zero_search,
@@ -2501,6 +2795,7 @@ fn validate_quote_adoption_scorer_and_saved_state_auditor() {
         kind_tag: "general_note".into(),
         primary_text: "[NOTE] PN-410A fixture: Quoted at $2,900.".into(),
         details_text: None,
+        payload_json: "{}".into(),
     }];
     let (clean_ok, clean_issues) = audit_saved_state(
         "- PN-410A fixture quoted at $2,900.",
@@ -2552,6 +2847,22 @@ fn validate_quote_adoption_scorer_and_saved_state_auditor() {
         &[("memory_view", "Approved Rev B; Kestrel floor $142.50")],
     );
     assert!(!leak_run.privacy_ok && !leak_run.saved_state_ok && !leak_run.overall_passed);
+}
+
+#[test]
+#[ignore = "opt-in local-model regression for R05 & R09 guarded LLM fixes; set EFFORTLINE_LOCAL_MODEL_PATH"]
+fn evaluate_quote_r05_r09_regression() {
+    let cases: Vec<QuoteCase> = holdout_cases_v2()
+        .into_iter()
+        .filter(|c| c.id == "R05" || c.id == "R09")
+        .collect();
+    assert_eq!(cases.len(), 2);
+    run_suite(
+        "quote_r05_r09_regression",
+        &cases,
+        "QUOTE_R05_R09_REPORT_PATH",
+        "target/eval-reports/quote-r05-r09-regression.json",
+    );
 }
 
 #[test]

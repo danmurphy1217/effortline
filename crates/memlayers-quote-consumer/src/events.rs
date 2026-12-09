@@ -153,6 +153,14 @@ pub struct QuoteEventRow {
     pub kind_tag: String,
     pub primary_text: String,
     pub details_text: Option<String>,
+    pub payload_json: String,
+}
+
+impl QuoteEventRow {
+    /// Parse the persisted JSON payload back into its strongly typed [`QuoteEventKind`].
+    pub fn parse_kind(&self) -> Result<QuoteEventKind, serde_json::Error> {
+        serde_json::from_str(&self.payload_json)
+    }
 }
 
 /// Authoritative customer contract or quality rule injected identically into all arms.
@@ -242,7 +250,7 @@ pub(crate) fn read_quote_events_range(
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT seq, event_id, day, actor, kind, primary_text, details_text \
+        "SELECT seq, event_id, day, actor, kind, primary_text, details_text, payload_json \
          FROM quote_events WHERE stream_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
     )?;
     let rows = stmt.query_map(
@@ -262,7 +270,7 @@ pub(crate) fn get_quote_event_by_seq(
     seq: u64,
 ) -> Result<Option<QuoteEventRow>, rusqlite::Error> {
     conn.query_row(
-        "SELECT seq, event_id, day, actor, kind, primary_text, details_text \
+        "SELECT seq, event_id, day, actor, kind, primary_text, details_text, payload_json \
          FROM quote_events WHERE stream_id = ?1 AND seq = ?2",
         params![stream_id, seq as i64],
         map_quote_row,
@@ -276,7 +284,7 @@ pub(crate) fn get_quote_event_by_id(
     event_id: &str,
 ) -> Result<Option<QuoteEventRow>, rusqlite::Error> {
     conn.query_row(
-        "SELECT seq, event_id, day, actor, kind, primary_text, details_text \
+        "SELECT seq, event_id, day, actor, kind, primary_text, details_text, payload_json \
          FROM quote_events WHERE stream_id = ?1 AND event_id = ?2",
         params![stream_id, event_id],
         map_quote_row,
@@ -293,6 +301,7 @@ fn map_quote_row(row: &rusqlite::Row<'_>) -> Result<QuoteEventRow, rusqlite::Err
         kind_tag: row.get(4)?,
         primary_text: row.get(5)?,
         details_text: row.get(6)?,
+        payload_json: row.get(7)?,
     })
 }
 
