@@ -886,6 +886,7 @@ dependencies = [
  "md-5",
  "memlayers",
  "memlayers-decision-fixture",
+ "memlayers-quote-consumer",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
@@ -2168,6 +2169,17 @@ dependencies = [
 
 [[package]]
 name = "memlayers-decision-fixture"
+version = "0.1.0"
+dependencies = [
+ "memlayers",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "memlayers-quote-consumer"
 version = "0.1.0"
 dependencies = [
  "memlayers",

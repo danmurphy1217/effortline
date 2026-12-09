@@ -44,4 +44,5 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [dev-dependencies]
 memlayers = { path = "../../../crates/memlayers" }
 memlayers-decision-fixture = { path = "../../../crates/memlayers-decision-fixture" }
+memlayers-quote-consumer = { path = "../../../crates/memlayers-quote-consumer" }
 tempfile = "3.27.0"

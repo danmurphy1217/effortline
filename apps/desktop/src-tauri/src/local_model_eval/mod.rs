@@ -13,6 +13,7 @@ mod harness;
 mod memory_experiment;
 mod memory_holdout;
 mod pi_harness;
+mod quote_adoption_eval;
 mod reply_gate;
 mod scoreboard;
 
