@@ -1,1 +1,0 @@
-Answer with only this JSON: {"edits": [{"op": "add", "line": 0, "text": "..."}]}. "op" is "add", "replace", or "remove"; "text" is "" for "remove". Each edit holds one line of memory, without its number; to add several lines, use several edits. Use {"edits": []} for no change.

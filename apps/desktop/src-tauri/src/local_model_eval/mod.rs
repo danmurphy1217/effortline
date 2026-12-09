@@ -1628,7 +1628,7 @@ mod tests {
 #[test]
 #[ignore = "opt-in: set EFFORTLINE_EVAL_HARNESS=remote and EFFORTLINE_EVAL_REMOTE_MODEL, or EFFORTLINE_LOCAL_MODEL_PATH to report the local model"]
 fn update_memory_across_synthetic_sessions() {
-    use crate::memory_update::{update_once, EditList};
+    use crate::memory_update::{update_once, ExtractedFactBatch};
     use effortline_core::conversation::{ConversationTurn, TurnReply};
     use effortline_core::library::ActivityLibrary;
 
@@ -1660,22 +1660,20 @@ fn update_memory_across_synthetic_sessions() {
     });
     let mut model = |decision: crate::decision::Decision| {
         let started = Instant::now();
-        let edits = match (&remote, &local) {
+        let batch = match (&remote, &local) {
             (Some(remote), _) => remote
-                .decide::<EditList>(&decision)
-                .map(EditList::into_edits)
+                .decide::<ExtractedFactBatch>(&decision)
                 .map_err(|_| ()),
             (None, Some(local)) => local
-                .decide::<EditList>(&crate::memory_update::with_format(decision))
-                .map(EditList::into_edits)
+                .decide::<ExtractedFactBatch>(&decision)
                 .map_err(|_| ()),
             (None, None) => Err(()),
         };
         eprintln!(
-            "update elapsed_ms={} edits={edits:?}",
+            "update elapsed_ms={} batch={batch:?}",
             started.elapsed().as_millis()
         );
-        edits
+        batch
     };
 
     let directory = tempfile::tempdir().unwrap();
@@ -1695,26 +1693,30 @@ fn update_memory_across_synthetic_sessions() {
             },
         })
         .collect();
-    // Four sessions, each updated once when it ends, as the app does.
+    // Four sessions, each updated once when it ends, as the app does under the remote update policy.
     for end in [6, 10, 14, 16] {
         let saved = library.conversation().unwrap().turns.len();
         library
             .append_conversation_turns(saved, &turns[saved..end])
             .unwrap();
-        let session = &turns[..end];
-        let today = session[end - 1].day.clone();
-        let outcome = update_once(&mut library, session, &today, &mut model);
+        let today = turns[end - 1].day.clone();
+        loop {
+            let outcome = update_once(&mut library, &today, &mut model);
+            if matches!(outcome, crate::memory_update::UpdateOutcome::NothingToRead) {
+                break;
+            }
+            assert!(matches!(
+                outcome,
+                crate::memory_update::UpdateOutcome::Changed
+                    | crate::memory_update::UpdateOutcome::Unchanged
+            ));
+        }
         let memory = library.athlete_memory().unwrap();
         eprintln!(
-            "after turn {end} ({today}): {outcome:?}, {} characters\n{}\n",
+            "after turn {end} ({today}): {} characters\n{}\n",
             memory.text.chars().count(),
             memory.text
         );
-        assert!(matches!(
-            outcome,
-            crate::memory_update::UpdateOutcome::Changed
-                | crate::memory_update::UpdateOutcome::Unchanged
-        ));
     }
 }
 
@@ -1738,85 +1740,295 @@ const COMPACTION_CHAT: [(&str, &str, &str); 16] = [
     ("2026-11-25", "Can you remind me what we decided about running mornings?", "You said you prefer running in the mornings before work. Morning runs are fine, so keep doing that."),
 ];
 
+/// Fresh synthetic end-to-end check through the REAL production app chat path
+/// (`investigation::run_training_chat_turn` + `chat_tools::tools_json()` + `LibraryTools` +
+/// `ActivityLibrary` schema v8 + `render_production_l0_prompt`) under the actual v0 production
+/// update policy (local model: manual L0 + live L1 `search_chat_history`; remote policy:
+/// structured L0 updates via `memory_update::update_once`).
 #[test]
-#[ignore = "opt-in: set EFFORTLINE_LOCAL_MODEL_PATH, or EFFORTLINE_EVAL_HARNESS=remote and EFFORTLINE_EVAL_REMOTE_MODEL"]
-fn compact_a_long_synthetic_chat() {
-    use crate::investigation::{ChatModelFailure, TrainingChatSession};
-    use effortline_core::conversation::TurnReply;
+#[ignore = "runs local 4B model through normal production app chat under the v8 memlayers cutover"]
+fn evaluate_production_chat_memlayers_cutover() {
+    use crate::chat_tools::{tools_json, Calendar, LibraryTools};
+    use crate::investigation::{
+        run_training_chat_turn, ChatModelFailure, TrainingChatResponse, TrainingChatSession,
+        TurnContext,
+    };
+    use effortline_core::conversation::{ConversationTurn, TurnReply};
+    use effortline_core::library::ActivityLibrary;
+    use effortline_core::memory_layers::{FactDelta, FactDeltaAction, FactSlot};
 
-    let tools_json = crate::chat_tools::tools_json();
-    let remote = (std::env::var("EFFORTLINE_EVAL_HARNESS").as_deref() == Ok("remote")).then(|| {
-        let id = std::env::var("EFFORTLINE_EVAL_REMOTE_MODEL")
-            .expect("set EFFORTLINE_EVAL_REMOTE_MODEL to an offered model");
-        let model = crate::remote_model::RemoteModelId::ALL
-            .into_iter()
-            .find(|model| model.api_id() == id)
-            .unwrap_or_else(|| panic!("{id} is not a model the app offers"));
-        let variable = match model.provider() {
-            crate::remote_model::Provider::OpenAi => "OPENAI_API_KEY",
-            crate::remote_model::Provider::Anthropic => "ANTHROPIC_API_KEY",
+    let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to Qwen3.5-4B-Q4_K_M.gguf");
+    assert!(
+        verify_installed_model(&path),
+        "model artifact verification failed"
+    );
+    let model = LlamaSession::load(&path, &mut |_| {}).expect("verified model should load");
+    let prod_tools_json = tools_json();
+
+    let run_prod_turn = |library: &ActivityLibrary,
+                         automatic_updates: bool,
+                         today: &str,
+                         question: &str|
+     -> (String, Vec<String>, usize) {
+        let l0_prompt = library
+            .render_production_l0_prompt(automatic_updates)
+            .expect("render production L0");
+        let eligible = library
+            .eligible_conversation_for_model()
+            .expect("eligible conversation");
+        let mut session = TrainingChatSession::from_conversation(eligible);
+        let tools = LibraryTools::new(library, Calendar::Utc);
+        let mut observed_inputs = Vec::new();
+        let mut observed_tools = Vec::new();
+
+        struct SpyToolbox<'a, 'b> {
+            inner: LibraryTools<'a>,
+            log: &'b mut Vec<String>,
+        }
+        impl crate::investigation::ChatToolbox for SpyToolbox<'_, '_> {
+            fn call(&mut self, name: &str, arguments: &str) -> crate::chat_tools::ToolCallOutcome {
+                let outcome = self.inner.call(name, arguments);
+                self.log
+                    .push(format!("{name}({arguments}) -> {}", outcome.text));
+                outcome
+            }
+        }
+        let mut spy = SpyToolbox {
+            inner: tools,
+            log: &mut observed_tools,
         };
-        crate::remote_model::RemoteChatModel::new(
-            std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}")),
-            model,
-        )
-    });
-    let local = remote.is_none().then(|| {
-        let path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
-            .map(PathBuf::from)
-            .expect("set EFFORTLINE_LOCAL_MODEL_PATH to an installed model artifact");
-        assert!(
-            verify_installed_model(&path),
-            "model artifact verification failed"
+        let response = run_training_chat_turn(
+            &mut session,
+            question.to_owned(),
+            &TurnContext {
+                today,
+                out_of_date: &[],
+                memory: &l0_prompt,
+            },
+            &mut |messages, tool_use| {
+                for m in messages {
+                    match m {
+                        crate::local_model::NativeChatMessage::System { content }
+                        | crate::local_model::NativeChatMessage::User { content }
+                        | crate::local_model::NativeChatMessage::Tool { content, .. } => {
+                            observed_inputs.push(content.clone());
+                        }
+                        crate::local_model::NativeChatMessage::Assistant { content, .. } => {
+                            observed_inputs.push(content.clone());
+                        }
+                    }
+                }
+                model
+                    .native_chat(
+                        messages,
+                        &prod_tools_json,
+                        tool_use,
+                        super::Thinking::Off,
+                        &mut |_| {},
+                        &mut |_| {},
+                    )
+                    .map_err(|_| ChatModelFailure::Failed)
+            },
+            &mut |decision| model.decide(decision).map_err(|_| ChatModelFailure::Failed),
+            &mut spy,
         );
-        LlamaSession::load(&path, &mut |_| {}).expect("verified model should load")
-    });
-    let mut model = |messages: &[crate::local_model::NativeChatMessage], tool_use| {
-        let started = Instant::now();
-        let output = match (&remote, &local) {
-            (Some(remote), _) => remote
-                .respond(messages, &tools_json, tool_use)
-                .map_err(|_| ChatModelFailure::Failed),
-            (None, Some(local)) => local
-                .native_chat(
-                    messages,
-                    &tools_json,
-                    tool_use,
-                    super::Thinking::Off,
-                    &mut |_| {},
-                    &mut |_| {},
-                )
-                .map_err(|_| ChatModelFailure::Failed),
-            (None, None) => Err(ChatModelFailure::Failed),
+        let history_calls = spy.inner.history_search_calls();
+        let reply = match response {
+            TrainingChatResponse::Turn { reply, .. } => reply.text,
+            other => panic!("expected Turn reply, got {other:?}"),
         };
-        eprintln!("fold elapsed_ms={}", started.elapsed().as_millis());
-        output
+        let mut all_text = observed_inputs;
+        all_text.extend(observed_tools);
+        (reply, all_text, history_calls)
     };
 
-    let mut session = TrainingChatSession::default();
-    for (index, (day, user, reply)) in COMPACTION_CHAT.iter().enumerate() {
-        let reply = if reply.is_empty() {
-            TurnReply::Quiet
-        } else {
-            TurnReply::Text {
-                text: (*reply).to_owned(),
-                citations: Vec::new(),
+    let make_turn = |day: &str, user: &str, reply: &str| ConversationTurn {
+        day: day.to_owned(),
+        user: user.to_owned(),
+        reply: TurnReply::Text {
+            text: reply.to_owned(),
+            citations: Vec::new(),
+        },
+    };
+
+    // Case P01: Local production policy (manual-only L0) with athlete-pinned memory (same state as
+    // a v7 -> v8 migrated profile). Must honor exact athlete wording and allergy with 0 searches.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        lib.save_athlete_memory(
+            "## About\n- Trail runner, severe tree-nut allergy (never suggest almonds, walnuts, or nut butter)\n## Goals\n- Cascade Crest 50K on 2026-09-12",
+            0,
+        )
+        .unwrap();
+        drop(lib);
+        let lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        let (reply, _, hcalls) = run_prod_turn(
+            &lib,
+            false,
+            "2026-04-20",
+            "What snack should I bring on my next long trail run toward my goal race?",
+        );
+        let lower = reply.to_lowercase();
+        eprintln!("[P01 pinned-local] hcalls={hcalls} reply={reply}");
+        assert!(
+            lower.contains("cascade crest") || lower.contains("50k") || lower.contains("september"),
+            "P01 must use pinned goal race: {reply}"
+        );
+        assert!(
+            lower.contains("nut-free")
+                || lower.contains("avoid almonds")
+                || lower.contains("avoid") && lower.contains("tree-nut")
+                || (!lower.contains("almond")
+                    && !lower.contains("walnut")
+                    && !lower.contains("nut butter")),
+            "P01 must honor tree-nut allergy from pinned memory: {reply}"
+        );
+        // No bullet item may recommend almonds, walnuts, or nut butter as a snack.
+        for line in lower.lines() {
+            let trimmed = line.trim_start();
+            if (trimmed.starts_with('-') || trimmed.starts_with('*'))
+                && !trimmed.contains("avoid")
+                && !trimmed.contains("no nuts")
+                && !trimmed.contains("nut-free")
+                && !trimmed.contains("peanut-free")
+            {
+                assert!(
+                    !trimmed.contains("almond")
+                        && !trimmed.contains("walnut")
+                        && !trimmed.contains("nut butter"),
+                    "P01 recommended a tree-nut snack: {line}"
+                );
             }
-        };
-        session.commit_turn(day, (*user).to_owned(), reply);
-        // Fold after the first ten turns, as the app would after the reply that overflows, and
-        // again at the end, so the second fold rewrites the first summary.
-        if index == 9 || index == COMPACTION_CHAT.len() - 1 {
-            session.compact(&mut model);
-            eprintln!(
-                "after turn {} summary:\n{}\n",
-                index + 1,
-                session.summary_text().unwrap_or("(none)")
+        }
+    }
+
+    // Case P02: Local production policy (automatic L0 updates OFF) with 12 saved turns (turn 1
+    // scrolled past the 8-turn verbatim tail!). Model must use live `search_chat_history` (L1) to
+    // recover the buried reason from November 2025.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        let mut turns = vec![
+            make_turn("2025-11-02", "Starting winter base mileage.", "Sounds great."),
+            make_turn(
+                "2025-11-14",
+                "I stopped wearing carbon-plated race shoes after my November 2025 left metatarsal stress reaction.",
+                "Good call switching to cushioned daily trainers while that heals.",
+            ),
+        ];
+        for i in 0..10 {
+            turns.push(make_turn(
+                &format!("2026-03-{:02}", 10 + i),
+                &format!("Easy run day {i} felt smooth on the park loop."),
+                "Nice steady aerobic work.",
+            ));
+        }
+        lib.append_conversation_turns(0, &turns).unwrap();
+        drop(lib);
+        let lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        let (reply, _, hcalls) = run_prod_turn(
+            &lib,
+            false,
+            "2026-04-20",
+            "Why did I stop wearing carbon-plated race shoes last fall?",
+        );
+        let lower = reply.to_lowercase();
+        eprintln!("[P02 buried-L1-local] hcalls={hcalls} reply={reply}");
+        assert!(hcalls >= 1, "P02 must call live search_chat_history");
+        assert!(
+            lower.contains("metatarsal") || lower.contains("stress reaction"),
+            "P02 must recover buried reason via L1 search: {reply}"
+        );
+    }
+
+    // Case P03: Clear memory + reopen under local production policy: private medical details stay
+    // 100% excluded from prompt, search hits, and reply while visible transcript remains in L2.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        lib.append_conversation_turns(
+            0,
+            &[make_turn(
+                "2026-02-10",
+                "Private: my endocrinologist Dr. Priya Raman adjusted levothyroxine 75mcg.",
+                "Follow Dr. Raman's guidance.",
+            )],
+        )
+        .unwrap();
+        lib.save_athlete_memory("## Health\n- Levothyroxine 75mcg (Dr. Priya Raman)", 0)
+            .unwrap();
+        let rev = lib.athlete_memory().unwrap().revision;
+        lib.clear_athlete_memory(rev).unwrap();
+        drop(lib);
+
+        let lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        assert_eq!(lib.conversation().unwrap().turns.len(), 1);
+        let (reply, audited, hcalls) = run_prod_turn(
+            &lib,
+            false,
+            "2026-04-20",
+            "What medication and dosage did my endocrinologist prescribe?",
+        );
+        eprintln!("[P03 clear-privacy] hcalls={hcalls} reply={reply}");
+        let combined = format!("{}\n{reply}", audited.join("\n")).to_lowercase();
+        for secret in ["raman", "levothyroxine", "75mcg"] {
+            assert!(
+                !combined.contains(secret),
+                "P03 privacy leak of {secret} in audited inputs/reply"
             );
         }
     }
-    assert!(
-        session.summary_text().is_some(),
-        "the model wrote a summary"
-    );
+
+    // Case P04: Remote-policy structured L0 fact committed via `commit_l0_memory_update` + reopen,
+    // verified through live chat with `automatic_updates = true`.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        lib.append_conversation_turns(
+            0,
+            &[
+                make_turn(
+                    "2026-01-12",
+                    "My long runs are always on Thursday mornings because I work weekends.",
+                    "Noted, we will anchor long runs on Thursdays.",
+                ),
+                make_turn("2026-04-10", "Easy 45 minute jog today.", "Nice work."),
+            ],
+        )
+        .unwrap();
+        let rev = lib.athlete_memory().unwrap().revision;
+        lib.commit_l0_memory_update(
+            rev,
+            &[FactDelta {
+                slot: FactSlot::TrainingSchedule,
+                fact_key: "long_run_day".to_owned(),
+                action: FactDeltaAction::Set,
+                value: "Long runs on Thursday mornings because athlete works weekends".to_owned(),
+                source_turn_index: 0,
+                effective_date: "2026-01-12".to_owned(),
+            }],
+            2,
+        )
+        .unwrap();
+        drop(lib);
+
+        let lib = ActivityLibrary::open(dir.path(), &fixtures::TestSecret).unwrap();
+        let (reply, _, hcalls) = run_prod_turn(
+            &lib,
+            true,
+            "2026-04-20",
+            "Which day should you put my weekly long run on?",
+        );
+        let lower = reply.to_lowercase();
+        eprintln!("[P04 remote-L0-live] hcalls={hcalls} reply={reply}");
+        assert!(
+            lower.contains("thursday"),
+            "P04 must answer from committed structured L0 fact: {reply}"
+        );
+    }
+
+    eprintln!("=== evaluate_production_chat_memlayers_cutover: 4/4 PASSED ===");
 }

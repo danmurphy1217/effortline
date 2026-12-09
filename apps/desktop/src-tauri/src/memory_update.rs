@@ -1,172 +1,206 @@
-//! Automatic memory updates (D17). Once per conversation session, never after each message, the
-//! athlete's remote model (D13) reads memory with numbered lines, today's date, and the turns after
-//! `read_through`, and answers with line edits. In v0 the local model does not update memory: in a
-//! check it could not make reliable line edits, so local users keep memory by hand. The library applies them all or none, and only if
-//! memory has not changed since the update read it. A session ends when the chat has been idle for
-//! `SESSION_IDLE`, at launch when turns are still unread, or when `UNREAD_TURNS_TRIGGER` turns wait.
+//! Automatic `memlayers` L0 athlete-fact updates (D17).
+//!
+//! Production update policy (D17):
+//! - Automatic background L0 writes run only when the athlete has enabled their own remote model
+//!   (D13), at most once per conversation session (after `SESSION_IDLE`, at launch/unlock with
+//!   unread eligible turns, or when `UNREAD_TURNS_TRIGGER` turns wait).
+//! - With the free local model (Qwen3.5-4B), automatic background L0 writes stay off in v0; the
+//!   athlete views, edits, and clears saved memory by hand under More > Memory while bounded L1
+//!   `search_chat_history` and L0 reads run on both local and remote models. Enabling automatic
+//!   local L0 writes is a separate policy decision from replacing the storage system.
+//! - Rust owns all event IDs (`turn:{index}`), source-date derivation from `conversation_turns`,
+//!   slot/action validation, lexical source support, `Authority::PINNED` user-edit precedence, and
+//!   revision-fenced atomic commits.
 
-use effortline_core::athlete_memory::{numbered_lines, MemoryEdit, MemoryError, MAX_MEMORY_CHARS};
 use effortline_core::conversation::{ConversationTurn, TurnReply};
 use effortline_core::library::{AthleteMemory, MemoryFailure, MemoryWrite};
+use effortline_core::memory_layers::{
+    FactDelta, FactDeltaAction, FactSlot, FactStatus, MaterializedFact,
+};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-const UPDATE_PROMPT: &str = include_str!("../prompts/memory-update.md");
-/// The answer's shape, spelled out for a model without structured output. Only the opt-in
-/// evaluation uses it, to report the local model's results.
-#[cfg(test)]
-const UPDATE_FORMAT: &str = include_str!("../prompts/memory-update-format.md");
+const EXTRACT_PROMPT: &str = include_str!("../prompts/l0-fact-extract.md");
 /// A session ends after this long with no new reply.
 const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
 /// This many unread turns start an update at once, so each update stays small.
 pub(crate) const UNREAD_TURNS_TRIGGER: usize = 12;
+/// Bounded extraction chunk size (matches the verified Effortline L0 projector).
+const MAX_CHUNK_TURNS: usize = 4;
+const MAX_CHUNK_CHARS: usize = 2_400;
 /// The end of a reply usually holds the question the athlete answered.
 const REPLY_TAIL_CHARS: usize = 300;
-/// The turns one update reads, so the instructions, memory, and turns fit one local call.
-const MAX_TURN_CHARS: usize = 7_000;
 /// A remote update request stops after this long, so a slow provider never holds the chat long.
 const REMOTE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often the background loop looks for an ended session.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
-const EDITS_SCHEMA: &str = r#"{"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["add","replace","remove"]},"line":{"type":"integer"},"text":{"type":"string"}},"required":["op","line","text"],"additionalProperties":false}}},"required":["edits"],"additionalProperties":false}"#;
+/// Closed JSON schema for structured L0 fact deltas.
+const L0_EXTRACT_SCHEMA: &str = r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string","enum":["background","goal","schedule","fueling","health"]},"fact_key":{"type":"string"},"action":{"type":"string","enum":["set","resolve"]},"value":{"type":"string"},"turn_index":{"type":"integer","minimum":0}},"required":["slot","fact_key","action","value","turn_index"],"additionalProperties":false}}},"required":["facts"],"additionalProperties":false}"#;
 
-/// An update's answer as the model writes it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EditList {
-    edits: Vec<EditItem>,
+pub(crate) struct ExtractedFactBatch {
+    facts: Vec<ExtractedFactItem>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EditItem {
-    op: EditOp,
-    line: usize,
-    text: String,
+struct ExtractedFactItem {
+    slot: String,
+    fact_key: String,
+    action: ExtractedAction,
+    value: String,
+    turn_index: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EditOp {
-    Add,
-    Replace,
-    Remove,
+enum ExtractedAction {
+    Set,
+    Resolve,
 }
 
-impl EditList {
-    /// The edits to apply. A small model sometimes puts several lines, with their numbers, in one
-    /// edit's text; each becomes its own line, without the number, in the same place.
-    pub(crate) fn into_edits(self) -> Vec<MemoryEdit> {
-        let mut edits = Vec::new();
-        for item in self.edits {
-            let lines = text_lines(&item.text);
-            match item.op {
-                EditOp::Remove => edits.push(MemoryEdit::Remove { line: item.line }),
-                EditOp::Replace if lines.is_empty() => {
-                    edits.push(MemoryEdit::Remove { line: item.line });
-                }
-                EditOp::Replace => {
-                    let mut lines = lines.into_iter();
-                    if let Some(first) = lines.next() {
-                        edits.push(MemoryEdit::Replace {
-                            line: item.line,
-                            text: first,
-                        });
-                    }
-                    edits.extend(lines.map(|text| MemoryEdit::Add {
-                        after: item.line,
-                        text,
-                    }));
-                }
-                EditOp::Add => edits.extend(lines.into_iter().map(|text| MemoryEdit::Add {
-                    after: item.line,
-                    text,
-                })),
+impl ExtractedFactBatch {
+    /// Convert validated model output into Rust-owned [`FactDelta`]s grounded strictly in the
+    /// numbered eligible turns from the extraction chunk.
+    ///
+    /// Rust rejects unknown/non-model-writable slots (including `athlete_notes`), out-of-chunk
+    /// `turn_index` values, and empty keys/values, and derives `effective_date` strictly from the
+    /// cited turn's stored `day`.
+    pub(crate) fn into_deltas(self, chunk: &[(usize, ConversationTurn)]) -> Vec<FactDelta> {
+        let mut deltas = Vec::new();
+        for item in self.facts {
+            let Some(slot) = FactSlot::parse(&item.slot).filter(|s| s.is_model_writable()) else {
+                continue;
+            };
+            let Some((_, source_turn)) = chunk.iter().find(|(idx, _)| *idx == item.turn_index)
+            else {
+                continue;
+            };
+            let key = item.fact_key.trim();
+            let value = item.value.trim();
+            if key.is_empty() || (matches!(item.action, ExtractedAction::Set) && value.is_empty()) {
+                continue;
             }
+            let action = match item.action {
+                ExtractedAction::Set => FactDeltaAction::Set,
+                ExtractedAction::Resolve => FactDeltaAction::Resolve,
+            };
+            deltas.push(FactDelta {
+                slot,
+                fact_key: key.to_owned(),
+                action,
+                value: value.to_owned(),
+                source_turn_index: item.turn_index,
+                effective_date: source_turn.day.clone(),
+            });
         }
-        edits
+        deltas
     }
 }
 
-/// An edit's text as memory lines: one per line, trimmed, without a copied line number such as
-/// "5: ", and without empty lines.
-fn text_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| {
-            let line = line.trim();
-            match line.split_once(':') {
-                Some((number, rest))
-                    if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
-                {
-                    rest.trim()
-                }
-                _ => line,
-            }
-        })
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The update request for one model call: the instructions and the input.
+/// The update request for one model call: the instructions, bounded input, and strict JSON schema.
 pub(crate) fn update_decision(input: String) -> crate::decision::Decision {
     crate::decision::Decision {
-        instructions: UPDATE_PROMPT.trim_end(),
+        instructions: EXTRACT_PROMPT.trim_end(),
         input,
-        schema: EDITS_SCHEMA,
+        schema: L0_EXTRACT_SCHEMA,
     }
 }
 
-/// What one update reads: today's date, memory with numbered lines, and the turns from
-/// `read_through` on, up to `MAX_TURN_CHARS`. Returns the input and the index after the last turn
-/// it holds. It always holds at least one turn.
-pub(crate) fn update_input(
+pub(crate) struct UpdateChunk {
+    pub(crate) input: String,
+    pub(crate) batch_end: usize,
+    pub(crate) turns: Vec<(usize, ConversationTurn)>,
+}
+
+/// Select the next bounded chunk of eligible unread turns starting at or after `read_through`,
+/// formatting existing structured L0 keys + numbered eligible turns.
+///
+/// Returns `None` when no eligible unread turn remains.
+pub(crate) fn build_update_chunk(
     today: &str,
-    memory: &str,
-    turns: &[ConversationTurn],
-    read_through: usize,
-) -> (String, usize) {
-    let mut chat = String::new();
-    let mut end = read_through;
-    for turn in turns.iter().skip(read_through) {
-        let mut lines = format!("[{}] Athlete: {}\n", turn.day, turn.user);
+    existing_facts: &[MaterializedFact],
+    eligible_unread: &[(usize, ConversationTurn)],
+) -> Option<UpdateChunk> {
+    if eligible_unread.is_empty() {
+        return None;
+    }
+
+    let mut chunk = Vec::new();
+    let mut turns_text = String::new();
+    for (idx, turn) in eligible_unread {
+        let mut entry = format!(
+            "[turn_index={idx}, day={}] Athlete: {}\n",
+            turn.day, turn.user
+        );
         if let TurnReply::Text { text, .. } = &turn.reply {
             let skip = text.chars().count().saturating_sub(REPLY_TAIL_CHARS);
             let tail: String = text.chars().skip(skip).collect();
             let cut = if skip > 0 { "…" } else { "" };
-            lines.push_str(&format!(
-                "[{}] Assistant (end of reply): {cut}{}\n",
+            entry.push_str(&format!(
+                "[turn_index={idx}, day={}] Assistant (end of reply): {cut}{}\n",
                 turn.day,
                 tail.trim()
             ));
         }
-        if end > read_through && chat.chars().count() + lines.chars().count() > MAX_TURN_CHARS {
+        if !chunk.is_empty()
+            && (chunk.len() >= MAX_CHUNK_TURNS
+                || turns_text.chars().count() + entry.chars().count() > MAX_CHUNK_CHARS)
+        {
             break;
         }
-        chat.push_str(&lines);
-        end += 1;
+        turns_text.push_str(&entry);
+        chunk.push((*idx, turn.clone()));
     }
-    (
+
+    let batch_end = chunk.last().map_or(0, |(idx, _)| idx + 1);
+    let mut existing_keys = String::new();
+    for fact in existing_facts
+        .iter()
+        .filter(|f| f.status == FactStatus::Active && f.slot.is_model_writable())
+    {
+        existing_keys.push_str(&format!(
+            "- slot={} fact_key={} value=\"{}\" (date={})\n",
+            fact.slot.as_str(),
+            fact.fact_key,
+            fact.value,
+            fact.effective_date
+        ));
+    }
+
+    let input = if existing_keys.is_empty() {
         format!(
-            "Today is {today}.\n\nMemory:\n{}\n\nNew chat turns:\n{}",
-            numbered_lines(memory),
-            chat.trim_end()
-        ),
-        end,
-    )
+            "Today is {today}.\n\nExisting cached keys: (none)\n\nNew chat turns:\n{}",
+            turns_text.trim_end()
+        )
+    } else {
+        format!(
+            "Today is {today}.\n\nExisting cached keys:\n{}\nNew chat turns:\n{}",
+            existing_keys,
+            turns_text.trim_end()
+        )
+    };
+
+    Some(UpdateChunk {
+        input,
+        batch_end,
+        turns: chunk,
+    })
 }
 
 /// Where an update reads and commits memory: the library, under its own lock for each step.
 pub(crate) trait MemoryStore {
-    fn read(&mut self) -> Result<AthleteMemory, ()>;
+    fn read(&mut self) -> Result<(AthleteMemory, Vec<MaterializedFact>), ()>;
+    fn eligible_unread(&mut self, from_turn: usize) -> Result<Vec<(usize, ConversationTurn)>, ()>;
     fn commit(
         &mut self,
         revision: i64,
-        edits: &[MemoryEdit],
+        deltas: &[FactDelta],
         read_through: usize,
     ) -> Result<MemoryWrite, ()>;
     fn record_failure(&mut self, batch_end: usize) -> Result<MemoryFailure, ()>;
@@ -175,10 +209,10 @@ pub(crate) trait MemoryStore {
 /// What one update did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpdateOutcome {
-    /// No turn was unread.
+    /// No eligible turn was unread.
     NothingToRead,
     Changed,
-    /// The turns were read, and no line changed.
+    /// The turns were read, and no fact changed.
     Unchanged,
     /// The athlete changed memory while the update ran; the turns stay unread.
     Conflict,
@@ -206,48 +240,49 @@ impl UpdateOutcome {
     }
 }
 
-/// One update over the next batch of unread turns. An answer that makes memory too long gets one
-/// retry with a note to make room. The library applies edits all or none.
+/// One update over the next bounded chunk of eligible unread turns.
 pub(crate) fn update_once(
     store: &mut dyn MemoryStore,
-    turns: &[ConversationTurn],
     today: &str,
-    model: &mut dyn FnMut(crate::decision::Decision) -> Result<Vec<MemoryEdit>, ()>,
+    model: &mut dyn FnMut(crate::decision::Decision) -> Result<ExtractedFactBatch, ()>,
 ) -> UpdateOutcome {
-    let Ok(memory) = store.read() else {
+    let Ok((memory, existing_facts)) = store.read() else {
         return UpdateOutcome::StoreFailed;
     };
-    if memory.read_through >= turns.len() {
+    let Ok(eligible_unread) = store.eligible_unread(memory.read_through) else {
+        return UpdateOutcome::StoreFailed;
+    };
+    let Some(UpdateChunk {
+        input,
+        batch_end,
+        turns: chunk,
+    }) = build_update_chunk(today, &existing_facts, &eligible_unread)
+    else {
         return UpdateOutcome::NothingToRead;
-    }
-    let (input, batch_end) = update_input(today, &memory.text, turns, memory.read_through);
-    let mut request = input.clone();
-    for attempt in 0..2 {
-        let edits = match model(update_decision(request)) {
-            Ok(edits) => edits,
-            // A failed call or an answer that is not an edit list counts as a failed update.
-            Err(()) => break,
-        };
-        match store.commit(memory.revision, &edits, batch_end) {
-            Ok(MemoryWrite::Saved { revision }) if revision == memory.revision => {
-                return UpdateOutcome::Unchanged;
+    };
+
+    match model(update_decision(input)) {
+        Ok(batch) => {
+            let deltas = batch.into_deltas(&chunk);
+            match store.commit(memory.revision, &deltas, batch_end) {
+                Ok(MemoryWrite::Saved { revision }) if revision == memory.revision => {
+                    UpdateOutcome::Unchanged
+                }
+                Ok(MemoryWrite::Saved { .. }) => UpdateOutcome::Changed,
+                Ok(MemoryWrite::Conflict) => UpdateOutcome::Conflict,
+                Ok(MemoryWrite::Refused(_)) => match store.record_failure(batch_end) {
+                    Ok(MemoryFailure::Skipped) => UpdateOutcome::Skipped,
+                    Ok(MemoryFailure::Counted { .. }) => UpdateOutcome::Failed,
+                    Err(()) => UpdateOutcome::StoreFailed,
+                },
+                Err(()) => UpdateOutcome::StoreFailed,
             }
-            Ok(MemoryWrite::Saved { .. }) => return UpdateOutcome::Changed,
-            Ok(MemoryWrite::Conflict) => return UpdateOutcome::Conflict,
-            Ok(MemoryWrite::Refused(MemoryError::TooLong)) if attempt == 0 => {
-                request = format!(
-                    "{input}\n\nYour last edits made the memory longer than {MAX_MEMORY_CHARS} \
-                     characters. Return edits that also make room."
-                );
-            }
-            Ok(MemoryWrite::Refused(_)) => break,
-            Err(()) => return UpdateOutcome::StoreFailed,
         }
-    }
-    match store.record_failure(batch_end) {
-        Ok(MemoryFailure::Skipped) => UpdateOutcome::Skipped,
-        Ok(MemoryFailure::Counted { .. }) => UpdateOutcome::Failed,
-        Err(()) => UpdateOutcome::StoreFailed,
+        Err(()) => match store.record_failure(batch_end) {
+            Ok(MemoryFailure::Skipped) => UpdateOutcome::Skipped,
+            Ok(MemoryFailure::Counted { .. }) => UpdateOutcome::Failed,
+            Err(()) => UpdateOutcome::StoreFailed,
+        },
     }
 }
 
@@ -258,19 +293,28 @@ struct AppStore<'a> {
 }
 
 impl MemoryStore for AppStore<'_> {
-    fn read(&mut self) -> Result<AthleteMemory, ()> {
-        crate::chat_memory::with_library(self.app, false, |library| library.athlete_memory())?
-            .ok_or(())
+    fn read(&mut self) -> Result<(AthleteMemory, Vec<MaterializedFact>), ()> {
+        crate::chat_memory::with_library(self.app, false, |library| {
+            Ok((library.athlete_memory()?, library.l0_facts()?))
+        })?
+        .ok_or(())
+    }
+
+    fn eligible_unread(&mut self, from_turn: usize) -> Result<Vec<(usize, ConversationTurn)>, ()> {
+        crate::chat_memory::with_library(self.app, false, |library| {
+            library.eligible_history_turns_from(from_turn)
+        })?
+        .ok_or(())
     }
 
     fn commit(
         &mut self,
         revision: i64,
-        edits: &[MemoryEdit],
+        deltas: &[FactDelta],
         read_through: usize,
     ) -> Result<MemoryWrite, ()> {
         crate::chat_memory::with_library(self.app, false, |library| {
-            library.commit_memory_update(revision, edits, read_through)
+            library.commit_l0_memory_update(revision, deltas, read_through)
         })?
         .ok_or(())
     }
@@ -290,7 +334,8 @@ static UPDATED_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_REPLY: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// After a saved reply: the session goes on, and many unread turns start an update at once.
+/// After a saved reply: the session goes on, and many unread turns start an update at once (under
+/// the remote-only automatic-write policy in D17).
 pub(crate) fn after_reply(app: &tauri::AppHandle, turns: usize, read_through: Option<usize>) {
     GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut last) = LAST_REPLY.lock() {
@@ -336,8 +381,8 @@ fn spawn_update(app: tauri::AppHandle) {
     });
 }
 
-/// Update batch after batch until no turn is unread. The chat is held during each batch, as for
-/// compaction, so no turn uses the model meanwhile, and let go between batches.
+/// Update batch after batch until no eligible turn is unread. The chat is held during each batch,
+/// so no turn uses the model meanwhile, and let go between batches.
 fn run_updates(app: &tauri::AppHandle) {
     loop {
         let state = app.state::<crate::investigation::TrainingChatState>();
@@ -351,11 +396,6 @@ fn run_updates(app: &tauri::AppHandle) {
 }
 
 fn update_batch(app: &tauri::AppHandle) -> UpdateOutcome {
-    let Ok(Some(conversation)) =
-        crate::chat_memory::with_library(app, false, |library| library.conversation())
-    else {
-        return UpdateOutcome::StoreFailed;
-    };
     let today = crate::chat_tools::Calendar::Local.date(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -363,22 +403,27 @@ fn update_batch(app: &tauri::AppHandle) -> UpdateOutcome {
     );
     let started = Instant::now();
     let mut store = AppStore { app };
-    let before = store.read().map(|memory| memory.text.chars().count()).ok();
+    let before = store
+        .read()
+        .map(|(memory, _)| memory.text.chars().count())
+        .ok();
     let outcome = match crate::remote_settings::active_remote_model(app) {
         Some(Ok(model)) => {
             let model = model.with_request_timeout(REMOTE_DEADLINE);
-            update_once(&mut store, &conversation.turns, &today, &mut |decision| {
+            update_once(&mut store, &today, &mut |decision| {
                 model
-                    .decide::<EditList>(&decision)
-                    .map(EditList::into_edits)
+                    .decide::<ExtractedFactBatch>(&decision)
                     .map_err(|_| ())
             })
         }
-        // No key, a locked app, or the local model: no update in v0.
+        // No key, a locked app, or the free local model: no automatic background writes in v0.
         Some(Err(_)) | None => UpdateOutcome::Unavailable,
     };
     if !matches!(outcome, UpdateOutcome::NothingToRead) {
-        let after = store.read().map(|memory| memory.text.chars().count()).ok();
+        let after = store
+            .read()
+            .map(|(memory, _)| memory.text.chars().count())
+            .ok();
         app.state::<crate::diagnostics::Diagnostics>().record(
             0,
             crate::diagnostics::Event::MemoryUpdateFinished {
@@ -390,15 +435,6 @@ fn update_batch(app: &tauri::AppHandle) -> UpdateOutcome {
         );
     }
     outcome
-}
-
-/// The decision with the answer's shape added to its input, for the local model.
-#[cfg(test)]
-pub(crate) fn with_format(decision: crate::decision::Decision) -> crate::decision::Decision {
-    crate::decision::Decision {
-        input: format!("{}\n\n{}", decision.input, UPDATE_FORMAT.trim_end()),
-        ..decision
-    }
 }
 
 #[cfg(test)]
@@ -417,262 +453,233 @@ mod tests {
     }
 
     impl MemoryStore for ActivityLibrary {
-        fn read(&mut self) -> Result<AthleteMemory, ()> {
-            self.athlete_memory().map_err(|_| ())
+        fn read(&mut self) -> Result<(AthleteMemory, Vec<MaterializedFact>), ()> {
+            Ok((
+                self.athlete_memory().map_err(|_| ())?,
+                self.l0_facts().map_err(|_| ())?,
+            ))
         }
+
+        fn eligible_unread(
+            &mut self,
+            from_turn: usize,
+        ) -> Result<Vec<(usize, ConversationTurn)>, ()> {
+            self.eligible_history_turns_from(from_turn).map_err(|_| ())
+        }
+
         fn commit(
             &mut self,
             revision: i64,
-            edits: &[MemoryEdit],
+            deltas: &[FactDelta],
             read_through: usize,
         ) -> Result<MemoryWrite, ()> {
-            self.commit_memory_update(revision, edits, read_through)
+            self.commit_l0_memory_update(revision, deltas, read_through)
                 .map_err(|_| ())
         }
+
         fn record_failure(&mut self, batch_end: usize) -> Result<MemoryFailure, ()> {
             self.record_memory_update_failure(batch_end).map_err(|_| ())
         }
     }
 
-    fn turn(day: &str, user: &str, reply: &str) -> ConversationTurn {
+    fn turn(day: &str, user: &str, reply: Option<&str>) -> ConversationTurn {
         ConversationTurn {
             day: day.to_owned(),
             user: user.to_owned(),
-            reply: TurnReply::Text {
-                text: reply.to_owned(),
-                citations: Vec::new(),
+            reply: match reply {
+                Some(text) => TurnReply::Text {
+                    text: text.to_owned(),
+                    citations: Vec::new(),
+                },
+                None => TurnReply::Quiet,
             },
         }
     }
 
-    fn library_with_turns(turns: &[ConversationTurn]) -> (tempfile::TempDir, ActivityLibrary) {
+    fn batch(json: &str) -> ExtractedFactBatch {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn extract_schema_is_valid_closed_json_and_dto_rejects_unknown_fields() {
+        let parsed: serde_json::Value = serde_json::from_str(L0_EXTRACT_SCHEMA).unwrap();
+        assert_eq!(parsed["additionalProperties"], false);
+        assert!(serde_json::from_str::<ExtractedFactBatch>(
+            r#"{"facts":[{"slot":"goal","fact_key":"goal_race","action":"set","value":"Boston Marathon","turn_index":0}]}"#
+        )
+        .is_ok());
+        assert!(serde_json::from_str::<ExtractedFactBatch>(
+            r#"{"facts":[{"slot":"goal","fact_key":"goal_race","action":"set","value":"Boston","turn_index":0,"extra":1}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rust_derives_dates_filters_out_of_chunk_turns_and_blocks_athlete_notes_writes() {
+        let chunk = vec![(
+            2,
+            turn(
+                "2026-03-14",
+                "I am aiming for the Boston Marathon in April.",
+                None,
+            ),
+        )];
+        let parsed = batch(
+            r#"{"facts":[
+                {"slot":"goal","fact_key":"goal_race","action":"set","value":"Boston Marathon in April","turn_index":2},
+                {"slot":"goal","fact_key":"bogus_turn","action":"set","value":"Fake","turn_index":9},
+                {"slot":"athlete_notes","fact_key":"athlete_notes","action":"set","value":"Overwrite","turn_index":2}
+            ]}"#,
+        );
+        let deltas = parsed.into_deltas(&chunk);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].slot, FactSlot::ActiveGoal);
+        assert_eq!(deltas[0].source_turn_index, 2);
+        assert_eq!(deltas[0].effective_date, "2026-03-14");
+    }
+
+    #[test]
+    fn chunking_includes_existing_keys_and_reply_tails_within_bounds() {
+        let long_reply = format!("{}Do you have a race goal?", "x".repeat(500));
+        let turns = vec![
+            (0, turn("2026-11-16", "I ran 10 km.", Some(&long_reply))),
+            (1, turn("2026-11-17", "Yes, Boston in April.", None)),
+        ];
+        let UpdateChunk {
+            input,
+            batch_end: end,
+            turns: chunk,
+        } = build_update_chunk("2026-11-18", &[], &turns).unwrap();
+        assert_eq!(end, 2);
+        assert_eq!(chunk.len(), 2);
+        assert!(input.contains("Today is 2026-11-18."));
+        assert!(input.contains("…"));
+        assert!(input.contains("Do you have a race goal?"));
+        assert!(input.contains("[turn_index=1, day=2026-11-17] Athlete: Yes, Boston in April."));
+    }
+
+    #[test]
+    fn an_update_commits_structured_facts_skips_cleared_turns_and_respects_athlete_edits() {
         let directory = tempfile::tempdir().unwrap();
         let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
-        library.append_conversation_turns(0, turns).unwrap();
-        (directory, library)
-    }
+        library
+            .append_conversation_turns(
+                0,
+                &[
+                    turn("2026-11-10", "Private: taking secret medication.", None),
+                    turn("2026-11-16", "My goal is Boston Marathon in April.", None),
+                ],
+            )
+            .unwrap();
+        // Suppress turn 0 via Forget: automatic updates must never see it.
+        library.forget_history_turns(&[0]).unwrap();
 
-    fn add(after: usize, text: &str) -> MemoryEdit {
-        MemoryEdit::Add {
-            after,
-            text: text.to_owned(),
-        }
-    }
-
-    #[test]
-    fn the_input_numbers_memory_and_keeps_the_end_of_each_reply() {
-        let long_reply = format!("{} Which race is it?", "x".repeat(400));
-        let turns = [
-            turn("2026-12-01", "I sprained my left ankle.", "Rest it."),
-            turn("2026-12-02", "It is the Boston Marathon.", &long_reply),
-        ];
-        let (input, end) = update_input("2026-12-03", "", &turns, 0);
-        assert_eq!(end, 2);
-        assert!(input.starts_with("Today is 2026-12-03.\n\nMemory:\n1: ## About\n2: ## Goals"));
-        assert!(input.contains("[2026-12-01] Athlete: I sprained my left ankle.\n[2026-12-01] Assistant (end of reply): Rest it."));
-        assert!(input.ends_with("Which race is it?"));
-        assert!(input.contains("(end of reply): …x"), "a cut reply says so");
-        assert!(!input.contains(&"x".repeat(301)));
-    }
-
-    #[test]
-    fn a_long_chat_is_read_in_batches_of_at_least_one_turn() {
-        let turns: Vec<_> = (0..40)
-            .map(|_| turn("2026-12-01", &"m".repeat(700), "ok"))
-            .collect();
-        let (_, first) = update_input("2026-12-03", "", &turns, 0);
-        assert!(first > 1 && first < 40);
-        let (_, second) = update_input("2026-12-03", "", &turns, first);
-        assert!(second > first);
-        let huge = [turn("2026-12-01", &"m".repeat(9_000), "ok")];
-        assert_eq!(update_input("2026-12-03", "", &huge, 0).1, 1);
-    }
-
-    fn parse_edits(answer: &str) -> Option<Vec<MemoryEdit>> {
-        serde_json::from_str::<EditList>(answer)
-            .ok()
-            .map(EditList::into_edits)
-    }
-
-    #[test]
-    fn the_answer_is_a_closed_edit_list_and_the_schema_matches() {
-        let answer = r#"{"edits": [{"op": "add", "line": 2, "text": "- Boston Marathon"}, {"op": "remove", "line": 5, "text": ""}]}"#;
-        assert_eq!(
-            parse_edits(answer).unwrap(),
-            [add(2, "- Boston Marathon"), MemoryEdit::Remove { line: 5 }]
-        );
-        assert_eq!(parse_edits(r#"{"edits": []}"#).unwrap(), []);
-        assert!(parse_edits(r#"{"edits": [{"op": "rewrite", "line": 1, "text": "x"}]}"#).is_none());
-        assert!(parse_edits(r#"{"edits": [], "memory": "x"}"#).is_none());
-        let schema: serde_json::Value = serde_json::from_str(EDITS_SCHEMA).unwrap();
-        assert_eq!(
-            schema["properties"]["edits"]["items"]["properties"]["op"]["enum"],
-            serde_json::json!(["add", "replace", "remove"])
-        );
-    }
-
-    #[test]
-    fn several_numbered_lines_in_one_edit_become_separate_lines() {
-        let answer = r###"{"edits": [{"op": "add", "line": 2, "text": "## Goals\n3: Boston Marathon\n4: Sub-3:30"}, {"op": "replace", "line": 5, "text": "Achilles fine\n6: Quads better"}, {"op": "replace", "line": 7, "text": " "}]}"###;
-        assert_eq!(
-            parse_edits(answer).unwrap(),
-            [
-                add(2, "## Goals"),
-                add(2, "Boston Marathon"),
-                add(2, "Sub-3:30"),
-                MemoryEdit::Replace {
-                    line: 5,
-                    text: "Achilles fine".to_owned()
-                },
-                add(5, "Quads better"),
-                MemoryEdit::Remove { line: 7 },
-            ]
-        );
-    }
-
-    #[test]
-    fn an_update_commits_its_edits_and_moves_past_its_turns() {
-        let turns = [turn(
-            "2026-12-01",
-            "My goal is the Boston Marathon.",
-            "Great.",
-        )];
-        let (_dir, mut library) = library_with_turns(&turns);
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |decision| {
-            assert!(decision.input.contains("Boston Marathon"));
-            Ok(vec![add(2, "- Boston Marathon (said 2026-12-01)")])
+        let outcome = update_once(&mut library, "2026-11-18", &mut |decision| {
+            assert!(!decision.input.contains("secret medication"));
+            assert!(decision.input.contains("turn_index=1"));
+            Ok(batch(
+                r#"{"facts":[{"slot":"goal","fact_key":"goal_race","action":"set","value":"Boston Marathon in April","turn_index":1}]}"#,
+            ))
         });
         assert_eq!(outcome, UpdateOutcome::Changed);
-        let memory = library.athlete_memory().unwrap();
-        assert!(memory
-            .text
-            .contains("## Goals\n- Boston Marathon (said 2026-12-01)"));
-        assert_eq!(memory.read_through, 1);
-        assert_eq!(
-            update_once(&mut library, &turns, "2026-12-02", &mut |_| panic!(
-                "nothing to read"
-            )),
-            UpdateOutcome::NothingToRead
-        );
-    }
 
-    #[test]
-    fn a_too_long_answer_gets_one_retry_then_counts_as_a_failure() {
-        let turns = [turn("2026-12-01", "Lots to say.", "Okay.")];
-        let (_dir, mut library) = library_with_turns(&turns);
-        let long = "x".repeat(MAX_MEMORY_CHARS);
-        let mut calls = Vec::new();
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |decision| {
-            calls.push(decision.input);
-            Ok(vec![add(1, &long)])
+        let memory = library.athlete_memory().unwrap();
+        assert!(memory.text.contains("Boston Marathon in April"));
+        assert_eq!(memory.read_through, 2);
+
+        // Quiet update moves only read_through without bumping revision.
+        library
+            .append_conversation_turns(2, &[turn("2026-11-19", "Thanks!", None)])
+            .unwrap();
+        let rev_before = library.athlete_memory().unwrap().revision;
+        let unchanged = update_once(&mut library, "2026-11-19", &mut |_| {
+            Ok(batch(r#"{"facts":[]}"#))
         });
-        assert_eq!(outcome, UpdateOutcome::Failed);
-        assert_eq!(calls.len(), 2);
-        assert!(calls[1].contains("make room"));
-        let memory = library.athlete_memory().unwrap();
-        assert_eq!(
-            (memory.text.as_str(), memory.read_through, memory.failures),
-            ("", 0, 1)
-        );
+        assert_eq!(unchanged, UpdateOutcome::Unchanged);
+        assert_eq!(library.athlete_memory().unwrap().revision, rev_before);
+        assert_eq!(library.athlete_memory().unwrap().read_through, 3);
     }
 
     #[test]
-    fn failed_updates_count_and_the_third_skips_their_turns() {
-        let turns = [turn("2026-12-01", "Hi.", "Hello.")];
-        let (_dir, mut library) = library_with_turns(&turns);
-        for _ in 0..2 {
-            assert_eq!(
-                update_once(&mut library, &turns, "2026-12-02", &mut |_| Err(())),
-                UpdateOutcome::Failed
-            );
+    fn an_athlete_edit_wins_a_race_and_leaves_turns_unread() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+        library
+            .append_conversation_turns(0, &[turn("2026-11-16", "I hurt my knee.", None)])
+            .unwrap();
+        let dir = directory.path().to_path_buf();
+        struct RaceStore {
+            library: ActivityLibrary,
+            dir: std::path::PathBuf,
+            edited: bool,
         }
+        impl MemoryStore for RaceStore {
+            fn read(&mut self) -> Result<(AthleteMemory, Vec<MaterializedFact>), ()> {
+                let res = self.library.read()?;
+                if !self.edited {
+                    self.edited = true;
+                    let rev = res.0.revision;
+                    self.library
+                        .save_athlete_memory("## Goals\n- My edit", rev)
+                        .unwrap();
+                }
+                let _ = &self.dir;
+                Ok(res)
+            }
+            fn eligible_unread(
+                &mut self,
+                from_turn: usize,
+            ) -> Result<Vec<(usize, ConversationTurn)>, ()> {
+                self.library.eligible_unread(from_turn)
+            }
+            fn commit(
+                &mut self,
+                revision: i64,
+                deltas: &[FactDelta],
+                read_through: usize,
+            ) -> Result<MemoryWrite, ()> {
+                self.library.commit(revision, deltas, read_through)
+            }
+            fn record_failure(&mut self, batch_end: usize) -> Result<MemoryFailure, ()> {
+                self.library.record_failure(batch_end)
+            }
+        }
+        let mut store = RaceStore {
+            library,
+            dir,
+            edited: false,
+        };
+        let outcome = update_once(&mut store, "2026-11-18", &mut |_| {
+            Ok(batch(
+                r#"{"facts":[{"slot":"health","fact_key":"knee","action":"set","value":"Hurt knee","turn_index":0}]}"#,
+            ))
+        });
+        assert_eq!(outcome, UpdateOutcome::Conflict);
+        let mem = store.library.athlete_memory().unwrap();
+        assert_eq!(mem.text, "## Goals\n- My edit");
+        assert_eq!(mem.read_through, 0);
+    }
+
+    #[test]
+    fn three_failures_skip_the_batch_and_mark_stale_in_between() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = ActivityLibrary::open(directory.path(), &TestSecret).unwrap();
+        library
+            .append_conversation_turns(0, &[turn("2026-11-16", "I hurt my knee.", None)])
+            .unwrap();
         assert_eq!(
-            update_once(&mut library, &turns, "2026-12-02", &mut |_| Err(())),
+            update_once(&mut library, "2026-11-18", &mut |_| Err(())),
+            UpdateOutcome::Failed
+        );
+        assert!(library.is_l0_cache_stale().unwrap());
+        assert_eq!(
+            update_once(&mut library, "2026-11-18", &mut |_| Err(())),
+            UpdateOutcome::Failed
+        );
+        assert_eq!(
+            update_once(&mut library, "2026-11-18", &mut |_| Err(())),
             UpdateOutcome::Skipped
         );
         assert_eq!(library.athlete_memory().unwrap().read_through, 1);
-    }
-
-    #[test]
-    fn an_edit_by_the_athlete_during_an_update_wins() {
-        let turns = [turn("2026-12-01", "I run in the mornings.", "Noted.")];
-        let (_dir, mut library) = library_with_turns(&turns);
-        let outcome = update_once(&mut library, &turns, "2026-12-02", &mut |_| {
-            Ok(vec![add(3, "- Runs in the mornings")])
-        });
-        assert_eq!(outcome, UpdateOutcome::Changed);
-        let revision = library.athlete_memory().unwrap().revision;
-        // A second session: the athlete saves while the model answers.
-        let more = [
-            turns[0].clone(),
-            turn("2026-12-03", "I switched to evenings.", "Okay."),
-        ];
-        library.append_conversation_turns(1, &more[1..]).unwrap();
-        let outcome = update_once(&mut library, &more, "2026-12-03", &mut |_| {
-            Ok(vec![MemoryEdit::Replace {
-                line: 4,
-                text: "- Runs in the evenings".to_owned(),
-            }])
-        });
-        assert_eq!(outcome, UpdateOutcome::Changed);
-        assert!(revision < library.athlete_memory().unwrap().revision);
-
-        let athlete = library.athlete_memory().unwrap();
-        let mut store_changed_by_athlete = AthleteEditsDuringUpdate {
-            library: &mut library,
-            edited: false,
-        };
-        let third = [
-            more[0].clone(),
-            more[1].clone(),
-            turn("2026-12-04", "Also I swim.", "Nice."),
-        ];
-        store_changed_by_athlete
-            .library
-            .append_conversation_turns(2, &third[2..])
-            .unwrap();
-        let outcome = update_once(
-            &mut store_changed_by_athlete,
-            &third,
-            "2026-12-04",
-            &mut |_| Ok(vec![add(3, "- Swims")]),
-        );
-        assert_eq!(outcome, UpdateOutcome::Conflict);
-        let after = library.athlete_memory().unwrap();
-        assert_eq!(after.text, "## Goals\n- My edit");
-        assert_eq!(
-            after.read_through, athlete.read_through,
-            "the turns stay unread"
-        );
-    }
-
-    /// A store where the athlete saves an edit right after the update reads memory.
-    struct AthleteEditsDuringUpdate<'a> {
-        library: &'a mut ActivityLibrary,
-        edited: bool,
-    }
-
-    impl MemoryStore for AthleteEditsDuringUpdate<'_> {
-        fn read(&mut self) -> Result<AthleteMemory, ()> {
-            let memory = self.library.read()?;
-            if !self.edited {
-                self.edited = true;
-                self.library
-                    .save_athlete_memory("## Goals\n- My edit", memory.revision)
-                    .map_err(|_| ())?;
-            }
-            Ok(memory)
-        }
-        fn commit(
-            &mut self,
-            revision: i64,
-            edits: &[MemoryEdit],
-            read_through: usize,
-        ) -> Result<MemoryWrite, ()> {
-            self.library.commit(revision, edits, read_through)
-        }
-        fn record_failure(&mut self, batch_end: usize) -> Result<MemoryFailure, ()> {
-            self.library.record_failure(batch_end)
-        }
     }
 }

@@ -169,25 +169,44 @@ impl TrainingChatState {
         Some(result)
     }
 
-    /// Hold the chat while `work` runs, so no turn or compaction uses the model meanwhile. `None`
-    /// when the chat cannot be held.
+    /// Hold the chat while `work` runs (preserving `TrainingChatState -> LibraryState` lock
+    /// order), and drop the cached chat session before releasing the lock if `should_invalidate`
+    /// returns `true`. Used by Clear memory so no concurrent chat turn can observe stale pre-clear
+    /// turns in RAM.
+    pub(crate) fn run_and_invalidate_if<T>(
+        &self,
+        work: impl FnOnce() -> T,
+        should_invalidate: impl FnOnce(&T) -> bool,
+    ) -> Option<T> {
+        let mut session = self.0.lock().ok()?;
+        let result = work();
+        if should_invalidate(&result) {
+            *session = TrainingChatSession::default();
+        }
+        Some(result)
+    }
+
+    /// Hold the chat while `work` runs, so no turn or memory update uses the model meanwhile.
+    /// `None` when the chat cannot be held.
     pub(crate) fn hold<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
         let _session = self.0.lock().ok()?;
         Some(work())
     }
 }
 
-/// The one long-running chat. The library keeps it; this holds it in memory
-/// and tracks what is not saved yet.
+/// The one long-running chat. The library keeps every turn verbatim (L2); this caches the
+/// currently eligible turns for model context and tracks unsaved turns.
 #[derive(Default)]
 pub(super) struct TrainingChatSession {
+    /// Model-safe eligible turns only (cleared/forgotten turns excluded).
     conversation: Conversation,
     /// Whether the saved chat has been read from the library.
     loaded: bool,
-    /// How many turns the library holds.
-    saved_turns: usize,
-    /// Whether the summary changed since the library last saved it.
-    summary_changed: bool,
+    /// Total rows persisted in `conversation_turns` (including cleared/suppressed rows so new
+    /// appends always use the exact next `turn_index`).
+    total_saved_turns: usize,
+    /// Turns appended in this session that have not yet been written to SQLite.
+    pending_turns: Vec<ConversationTurn>,
 }
 
 impl TrainingChatSession {
@@ -246,23 +265,25 @@ impl TrainingChatSession {
     }
 
     pub(super) fn commit_turn(&mut self, day: &str, user_text: String, reply: TurnReply) {
-        self.conversation.turns.push(ConversationTurn {
+        let turn = ConversationTurn {
             day: day.to_owned(),
             user: user_text,
             reply,
-        });
+        };
+        self.conversation.turns.push(turn.clone());
+        self.pending_turns.push(turn);
     }
 
     /// A chat built from an explicit dated conversation and optional summary, for tests and
     /// evaluations.
     #[cfg(test)]
     pub(super) fn from_conversation(conversation: Conversation) -> Self {
-        let saved_turns = conversation.turns.len();
+        let total_saved_turns = conversation.turns.len();
         Self {
             conversation,
             loaded: true,
-            saved_turns,
-            summary_changed: false,
+            total_saved_turns,
+            pending_turns: Vec::new(),
         }
     }
 
@@ -285,66 +306,38 @@ impl TrainingChatSession {
         session
     }
 
-    /// Read the saved chat once. Without a library there is nothing saved yet.
+    /// Read the saved eligible chat once. Without a library there is nothing saved yet.
     fn load(&mut self, app: &tauri::AppHandle) -> Result<(), ()> {
         if self.loaded {
             return Ok(());
         }
-        let conversation =
-            crate::chat_memory::with_library(app, false, |library| library.conversation())?
-                .unwrap_or_default();
-        self.saved_turns = conversation.turns.len();
+        let loaded = crate::chat_memory::with_library(app, false, |library| {
+            let total = library.conversation()?.turns.len();
+            let eligible = library.eligible_conversation_for_model()?;
+            Ok((total, eligible))
+        })?;
+        let (total_saved_turns, conversation) = loaded.unwrap_or_default();
+        self.total_saved_turns = total_saved_turns;
         self.conversation = conversation;
-        self.summary_changed = false;
+        self.pending_turns.clear();
         self.loaded = true;
         Ok(())
     }
 
-    /// Save new turns and a changed summary. A failed save is tried again after the next turn.
+    /// Save new turns (which also incrementally updates `memlayers` L1 FTS5 in the same
+    /// transaction). A failed save is tried again after the next turn.
     fn save(&mut self, app: &tauri::AppHandle) {
-        let first = self.saved_turns;
-        let summary = self
-            .summary_changed
-            .then(|| self.conversation.summary.clone())
-            .flatten();
-        if first == self.conversation.turns.len() && summary.is_none() {
+        if self.pending_turns.is_empty() {
             return;
         }
-        let turns = &self.conversation.turns[first..];
+        let first = self.total_saved_turns;
+        let turns = &self.pending_turns;
         let saved = crate::chat_memory::with_library(app, true, |library| {
-            library.append_conversation_turns(first, turns)?;
-            if let Some(summary) = &summary {
-                library.save_conversation_summary(summary)?;
-            }
-            Ok(())
+            library.append_conversation_turns(first, turns)
         });
         if saved.is_ok() {
-            self.saved_turns = self.conversation.turns.len();
-            self.summary_changed = false;
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn summary_text(&self) -> Option<&str> {
-        self.conversation
-            .summary
-            .as_ref()
-            .map(|summary| summary.text.as_str())
-    }
-
-    /// Fold older turns into the summary while the history is too long for the model to read.
-    pub(super) fn compact(&mut self, model: &mut ChatModelTurn<'_>) {
-        while let Some(end) = crate::chat_memory::next_fold(&self.conversation) {
-            let messages = crate::chat_memory::fold_messages(&self.conversation, end);
-            let Some(summary) = model(&messages, ToolUse::ReplyOnly)
-                .ok()
-                .filter(|output| output.tool_calls.is_empty())
-                .and_then(|output| crate::chat_memory::summary(&output.content?, end))
-            else {
-                return;
-            };
-            self.conversation.summary = Some(summary);
-            self.summary_changed = true;
+            self.total_saved_turns += self.pending_turns.len();
+            self.pending_turns.clear();
         }
     }
 }
@@ -670,20 +663,24 @@ pub(super) struct TurnContext<'a> {
 }
 
 const MEMORY_LABEL: &str = include_str!("../prompts/chat-memory-label.md");
+const MEMORY_GUIDANCE: &str = include_str!("../prompts/chat-memory-experiment-guidance.md");
 
-/// The system prompt, then the athlete's memory when it holds more than its headings (D17).
-/// Memory changes rarely, so it sits early in the prompt; the date and sync notes, which change,
-/// stay with the newest message.
+/// The system prompt, optional athlete L0 memory when it holds more than headings (D17), and
+/// memlayers guidance (newest-date precedence, STALE cache handling, and bounded search).
 pub(super) fn system_prompt(memory: &str) -> String {
     let prompt = CHAT_SYSTEM_PROMPT.trim_end();
+    let guidance = MEMORY_GUIDANCE.trim_end();
     let memory = memory.trim();
     let has_items = memory
         .lines()
         .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
     if has_items {
-        format!("{prompt}\n\n{}\n\n{memory}", MEMORY_LABEL.trim_end())
+        format!(
+            "{prompt}\n\n{}\n\n{memory}\n\n{guidance}",
+            MEMORY_LABEL.trim_end()
+        )
     } else {
-        prompt.to_owned()
+        format!("{prompt}\n\n{guidance}")
     }
 }
 
@@ -864,13 +861,15 @@ pub(super) fn run_training_chat_turn(
     }
 }
 
-/// The chat's tool in the app: it opens the encrypted library on first use, then reads it.
+/// The chat's tools in the app: opens the encrypted library on first use, reads activities or
+/// searches eligible earlier chat history, and enforces the per-turn history search budget.
 struct AppToolbox<'a> {
     app: &'a tauri::AppHandle,
     directory: &'a Path,
     operation: u64,
     started: Instant,
     progress: &'a Channel<TrainingChatProgress>,
+    history_search_calls: usize,
 }
 
 impl ChatToolbox for AppToolbox<'_> {
@@ -895,7 +894,17 @@ impl ChatToolbox for AppToolbox<'_> {
                         }
                     }
                 }
-                Ok(false) => return ToolCallOutcome::error("No activities are saved yet."),
+                Ok(false) => {
+                    if name == crate::chat_tools::SEARCH_CHAT_HISTORY {
+                        return ToolCallOutcome {
+                            ok: true,
+                            text: r#"{"hits":[],"note":"No saved chat history yet."}"#.to_owned(),
+                            citations: Vec::new(),
+                            measured: false,
+                        };
+                    }
+                    return ToolCallOutcome::error("No activities are saved yet.");
+                }
                 Err(_) => return ToolCallOutcome::error("The saved history could not be opened."),
             }
         }
@@ -903,8 +912,14 @@ impl ChatToolbox for AppToolbox<'_> {
         let Some(library) = library_session.as_ref() else {
             return ToolCallOutcome::error("No activities are saved yet.");
         };
-        crate::chat_tools::LibraryTools::new(library, crate::chat_tools::Calendar::Local)
-            .call(name, arguments)
+        let mut tools = crate::chat_tools::LibraryTools::with_history_search_calls(
+            library,
+            crate::chat_tools::Calendar::Local,
+            self.history_search_calls,
+        );
+        let outcome = tools.call(name, arguments);
+        self.history_search_calls = tools.history_search_calls();
+        outcome
     }
 }
 
@@ -931,7 +946,6 @@ pub(super) async fn training_chat(
     match tauri::async_runtime::spawn_blocking(move || {
         let app = worker_app;
         let chat_state = app.state::<TrainingChatState>();
-        // A summary still being written after the last reply finishes first.
         let Ok(mut session) = chat_state.0.lock() else {
             return TrainingChatResponse::Error {
                 version: VERSION,
@@ -1095,14 +1109,20 @@ pub(super) async fn training_chat(
             })
             .collect();
         // A failed read leaves memory out of this turn; the chat still answers.
-        let memory =
-            crate::chat_memory::with_library(&app, false, |library| library.athlete_memory())
-                .ok()
-                .flatten();
+        let automatic_updates = remote.is_some();
+        let memory_snapshot = crate::chat_memory::with_library(&app, false, |library| {
+            let prompt_text = library.render_production_l0_prompt(automatic_updates)?;
+            let read_through = library.athlete_memory()?.read_through;
+            Ok((prompt_text, read_through))
+        })
+        .ok()
+        .flatten();
         let context = TurnContext {
             today: &today,
             out_of_date: &out_of_date,
-            memory: memory.as_ref().map_or("", |memory| memory.text.as_str()),
+            memory: memory_snapshot
+                .as_ref()
+                .map_or("", |(prompt_text, _)| prompt_text.as_str()),
         };
         let mut tools = AppToolbox {
             app: &app,
@@ -1110,6 +1130,7 @@ pub(super) async fn training_chat(
             operation,
             started,
             progress: &progress,
+            history_search_calls: 0,
         };
         let (model_turn, decide): (&mut ChatModelTurn<'_>, &mut ChatDecide<'_>) =
             if remote.is_some() {
@@ -1128,12 +1149,9 @@ pub(super) async fn training_chat(
         session.save(&app);
         crate::memory_update::after_reply(
             &app,
-            session.conversation.turns.len(),
-            memory.map(|memory| memory.read_through),
+            session.total_saved_turns,
+            memory_snapshot.map(|(_, read_through)| read_through),
         );
-        if crate::chat_memory::next_fold(&session.conversation).is_some() {
-            compact_after_reply(app.clone());
-        }
         response
     })
     .await
@@ -1144,60 +1162,6 @@ pub(super) async fn training_chat(
             code: TrainingChatError::ModelUnavailable,
         },
     }
-}
-
-/// Fold older turns into the summary after a reply, while the athlete reads it. The next turn
-/// waits for this. The summary uses the athlete's chosen model, with no thinking and no stream.
-fn compact_after_reply(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<TrainingChatState>();
-        let Ok(mut session) = state.0.lock() else {
-            return;
-        };
-        let tools_json = crate::chat_tools::tools_json();
-        match crate::remote_settings::active_remote_model(&app) {
-            Some(Ok(model)) => session.compact(&mut |messages, tool_use| {
-                model
-                    .respond(messages, &tools_json, tool_use)
-                    .map_err(|_| ChatModelFailure::Failed)
-            }),
-            Some(Err(_)) => return,
-            None => {
-                let Ok(directory) = app.path().app_local_data_dir() else {
-                    return;
-                };
-                let model_path = directory
-                    .join("models")
-                    .join(crate::local_model::MODEL_FILE_NAME);
-                let model_state = app.state::<crate::local_model::LocalModelState>();
-                session.compact(&mut |messages, tool_use| {
-                    let Ok(_model_guard) = model_state.operation.try_lock() else {
-                        return Err(ChatModelFailure::Busy);
-                    };
-                    if !model_state.is_verified(&model_path) {
-                        return Err(ChatModelFailure::Unverified);
-                    }
-                    let chat_model = model_state
-                        .chat_model(&model_path, &mut |_| {})
-                        .map_err(|_| ChatModelFailure::Failed)?;
-                    let Some(model) = chat_model.as_ref() else {
-                        return Err(ChatModelFailure::Failed);
-                    };
-                    model
-                        .respond(
-                            messages,
-                            &tools_json,
-                            tool_use,
-                            crate::local_model::Thinking::Off,
-                            &mut |_| {},
-                            &mut |_| {},
-                        )
-                        .map_err(|_| ChatModelFailure::Failed)
-                });
-            }
-        }
-        session.save(&app);
-    });
 }
 
 /// One saved turn as the app shows it.
@@ -1238,7 +1202,9 @@ fn shown_turns(conversation: &Conversation) -> Vec<ShownTurn> {
         .collect()
 }
 
-/// The saved chat's newest turns, for the app to show when it opens.
+/// The saved chat's newest visible turns, for the app to show when it opens.
+/// Visible chat stays intact after Clear memory even while model context (`session.conversation`)
+/// holds only post-clear eligible turns (D17).
 #[tauri::command]
 pub(super) async fn load_training_chat(app: tauri::AppHandle) -> TrainingChatHistory {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1246,12 +1212,19 @@ pub(super) async fn load_training_chat(app: tauri::AppHandle) -> TrainingChatHis
         let Ok(mut session) = state.0.lock() else {
             return TrainingChatHistory::Error { version: VERSION };
         };
-        match session.load(&app) {
-            Ok(()) => TrainingChatHistory::Ok {
-                version: VERSION,
-                turns: shown_turns(&session.conversation),
-            },
-            Err(()) => TrainingChatHistory::Error { version: VERSION },
+        if session.load(&app).is_err() {
+            return TrainingChatHistory::Error { version: VERSION };
+        }
+        let Ok(saved_visible) =
+            crate::chat_memory::with_library(&app, false, |library| library.conversation())
+        else {
+            return TrainingChatHistory::Error { version: VERSION };
+        };
+        let mut visible = saved_visible.unwrap_or_default();
+        visible.turns.extend(session.pending_turns.iter().cloned());
+        TrainingChatHistory::Ok {
+            version: VERSION,
+            turns: shown_turns(&visible),
         }
     })
     .await
@@ -1550,15 +1523,19 @@ mod tests {
     #[test]
     fn memory_follows_the_system_prompt_only_when_it_holds_an_item() {
         let prompt = CHAT_SYSTEM_PROMPT.trim_end();
+        let guidance = MEMORY_GUIDANCE.trim_end();
         let memory = "## Goals\n- Boston Marathon on 2027-04-19 (confirmed 2026-12-10)";
         assert_eq!(
             system_prompt(memory),
-            format!("{prompt}\n\n{}\n\n{memory}", MEMORY_LABEL.trim_end())
+            format!(
+                "{prompt}\n\n{}\n\n{memory}\n\n{guidance}",
+                MEMORY_LABEL.trim_end()
+            )
         );
-        assert_eq!(system_prompt(""), prompt);
+        assert_eq!(system_prompt(""), format!("{prompt}\n\n{guidance}"));
         assert_eq!(
             system_prompt(effortline_core::athlete_memory::MEMORY_OUTLINE),
-            prompt,
+            format!("{prompt}\n\n{guidance}"),
             "headings alone tell the model nothing"
         );
     }
@@ -1726,9 +1703,9 @@ mod tests {
                 ))
                 .unwrap();
         }
-        let tools =
+        let mut tools =
             crate::chat_tools::LibraryTools::new(&library, crate::chat_tools::Calendar::Utc);
-        let read = |page: usize, limit: usize| {
+        let mut read = |page: usize, limit: usize| {
             tools.call(
                 crate::chat_tools::READ_TRAINING_DATA,
                 &format!(
@@ -2333,5 +2310,25 @@ mod tests {
             "when the decision fails, the turn answers"
         );
         assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn run_and_invalidate_if_clears_cached_session_only_on_commit() {
+        let state = TrainingChatState(std::sync::Mutex::new(TrainingChatSession::with_history(&[
+            ("Before clear", "Pre-clear answer."),
+        ])));
+        assert_eq!(state.0.lock().unwrap().conversation.turns.len(), 1);
+
+        // Failed / conflict clear leaves cached session intact.
+        let outcome = state.run_and_invalidate_if(|| "conflict", |_| false);
+        assert_eq!(outcome, Some("conflict"));
+        assert_eq!(state.0.lock().unwrap().conversation.turns.len(), 1);
+
+        // Committed clear resets cached session atomically before releasing the lock.
+        let outcome = state.run_and_invalidate_if(|| "saved", |value| *value == "saved");
+        assert_eq!(outcome, Some("saved"));
+        let session = state.0.lock().unwrap();
+        assert!(session.conversation.turns.is_empty());
+        assert!(!session.loaded);
     }
 }

@@ -437,6 +437,54 @@ impl MemoryStore {
         Ok(indexed)
     }
 
+    /// Rebuild this stream's FTS5 index inside an existing host-owned SQLite transaction.
+    ///
+    /// Intended for atomic schema migrations or host-managed transactions; callers that need
+    /// standalone `IMMEDIATE` locking and revision fencing should use [`Self::rebuild_index_sql`].
+    pub fn rebuild_index_in_tx<L: SqlEventLog>(
+        &self,
+        tx: &Connection,
+        log: &L,
+    ) -> Result<usize, MemoryError> {
+        let fts = self.fts_table();
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let bound = BoundSqlLog { conn: tx, log };
+        let eligible = self.eligible_events_from(tx, &bound, 0)?;
+        write_fts_entries(tx, &fts, &eligible, &eligibility)
+    }
+
+    /// Incrementally index newly appended eligible events with `seq >= from_seq` inside an
+    /// existing host-owned SQLite transaction (for example right after inserting canonical L2
+    /// rows). Returns the number of newly indexed events.
+    pub fn index_new_events_in_tx<L: SqlEventLog>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        from_seq: u64,
+    ) -> Result<usize, MemoryError> {
+        let fts = self.fts_table();
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let bound = BoundSqlLog { conn: tx, log };
+        let newly_appended = self.eligible_events_from(tx, &bound, from_seq)?;
+        if newly_appended.is_empty() {
+            return Ok(0);
+        }
+        let insert_sql =
+            format!("INSERT INTO {fts}(rowid, primary_text, secondary_text) VALUES (?1, ?2, ?3)");
+        let mut insert = tx.prepare(&insert_sql)?;
+        let mut indexed = 0usize;
+        for event in &newly_appended {
+            if !eligibility.is_eligible(event.seq) {
+                continue;
+            }
+            let rowid = i64::try_from(event.seq).map_err(|_| MemoryError::CorruptState)?;
+            let secondary = event.secondary_content.as_deref().unwrap_or("");
+            insert.execute(params![rowid, event.content, secondary])?;
+            indexed += 1;
+        }
+        Ok(indexed)
+    }
+
     /// Connection-backed variant of [`Self::eligible_events_from`] for SQLite hosts.
     pub fn eligible_events_from_sql<L: SqlEventLog>(
         &self,
@@ -698,8 +746,33 @@ impl MemoryStore {
         clear_before_seq: u64,
     ) -> Result<SuppressionReport, MemoryError> {
         conn.execute_batch("PRAGMA secure_delete = ON;")?;
-        let fts = self.fts_table();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let report = self.clear_before_at_revision_in_tx(&tx, clear_before_seq, None)?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Transaction-scoped, optionally revision-fenced variant of [`Self::clear_before`].
+    ///
+    /// Callers should set `PRAGMA secure_delete = ON;` before opening the transaction. When
+    /// `expected_revision` is `Some(rev)` and `memlayers_state.view_revision != rev`, returns
+    /// [`MemoryError::StaleRevision`] without mutating any table.
+    pub fn clear_before_at_revision_in_tx(
+        &self,
+        tx: &Connection,
+        clear_before_seq: u64,
+        expected_revision: Option<i64>,
+    ) -> Result<SuppressionReport, MemoryError> {
+        if let Some(expected) = expected_revision {
+            let current = read_state(tx, &self.namespace)?;
+            if current.view_revision != expected {
+                return Err(MemoryError::StaleRevision {
+                    expected,
+                    actual: current.view_revision,
+                });
+            }
+        }
+        let fts = self.fts_table();
         let clear_i64 = i64::try_from(clear_before_seq).map_err(|_| MemoryError::CorruptState)?;
         let purged_cache_entries = tx.execute(
             "DELETE FROM memlayers_l0_entries WHERE namespace = ?1",
@@ -717,8 +790,7 @@ impl MemoryStore {
         )?;
         let clear_fts = format!("INSERT INTO {fts}({fts}) VALUES('delete-all')");
         tx.execute(&clear_fts, [])?;
-        let new_clear = read_state(&tx, &self.namespace)?.clear_before_seq;
-        tx.commit()?;
+        let new_clear = read_state(tx, &self.namespace)?.clear_before_seq;
         Ok(SuppressionReport {
             clear_before_seq: new_clear,
             suppressed_seqs: Vec::new(),
@@ -870,6 +942,7 @@ impl MemoryStore {
             let cites_suppressed = entry
                 .source_ids
                 .iter()
+                .chain(entry.supersedes.iter())
                 .any(|id| suppressed_ids.contains(id));
             if (!entry.pinned && cites_suppressed) || entry_predicate(&entry) {
                 tx.execute(
@@ -1465,6 +1538,130 @@ impl MemoryStore {
         let mut out: Vec<CacheEntry> = by_key.into_values().collect();
         out.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.key.cmp(&b.key)));
         Ok(out)
+    }
+
+    /// Replace all L0 entries inside a host-owned SQLite transaction with an authoritative set of
+    /// mutations (such as an explicit user save or one-time schema migration), fenced by
+    /// `expected_revision` when `Some`. Preserves `clear_before_seq` and `projected_through_seq`,
+    /// clears prior refresh failure state, bumps `view_revision`, and returns the new revision.
+    pub fn replace_authoritative_entries_in_tx<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        expected_revision: Option<i64>,
+    ) -> Result<i64, MemoryError> {
+        let state = read_state(tx, &self.namespace)?;
+        if let Some(expected) = expected_revision {
+            if state.view_revision != expected {
+                return Err(MemoryError::StaleRevision {
+                    expected,
+                    actual: state.view_revision,
+                });
+            }
+        }
+        let eligibility = load_eligibility(tx, &self.namespace)?;
+        let bound = BoundSqlLog { conn: tx, log };
+        let next_rev = state.view_revision + 1;
+        let mut by_key = BTreeMap::new();
+        for mutation in mutations {
+            apply_single_mutation(
+                &bound,
+                policy,
+                &eligibility,
+                mutation,
+                next_rev,
+                &mut by_key,
+            )?;
+        }
+        write_l0_entries(tx, &self.namespace, &by_key)?;
+        tx.execute(
+            "UPDATE memlayers_state \
+             SET view_revision = ?2, \
+                 projection_failures = 0, \
+                 last_failure_reason = NULL \
+             WHERE namespace = ?1",
+            params![&self.namespace, next_rev],
+        )?;
+        Ok(next_rev)
+    }
+
+    /// Advance `projected_through_seq` (and optionally set an initial `view_revision` or reset
+    /// consecutive failure counters) inside a host-owned SQLite transaction. Useful for atomic
+    /// schema migrations and bounded-retry batch skips.
+    pub fn advance_projected_through_in_tx(
+        &self,
+        tx: &Connection,
+        projected_through_seq: u64,
+        min_view_revision: Option<i64>,
+        reset_failures: bool,
+    ) -> Result<(), MemoryError> {
+        let projected_i64 =
+            i64::try_from(projected_through_seq).map_err(|_| MemoryError::CorruptState)?;
+        if reset_failures {
+            tx.execute(
+                "UPDATE memlayers_state \
+                 SET projected_through_seq = MAX(projected_through_seq, ?2), \
+                     view_revision = MAX(view_revision, COALESCE(?3, view_revision)), \
+                     projection_failures = 0, \
+                     last_failure_reason = NULL \
+                 WHERE namespace = ?1",
+                params![&self.namespace, projected_i64, min_view_revision],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE memlayers_state \
+                 SET projected_through_seq = MAX(projected_through_seq, ?2), \
+                     view_revision = MAX(view_revision, COALESCE(?3, view_revision)) \
+                 WHERE namespace = ?1",
+                params![&self.namespace, projected_i64, min_view_revision],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Transaction-scoped, revision-fenced variant of [`Self::apply_batch_at_revision_sql`].
+    pub fn apply_batch_at_revision_in_tx<L: SqlEventLog, P: CachePolicy>(
+        &self,
+        tx: &Connection,
+        log: &L,
+        policy: &P,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+        expected_revision: i64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let bound = BoundSqlLog { conn: tx, log };
+        self.apply_batch_in_tx(
+            tx,
+            &bound,
+            policy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )
+    }
+
+    /// Record a failed refresh inside a host-owned transaction (incrementing `projection_failures`
+    /// and storing `last_failure_reason` without advancing `projected_through_seq`).
+    pub fn record_refresh_failure_in_tx(
+        &self,
+        tx: &Connection,
+        reason: &str,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        tx.execute(
+            "UPDATE memlayers_state \
+             SET projection_failures = projection_failures + 1, \
+                 last_failure_reason = ?2 \
+             WHERE namespace = ?1",
+            params![&self.namespace, reason],
+        )?;
+        let state = read_state(tx, &self.namespace)?;
+        Ok(RefreshOutcome::Failed {
+            projected_through: state.projected_through_seq,
+            consecutive_failures: state.projection_failures,
+            reason: reason.to_owned(),
+        })
     }
 }
 

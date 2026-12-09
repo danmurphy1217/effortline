@@ -414,6 +414,7 @@ mod openai {
         name: &'a str,
         description: &'a str,
         parameters: &'a RawValue,
+        strict: bool,
     }
 
     #[derive(Serialize)]
@@ -626,6 +627,11 @@ mod openai {
                     name: &tool.function.name,
                     description: &tool.function.description,
                     parameters: &tool.function.parameters,
+                    // `read_training_data` marks every property required for strict mode;
+                    // `search_chat_history` leaves optional date filters out of `required` so
+                    // small local models do not hallucinate dates, which requires `strict: false`
+                    // on OpenAI Responses API.
+                    strict: tool.function.name == crate::chat_tools::READ_TRAINING_DATA,
                 })
                 .collect(),
             tool_choice: match tool_use {
@@ -1145,6 +1151,9 @@ mod tests {
         assert_eq!(request["instructions"], "You are Effortline.");
         assert_eq!(request["tool_choice"], "none");
         assert_eq!(request["tools"][0]["name"], "read_training_data");
+        assert_eq!(request["tools"][0]["strict"], true);
+        assert_eq!(request["tools"][1]["name"], "search_chat_history");
+        assert_eq!(request["tools"][1]["strict"], false);
         let kinds: Vec<&str> = request["input"]
             .as_array()
             .unwrap()

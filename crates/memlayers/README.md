@@ -27,11 +27,10 @@ use memlayers::{DefaultCachePolicy, MemoryStore, SearchOrdering, SearchPolicy};
 
 let policy = DefaultCachePolicy::new()
     .allow_categories(["decision", "owner", "deadline", "constraint"])
-    .preserve_higher_authority(true)   // e.g. pinned ADRs outrank chat-derived updates
+    .respect_higher_authority(true)    // e.g. pinned ADRs outrank chat-derived updates
     .block_reopening_closed(true)      // block lower/equal-authority Set from reopening Resolved/Invalidated keys
     .with_regrant_metadata("explicit_regrant") // host-tagged source-backed regrants may reopen
-    .require_source_verification(true) // ground derived values against cited L2 events
-    .with_lexical_grounding(1, 3);
+    .with_lexical_grounding(1, 3);     // ground derived values against cited L2 events
 
 let store = MemoryStore::new("my_project_stream")
     .with_search_policy(
@@ -110,14 +109,14 @@ cargo test -p memlayers --test l1_only_smoke --offline
 
 - **Concurrent Forget/Rebuild & append coverage:** Background index/cache rebuilds capture `base_revision` (via `begin_index_rebuild`/`begin_index_rebuild_sql` or `state(&conn)?.view_revision`) before reading L2 and publish via `commit_index_rebuild`/`commit_index_rebuild_sql` or `apply_batch_at_revision`/`rebuild_at_revision` (and their `*_sql` counterparts). If `Clear` or `Forget` advances the stream's revision in between, publication is rejected with `MemoryError::StaleRevision` so forgotten data can never be resurrected. When the host appends concurrently after `begin_index_rebuild*` (without changing `view_revision`), `commit_index_rebuild` indexes strictly `0..prepared.covered_through_seq()`, while `commit_index_rebuild_sql` also catches up concurrently appended eligible events `seq >= prepared.covered_through_seq()` atomically inside `&*tx`.
 - **L0 lifecycle safety & model-facing verbs:** `DefaultCachePolicy` rejects `Resolve` and `Invalidate` on missing keys, and supports opt-in `.block_reopening_closed(true)` (with `.with_regrant_metadata(...)` or custom `CachePolicy::authorize_reopen`) so casual notes cannot accidentally reopen closed entries while pinned authority and explicit source-backed regrants remain supported. When exposing L0 updates to small LLMs, use `"upsert"` and `"revoke"` as model-facing schema verbs rather than `"resolve"` (small models often confuse `"resolve"` with *"approved/settled"*).
-- **Explicit staleness:** When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projected_through_seq < latest_eligible_seq`), `store.snapshot(&conn, &log)` returns `CacheFreshness::Stale`, and `MarkdownViewRenderer` renders an explicit staleness banner (plus `[unverified]` markers for entries failing `verify_source`).
+- **Explicit staleness:** When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projected_through_seq < latest_eligible_seq`), `store.snapshot(&conn, &log)` returns a `ViewSnapshot` with `freshness.is_stale == true`, and `MarkdownViewRenderer` renders an explicit staleness banner (plus `[unverified]` markers for entries failing `verify_source`).
 
 ---
 
 ## Adapters Included in This Workspace
 
-1. **Effortline Adapter ([`crates/effortline-core/src/memory_layers.rs`](../effortline-core/src/memory_layers.rs)):**
-   Zero-copy `EventLog` over Effortline's encrypted SQLCipher `conversation_turns` table, using `DefaultCachePolicy` with Effortline's 5 slots (`background`, `goal`, `schedule`, `fueling`, `health`), authoritative user edits (`Authority::PINNED`), and Clear/Forget suppression across rebuilds and restarts. Production defaults (`SCHEMA_VERSION = 7`) remain unchanged.
+1. **Effortline Production Adapter ([`crates/effortline-core/src/memory_layers.rs`](../effortline-core/src/memory_layers.rs)):**
+   Zero-copy `SqlEventLog` over Effortline's encrypted SQLCipher `conversation_turns` table (`SCHEMA_VERSION = 8`), using `DefaultCachePolicy` with Effortline's 5 structured slots (`background`, `goal`, `schedule`, `fueling`, `health`) plus verbatim pinned `athlete_notes` (`Authority::PINNED`), live `search_chat_history` L1 FTS5, and Clear/Forget suppression across rebuilds and restarts. Effortline keeps `memlayers` inside this workspace and has closed the standalone public repository proposal ([D17](../../docs/decisions/README.md#d17-athlete-memory)).
 2. **Project-Decision Assistant Adapter ([`crates/memlayers-decision-fixture/src/lib.rs`](../memlayers-decision-fixture/src/lib.rs)):**
    Standalone second-domain fixture with multi-stream `project_threads` SQLite storage via `SqlEventLog` (zero `SnapshotLog` copies), 4 categories (`decision`, `owner`, `deadline`, `constraint`), custom `DecisionCachePolicy` (locked ADR precedence + deterministic freeze-lift invalidation), and **zero** Effortline dependencies.
 3. **Manufacturing Quote Consumer ([`crates/memlayers-quote-consumer/`](../memlayers-quote-consumer/)):**

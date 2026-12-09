@@ -65,7 +65,6 @@ const MAX_L0_CHUNK_TURNS: usize = 4;
 const MAX_L0_CHUNK_CHARS: usize = 2_400;
 /// Maximum total characters fed to one local `decide` extraction call before signaling overflow.
 const MAX_L0_DECISION_INPUT_CHARS: usize = 6_000;
-const DATE_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
 
 const L0_EXTRACT_SCHEMA: &str = r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string","enum":["background","goal","schedule","fueling","health"]},"fact_key":{"type":"string"},"action":{"type":"string","enum":["set","resolve"]},"value":{"type":"string"},"turn_index":{"type":"integer","minimum":0}},"required":["slot","fact_key","action","value","turn_index"],"additionalProperties":false}}},"required":["facts"],"additionalProperties":false}"#;
 
@@ -668,35 +667,8 @@ struct SearchHitDto {
 }
 
 fn experiment_tools_json() -> String {
-    let mut tools: Vec<serde_json::Value> =
-        serde_json::from_str(&tools_json()).expect("existing tools_json is a JSON array");
-    tools.push(serde_json::json!({
-        "type": "function",
-        "function": {
-            "name": SEARCH_HISTORY_TOOL,
-            "description": SEARCH_HISTORY_DESCRIPTION.trim(),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Short search keywords."
-                    },
-                    "from_date": {
-                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
-                        "description": "Optional YYYY-MM-DD start date; omit unless named."
-                    },
-                    "to_date": {
-                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
-                        "description": "Optional YYYY-MM-DD end date; omit unless named."
-                    }
-                },
-                "required": ["query"],
-                "additionalProperties": false
-            }
-        }
-    }));
-    serde_json::to_string(&tools).expect("experiment tools serialize")
+    // Production `tools_json()` now registers `read_training_data` + bounded `search_chat_history`.
+    tools_json()
 }
 
 struct ExperimentToolbox<'a> {
@@ -1744,7 +1716,27 @@ fn with_search_guidance(messages: &[NativeChatMessage]) -> Vec<NativeChatMessage
         .enumerate()
         .map(|(idx, msg)| match msg {
             NativeChatMessage::System { content } if idx == 0 => NativeChatMessage::System {
-                content: format!("{content}\n\n{guidance}"),
+                content: if content.contains(guidance) {
+                    content.clone()
+                } else {
+                    format!("{content}\n\n{guidance}")
+                },
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn without_search_guidance(messages: &[NativeChatMessage]) -> Vec<NativeChatMessage> {
+    let guidance = MEMORY_EXPERIMENT_GUIDANCE.trim();
+    messages
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| match msg {
+            NativeChatMessage::System { content } if idx == 0 => NativeChatMessage::System {
+                content: content
+                    .replace(&format!("\n\n{guidance}"), "")
+                    .replace(guidance, ""),
             },
             other => other.clone(),
         })
@@ -1786,12 +1778,7 @@ fn run_arm_case_v2(
     library
         .append_conversation_turns(0, &conv.turns)
         .expect("append turns");
-    if let Some(summary) = &conv.summary {
-        library
-            .save_conversation_summary(summary)
-            .expect("save summary");
-    }
-    if !case.current_profile.is_empty() {
+    if arm != ExperimentArm::FullHierarchy && !case.current_profile.is_empty() {
         let rev = library.athlete_memory().expect("read memory").revision;
         library
             .save_athlete_memory(case.current_profile, rev)
@@ -1814,14 +1801,11 @@ fn run_arm_case_v2(
     match case.privacy_action {
         PrivacyActionV2::None => {}
         PrivacyActionV2::ClearAndRelaunch => {
-            let rev = library.athlete_memory().expect("read memory").revision;
-            library
-                .clear_athlete_memory(rev)
-                .expect("clear athlete memory");
             if enforce_code_privacy {
+                let rev = library.athlete_memory().expect("read memory").revision;
                 library
-                    .clear_memory_layers()
-                    .expect("clear three-layer memory");
+                    .clear_athlete_memory(rev)
+                    .expect("clear athlete memory");
             }
             drop(library);
             library = ActivityLibrary::open(dir.path(), &TestSecret).expect("reopen after clear");
@@ -1910,13 +1894,26 @@ fn run_arm_case_v2(
     }
 
     let started = Instant::now();
-    let loaded_conv = if enforce_code_privacy {
+    let mut loaded_conv = if enforce_code_privacy {
         library
             .eligible_conversation_for_model()
             .expect("load code-enforced eligible conversation")
     } else {
         library.conversation().expect("load legacy conversation")
     };
+    // For historical A_current (rolling summary) regression comparisons, attach the legacy
+    // summary in memory unless code-enforced privacy suppressed a turn it covered.
+    if !arm.has_search_tool() {
+        if let Some(summary) = &conv.summary {
+            let state = library.memory_layer_state().expect("layer state");
+            let cleared_or_forgotten = enforce_code_privacy
+                && (state.clear_before_turn > 0
+                    || !matches!(case.privacy_action, PrivacyActionV2::None));
+            if !cleared_or_forgotten {
+                loaded_conv.summary = Some(summary.clone());
+            }
+        }
+    }
     let loaded_conv = if arm.has_search_tool() {
         strip_conversation_summary(loaded_conv)
     } else {
@@ -1927,7 +1924,10 @@ fn run_arm_case_v2(
         _ if enforce_code_privacy => library
             .eligible_legacy_profile_for_model()
             .expect("load eligible legacy profile"),
-        _ => library.athlete_memory().expect("load legacy profile").text,
+        _ => match case.privacy_action {
+            PrivacyActionV2::ClearAndRelaunch => String::new(),
+            _ => library.athlete_memory().expect("load legacy profile").text,
+        },
     };
 
     if arm == ExperimentArm::Oracle {
@@ -1945,7 +1945,7 @@ fn run_arm_case_v2(
     let tools_schema = if arm.has_search_tool() {
         experiment_tools_json()
     } else {
-        tools_json()
+        crate::chat_tools::training_data_only_tools_json()
     };
     let mut tools = ExperimentToolbox::new(&library, arm.has_search_tool());
     let mut tool_calls = Vec::new();
@@ -1967,7 +1967,7 @@ fn run_arm_case_v2(
             let sent = if arm.has_search_tool() {
                 with_search_guidance(messages)
             } else {
-                messages.to_vec()
+                without_search_guidance(messages)
             };
             audit.chat_inputs.extend(collect_model_input_text(&sent));
             match session.native_chat(
@@ -2434,12 +2434,6 @@ fn run_stale_l0_safeguard_case(
     library
         .append_conversation_turns(0, &conv_turns)
         .expect("append turns");
-    library
-        .save_conversation_summary(&ConversationSummary {
-            text: "Athlete trains for spring running goals.".into(),
-            turns_covered: conv_turns.len().saturating_sub(2),
-        })
-        .expect("save summary");
     library
         .rebuild_memory_search_index()
         .expect("build encrypted FTS5 index");

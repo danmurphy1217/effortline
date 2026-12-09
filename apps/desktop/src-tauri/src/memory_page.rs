@@ -186,14 +186,29 @@ pub(super) async fn clear_athlete_memory(
         return response;
     }
     tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
         let updates = crate::remote_settings::remote_model_selected(&app);
-        match with_library(&app, false, |library| {
-            let write = library.clear_athlete_memory(request.revision)?;
-            Ok((write, library.athlete_memory()?))
-        }) {
+        // Hold `TrainingChatState` across the library clear (`TrainingChatState -> LibraryState`
+        // lock order, matching `training_chat` and `delete_everything`) and reset the cached
+        // session before releasing the lock whenever the clear commits.
+        let Some(result) = app
+            .state::<crate::investigation::TrainingChatState>()
+            .run_and_invalidate_if(
+                || {
+                    with_library(&app, false, |library| {
+                        let write = library.clear_athlete_memory(request.revision)?;
+                        Ok((write, library.athlete_memory()?))
+                    })
+                },
+                |outcome| matches!(outcome, Ok(Some((MemoryWrite::Saved { .. }, _)))),
+            )
+        else {
+            return error(MemoryPageError::LibraryUnavailable);
+        };
+        match result {
             // With no library there is nothing to clear.
             Ok(None) => shown(MemoryView::empty(), updates),
-            result => written(result, updates),
+            other => written(other, updates),
         }
     })
     .await
