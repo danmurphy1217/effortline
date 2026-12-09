@@ -4,7 +4,7 @@ A small, standalone, local-first three-layer memory framework for LLM applicatio
 
 `memlayers` owns **the mechanics**, not your application's domain judgment:
 
-- **L2 — Original Event Log (`EventLog`):** A read-only interface over your host application's existing append-only store, with stable `EventId`s, monotonic sequence numbers (`seq`), timestamps, and bounded reads. Your host app keeps ownership of its schema and encryption without duplicating transcripts.
+- **L2 — Original Event Log (`EventLog` & `SqlEventLog`):** Read-only interfaces over your host application's existing append-only store, with stable `EventId`s, monotonic sequence numbers (`seq`), timestamps, and bounded reads. Non-SQLite or separate-handle hosts implement `EventLog`; SQLite hosts implement `SqlEventLog` so `MemoryStore`'s `*_sql` methods read canonical rows through the active `BEGIN IMMEDIATE` transaction (`&*tx`) without copying the log or maintaining a `SnapshotLog`. Your host app keeps ownership of its schema and encryption without duplicating transcripts.
 - **L1 — Bounded Search (`SearchPolicy`, stream-isolated SQLite contentless FTS5):** One working backend built on per-stream SQLite contentless FTS5 tables (`content=''`, `tokenize='porter unicode61'`). Stores only index terms and sequence pointers — never copies raw transcripts — and returns bounded, dated excerpts with stable `EventId`s hydrated from L2.
 - **L0 — Source-Linked Materialized Views (`CachePolicy`, `DefaultCachePolicy`, `MarkdownViewRenderer`):** Atomic incremental batch updates and full rebuilds, pluggable admission/conflict/invalidation/verification policies, explicit authority levels (e.g. `Authority::DERIVED` vs. `Authority::PINNED`), and explicit `CacheFreshness` staleness notices whenever a refresh fails or falls behind L2.
 - **Stream Isolation & Optimistic Revision Fencing:** Suppression (`memlayers_suppressed(namespace, seq)`), search (`memlayers_fts_<ns>`), cache (`memlayers_l0_entries`), and progress state (`memlayers_state`) are all scoped to the stream namespace so multiple streams can safely share one SQLite database with overlapping sequence numbers. Publication APIs (`commit_index_rebuild`, `apply_batch_at_revision`, `rebuild_at_revision`) run in `BEGIN IMMEDIATE` transactions and reject stale work built against an outdated `view_revision` with `MemoryError::StaleRevision` (and `rebuild_index` retries automatically).
@@ -28,6 +28,8 @@ use memlayers::{DefaultCachePolicy, MemoryStore, SearchOrdering, SearchPolicy};
 let policy = DefaultCachePolicy::new()
     .allow_categories(["decision", "owner", "deadline", "constraint"])
     .preserve_higher_authority(true)   // e.g. pinned ADRs outrank chat-derived updates
+    .block_reopening_closed(true)      // block lower/equal-authority Set from reopening Resolved/Invalidated keys
+    .with_regrant_metadata("explicit_regrant") // host-tagged source-backed regrants may reopen
     .require_source_verification(true) // ground derived values against cited L2 events
     .with_lexical_grounding(1, 3);
 
@@ -95,9 +97,19 @@ impl CachePolicy for DecisionCachePolicy {
 }
 ```
 
-### 3. Revision-Fenced Rebuilds & Explicit Staleness
+### 3. L1-Only Quick Start (No `CachePolicy` Needed)
 
-- **Concurrent Forget/Rebuild safety:** Background index/cache rebuilds capture `base_revision` (via `begin_index_rebuild` or `state(&conn)?.view_revision`) before reading L2 and publish via `commit_index_rebuild` / `apply_batch_at_revision` / `rebuild_at_revision`. If `Clear` or `Forget` advances the stream's revision in between, publication is rejected with `MemoryError::StaleRevision` so forgotten data can never be resurrected.
+If your application only needs bounded FTS5 search, `Forget`, and revision fencing without materialized L0 views, reuse `MemoryStore` directly with `SqlEventLog` — see the runnable example in [`examples/l1_only_quickstart.rs`](examples/l1_only_quickstart.rs) and smoke tests in [`tests/l1_only_smoke.rs`](tests/l1_only_smoke.rs):
+
+```bash
+cargo run -p memlayers --example l1_only_quickstart --offline
+cargo test -p memlayers --test l1_only_smoke --offline
+```
+
+### 4. Revision-Fenced Rebuilds, Lifecycle Guards & Explicit Staleness
+
+- **Concurrent Forget/Rebuild & append coverage:** Background index/cache rebuilds capture `base_revision` (via `begin_index_rebuild`/`begin_index_rebuild_sql` or `state(&conn)?.view_revision`) before reading L2 and publish via `commit_index_rebuild`/`commit_index_rebuild_sql` or `apply_batch_at_revision`/`rebuild_at_revision` (and their `*_sql` counterparts). If `Clear` or `Forget` advances the stream's revision in between, publication is rejected with `MemoryError::StaleRevision` so forgotten data can never be resurrected. When the host appends concurrently after `begin_index_rebuild*` (without changing `view_revision`), `commit_index_rebuild` indexes strictly `0..prepared.covered_through_seq()`, while `commit_index_rebuild_sql` also catches up concurrently appended eligible events `seq >= prepared.covered_through_seq()` atomically inside `&*tx`.
+- **L0 lifecycle safety & model-facing verbs:** `DefaultCachePolicy` rejects `Resolve` and `Invalidate` on missing keys, and supports opt-in `.block_reopening_closed(true)` (with `.with_regrant_metadata(...)` or custom `CachePolicy::authorize_reopen`) so casual notes cannot accidentally reopen closed entries while pinned authority and explicit source-backed regrants remain supported. When exposing L0 updates to small LLMs, use `"upsert"` and `"revoke"` as model-facing schema verbs rather than `"resolve"` (small models often confuse `"resolve"` with *"approved/settled"*).
 - **Explicit staleness:** When an L0 refresh fails (`record_refresh_failure`) or lags behind L2 (`projected_through_seq < latest_eligible_seq`), `store.snapshot(&conn, &log)` returns `CacheFreshness::Stale`, and `MarkdownViewRenderer` renders an explicit staleness banner (plus `[unverified]` markers for entries failing `verify_source`).
 
 ---
@@ -107,7 +119,9 @@ impl CachePolicy for DecisionCachePolicy {
 1. **Effortline Adapter ([`crates/effortline-core/src/memory_layers.rs`](../effortline-core/src/memory_layers.rs)):**
    Zero-copy `EventLog` over Effortline's encrypted SQLCipher `conversation_turns` table, using `DefaultCachePolicy` with Effortline's 5 slots (`background`, `goal`, `schedule`, `fueling`, `health`), authoritative user edits (`Authority::PINNED`), and Clear/Forget suppression across rebuilds and restarts. Production defaults (`SCHEMA_VERSION = 7`) remain unchanged.
 2. **Project-Decision Assistant Adapter ([`crates/memlayers-decision-fixture/src/lib.rs`](../memlayers-decision-fixture/src/lib.rs)):**
-   Standalone second-domain fixture with multi-stream `project_threads` SQLite storage, 4 categories (`decision`, `owner`, `deadline`, `constraint`), custom `DecisionCachePolicy` (locked ADR precedence + deterministic freeze-lift invalidation), and **zero** Effortline dependencies.
+   Standalone second-domain fixture with multi-stream `project_threads` SQLite storage via `SqlEventLog` (zero `SnapshotLog` copies), 4 categories (`decision`, `owner`, `deadline`, `constraint`), custom `DecisionCachePolicy` (locked ADR precedence + deterministic freeze-lift invalidation), and **zero** Effortline dependencies.
+3. **Manufacturing Quote Consumer ([`crates/memlayers-quote-consumer/`](../memlayers-quote-consumer/)):**
+   Standalone third-domain adoption fixture using `SqlEventLog`, custom `QuoteCachePolicy::authorize_reopen`, both a guarded LLM L0 path and a zero-LLM deterministic Rust typed-event projector (`typed_projector.rs`), compared against a matched `rolling_summary + bounded_search` baseline. See [`crates/memlayers-quote-consumer/README.md`](../memlayers-quote-consumer/README.md) for the full adoption report and per-arm verdicts.
 
 ---
 
