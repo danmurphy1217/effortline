@@ -10,13 +10,15 @@
 
 use memlayers::{
     lexical_source_support, AdmissionDecision, Authority, CacheEntry, CacheMutation, CachePolicy,
-    ConflictResolution, EventId, EventLog, EventRecord, FieldFilter, InvalidationDecision,
-    MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction, RefreshOutcome, SearchHit,
-    SearchOrdering, SearchPolicy, SearchQuery, SourceVerification, SuppressionReport, ViewSnapshot,
+    ConflictResolution, EntryStatus, EventId, EventLog, EventRecord, FieldFilter,
+    InvalidationDecision, MarkdownViewRenderer, MemoryError, MemoryStore, MutationAction,
+    PreparedIndexRebuild, RefreshOutcome, SearchHit, SearchOrdering, SearchPolicy, SearchQuery,
+    SourceVerification, SuppressionReport, ViewSnapshot,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
 
 const DECISION_NAMESPACE: &str = "project_decisions";
 
@@ -339,6 +341,56 @@ impl ProjectDecisionStore {
         })
     }
 
+    /// Open or create a SQLite database scoped to a specific `stream_id` with WAL mode and a
+    /// 5-second busy timeout so concurrent async workers and Forget operations serialize cleanly.
+    pub fn open_stream_wal(path: &Path, stream_id: &str) -> Result<Self, MemoryError> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;")?;
+        conn.execute_batch(HOST_SCHEMA_SQL)?;
+        let mem = MemoryStore::new(stream_id).with_search_policy(
+            SearchPolicy::default()
+                .with_labels("Author", "Notes")
+                .with_max_hits(3)
+                .with_max_excerpt_chars(280)
+                .with_bm25_weights(2.0, 0.5)
+                .with_ordering(SearchOrdering::NewestFirst),
+        );
+        let canonical_stream = mem.namespace().to_owned();
+        mem.ensure_schema(&conn)?;
+        Ok(Self {
+            conn,
+            stream_id: canonical_stream,
+            mem,
+        })
+    }
+
+    /// Tune the L1 excerpt character bound for this adapter instance.
+    pub fn with_max_excerpt_chars(mut self, max_chars: usize) -> Self {
+        let updated = self
+            .mem
+            .search_policy()
+            .clone()
+            .with_max_excerpt_chars(max_chars);
+        self.mem = self.mem.with_search_policy(updated);
+        self
+    }
+
+    /// Capture eligible L2 events and current `view_revision` before async index rebuild work.
+    pub fn begin_search_index_rebuild(&self) -> Result<PreparedIndexRebuild, MemoryError> {
+        let log = self.thread_log();
+        self.mem.begin_index_rebuild(&self.conn, &log)
+    }
+
+    /// Commit a previously prepared L1 index rebuild, rejecting stale work with
+    /// [`MemoryError::StaleRevision`] if `Clear`/`Forget` or another write intervened.
+    pub fn commit_search_index_rebuild(
+        &mut self,
+        prepared: &PreparedIndexRebuild,
+    ) -> Result<usize, MemoryError> {
+        self.mem.commit_index_rebuild(&mut self.conn, prepared)
+    }
+
     fn thread_log(&self) -> ProjectThreadLog<'_> {
         ProjectThreadLog {
             conn: &self.conn,
@@ -519,6 +571,26 @@ impl ProjectDecisionStore {
         )
     }
 
+    /// Revision-fenced version of [`Self::apply_l0_batch`]: pass the `view_revision` captured
+    /// *before* slow/async extraction so concurrent `Forget`/`Clear` rejects stale publication
+    /// with [`MemoryError::StaleRevision`].
+    pub fn apply_l0_batch_at_revision(
+        &mut self,
+        mutations: &[CacheMutation],
+        batch_end_seq: u64,
+        expected_revision: i64,
+    ) -> Result<RefreshOutcome, MemoryError> {
+        let log = self.snapshot_log()?;
+        self.mem.apply_batch_at_revision(
+            &mut self.conn,
+            &log,
+            &DecisionCachePolicy,
+            mutations,
+            batch_end_seq,
+            expected_revision,
+        )
+    }
+
     /// Record a failed L0 refresh without advancing `projected_through_seq`.
     pub fn record_l0_failure(&mut self, reason: &str) -> Result<RefreshOutcome, MemoryError> {
         self.mem.record_refresh_failure(&mut self.conn, reason)
@@ -537,6 +609,25 @@ impl ProjectDecisionStore {
             &DecisionCachePolicy,
             mutations,
             projected_through_seq,
+        )
+    }
+
+    /// Revision-fenced version of [`Self::rebuild_l0`]: rejects stale rebuilds with
+    /// [`MemoryError::StaleRevision`] if the stream changed after reading L2.
+    pub fn rebuild_l0_at_revision(
+        &mut self,
+        mutations: &[CacheMutation],
+        projected_through_seq: u64,
+        expected_revision: i64,
+    ) -> Result<Vec<CacheEntry>, MemoryError> {
+        let log = self.snapshot_log()?;
+        self.mem.rebuild_at_revision(
+            &mut self.conn,
+            &log,
+            &DecisionCachePolicy,
+            mutations,
+            projected_through_seq,
+            expected_revision,
         )
     }
 
@@ -559,6 +650,17 @@ impl ProjectDecisionStore {
         Ok(Self::renderer().render(&snapshot))
     }
 
+    /// Render a compact L0 prompt view, omitting non-pinned active entries whose exact source
+    /// event is already present in `tail_event_ids`. Pinned ADRs, staleness banners, and
+    /// `[unverified]` warnings are always preserved.
+    pub fn render_compact_prompt_view(
+        &self,
+        tail_event_ids: &[EventId],
+    ) -> Result<String, MemoryError> {
+        let snapshot = self.snapshot()?;
+        Ok(Self::compact_renderer().render_excluding_sources(&snapshot, tail_event_ids))
+    }
+
     pub fn renderer() -> MarkdownViewRenderer {
         MarkdownViewRenderer::new()
             .with_headings(
@@ -570,6 +672,21 @@ impl ProjectDecisionStore {
             )
             .with_unverified_note(
                 "Cited thread did not support cached decision; verify via search_project_history or say it is unverified.",
+            )
+    }
+
+    pub fn compact_renderer() -> MarkdownViewRenderer {
+        MarkdownViewRenderer::new()
+            .with_compact(true)
+            .with_headings(
+                "## Cached decisions",
+                "## Cached decisions (STALE: verify via search_project_history or note uncertainty)",
+            )
+            .with_empty_stale_note(
+                "- [stale] Cache lagged/failed; verify via search_project_history.",
+            )
+            .with_unverified_note(
+                "Source unsupported; verify via search_project_history or say unverified.",
             )
     }
 
@@ -647,3 +764,179 @@ pub fn decision_resolve(
 
 /// Assert `Authority::PINNED` outranks `Authority::DERIVED` for callers building custom rules.
 pub const LOCKED_ADR_AUTHORITY: Authority = Authority::PINNED;
+
+/// Adapter-owned direct-reply policy: returns `true` (allowing the caller to omit the search tool
+/// schema on this turn) ONLY when fresh, verified, authoritative/current evidence in `snapshot`
+/// reliably covers the question.
+///
+/// Always returns `false` (keeping search available) when:
+/// - `snapshot.freshness.is_stale` is true,
+/// - any matching L0 entry is `Unverified`,
+/// - the question asks about historical rationale, benchmarks, tickets/audits, earlier months,
+///   missing/absence checks, or operational freeze/block status without an active matching entry,
+/// - or no fresh, verified authoritative policy or matching current `owner`/`deadline` entry covers
+///   the question's salient topic tokens.
+pub fn can_answer_directly_from_cache(snapshot: &ViewSnapshot, question: &str) -> bool {
+    if snapshot.freshness.is_stale {
+        return false;
+    }
+    let lower = question.to_lowercase();
+
+    // Never suppress search for historical, past-benchmark, ticket/audit, absence/inventory, or
+    // freeze-status questions that may need dated L2 verification.
+    const KEEP_SEARCH_SIGNALS: &[&str] = &[
+        "why did",
+        "back in",
+        "earlier",
+        "previous",
+        "previously",
+        "originally",
+        "history",
+        "ever",
+        "benchmark",
+        "dry-run",
+        "dry run",
+        "ticket",
+        "audit",
+        "triggered",
+        "sunset",
+        "quote",
+        "quoted",
+        "october",
+        "november",
+        "december",
+        "january",
+        "february",
+        "do we have any",
+        "is there any",
+        "any approved",
+        "any confidential",
+        "still blocked",
+        "blocked by",
+        "lifted",
+        "did we decide",
+        "did we pick",
+        "did we choose",
+        "did we agree",
+        "did we approve",
+        "what cash",
+        "what sla",
+        "which vendor",
+    ];
+    if KEEP_SEARCH_SIGNALS.iter().any(|s| lower.contains(s)) {
+        return false;
+    }
+
+    let q_tokens = adapter_salient_tokens(&lower);
+    if q_tokens.len() < 2 {
+        return false;
+    }
+
+    // If any unverified entry overlaps the question, keep search enabled to verify!
+    for entry in snapshot.unverified_entries() {
+        let e_tokens = adapter_salient_tokens(&format!("{} {}", entry.key, entry.value));
+        if token_overlap_count(&q_tokens, &e_tokens) >= 1 {
+            return false;
+        }
+    }
+
+    let asks_current_deadline = lower.contains("deadline")
+        && (lower.contains("current") || lower.contains("now") || lower.contains("what is our"));
+    let asks_current_owner = (lower.contains("who currently owns")
+        || lower.contains("current owner")
+        || lower.contains("who owns"))
+        && !lower.contains("used to");
+
+    for entry in snapshot.active_entries() {
+        if entry.status != EntryStatus::Active {
+            continue;
+        }
+        let e_tokens = adapter_salient_tokens(&format!("{} {}", entry.key, entry.value));
+        let overlap = token_overlap_count(&q_tokens, &e_tokens);
+
+        // 1. Fresh, authoritative locked ADR (`pinned`) clearly matching the question topic.
+        if entry.pinned && overlap >= 2 {
+            return true;
+        }
+
+        // 2. Fresh, source-verified current `deadline` or `owner` entry matching a direct
+        //    "what is the current deadline / who currently owns" question.
+        if !entry.pinned && !entry.source_ids.is_empty() && overlap >= 2 {
+            if asks_current_deadline && entry.category == DecisionCategory::Deadline.as_str() {
+                return true;
+            }
+            if asks_current_owner && entry.category == DecisionCategory::Owner.as_str() {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn token_overlap_count(a: &[String], b: &[String]) -> usize {
+    a.iter()
+        .filter(|tok| {
+            b.iter().any(|cand| {
+                cand == *tok
+                    || (tok.len() >= 4
+                        && cand.len() >= 4
+                        && (cand.starts_with(tok.as_str()) || tok.starts_with(cand.as_str())))
+            })
+        })
+        .count()
+}
+
+fn adapter_salient_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "about",
+        "after",
+        "all",
+        "and",
+        "any",
+        "are",
+        "can",
+        "could",
+        "current",
+        "currently",
+        "does",
+        "for",
+        "from",
+        "have",
+        "how",
+        "into",
+        "must",
+        "not",
+        "now",
+        "our",
+        "out",
+        "project",
+        "run",
+        "should",
+        "that",
+        "the",
+        "their",
+        "this",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "with",
+        "would",
+        "you",
+        "your",
+    ];
+    let mut out = Vec::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        let lower = raw.to_lowercase();
+        let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+        if (!has_digit && lower.len() < 3) || STOP.contains(&lower.as_str()) {
+            continue;
+        }
+        if !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
+}

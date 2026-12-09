@@ -484,6 +484,7 @@ pub struct MarkdownViewRenderer {
     pub unverified_note: String,
     pub max_chars: usize,
     pub include_key: bool,
+    pub compact: bool,
 }
 
 impl Default for MarkdownViewRenderer {
@@ -495,6 +496,7 @@ impl Default for MarkdownViewRenderer {
             unverified_note: "Cited source did not support cached entry; verify via search or ask before answering.".to_owned(),
             max_chars: DEFAULT_MAX_VIEW_CHARS,
             include_key: true,
+            compact: false,
         }
     }
 }
@@ -529,10 +531,38 @@ impl MarkdownViewRenderer {
         self
     }
 
+    pub fn with_compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     /// Render a [`ViewSnapshot`] to bounded Markdown, withholding unverified claim text and
     /// surfacing staleness whenever `snapshot.freshness.is_stale` is true.
     pub fn render(&self, snapshot: &ViewSnapshot) -> String {
-        let mut active = snapshot.active_entries();
+        self.render_excluding_sources(snapshot, &[])
+    }
+
+    /// Render a [`ViewSnapshot`] while omitting non-pinned active entries whose every cited
+    /// [`EventId`] is already shown verbatim in the caller's recent-tail context (preventing
+    /// duplicate context tokens). Pinned authoritative entries, unverified notices, and staleness
+    /// banners are ALWAYS preserved.
+    pub fn render_excluding_sources(
+        &self,
+        snapshot: &ViewSnapshot,
+        already_shown_ids: &[EventId],
+    ) -> String {
+        let mut active: Vec<&CacheEntry> = snapshot
+            .active_entries()
+            .into_iter()
+            .filter(|entry| {
+                entry.pinned
+                    || entry.source_ids.is_empty()
+                    || !entry
+                        .source_ids
+                        .iter()
+                        .all(|id| already_shown_ids.contains(id))
+            })
+            .collect();
         let mut unverified = snapshot.unverified_entries();
         let is_stale = snapshot.freshness.is_stale;
         if active.is_empty() && unverified.is_empty() && !is_stale {
@@ -562,8 +592,19 @@ impl MarkdownViewRenderer {
                     .collect::<Vec<_>>()
                     .join(",")
             };
-            let prefix = if is_stale { "stale | " } else { "" };
-            let line = if self.include_key {
+            let line = if self.compact {
+                let prefix = if is_stale { "stale|" } else { "" };
+                format!(
+                    "\n- [{}{}/{} {} {}] {}",
+                    prefix,
+                    entry.category,
+                    entry.key,
+                    entry.effective_at,
+                    provenance,
+                    entry.value.trim()
+                )
+            } else if self.include_key {
+                let prefix = if is_stale { "stale | " } else { "" };
                 format!(
                     "\n- [{}{} | {} | {} | {}] {}",
                     prefix,
@@ -574,6 +615,7 @@ impl MarkdownViewRenderer {
                     entry.value.trim()
                 )
             } else {
+                let prefix = if is_stale { "stale | " } else { "" };
                 format!(
                     "\n- [{}{} | {} | {}] {}",
                     prefix,

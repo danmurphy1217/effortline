@@ -1003,6 +1003,73 @@ mod llama_runtime {
             )
         }
 
+        #[cfg(test)]
+        pub(super) fn decide_with_usage<T: DeserializeOwned>(
+            &self,
+            decision: &crate::decision::Decision,
+        ) -> Result<(T, usize, usize), LocalModelError> {
+            self.generate_json_with_schema_with_usage(
+                &[
+                    ChatTemplateMessage {
+                        role: ChatTemplateRole::System,
+                        content: decision.instructions.to_owned(),
+                    },
+                    ChatTemplateMessage {
+                        role: ChatTemplateRole::User,
+                        content: decision.input.clone(),
+                    },
+                ],
+                decision.schema.to_owned(),
+                &mut |_| {},
+            )
+        }
+
+        #[cfg(test)]
+        pub(super) fn count_tokens(&self, text: &str) -> usize {
+            if text.is_empty() {
+                return 0;
+            }
+            self.model
+                .str_to_token(text, AddBos::Never)
+                .map(|t| t.len())
+                .unwrap_or(0)
+        }
+
+        #[cfg(test)]
+        pub(super) fn count_chat_prompt_tokens(
+            &self,
+            messages: &[NativeChatMessage],
+            tools_json: &str,
+            tool_use: ToolUse,
+            thinking: super::Thinking,
+        ) -> usize {
+            let Ok(messages_json) = serde_json::to_string(messages) else {
+                return 0;
+            };
+            let Ok(templates) = ChatTemplates::from_model(&self.model, None) else {
+                return 0;
+            };
+            let enable_thinking = thinking == super::Thinking::On;
+            let params = match tool_use {
+                ToolUse::Allowed => templates.apply(
+                    &ChatApplyParams::new(messages_json)
+                        .with_tools(tools_json)
+                        .with_tool_choice(ToolChoice::Auto)
+                        .with_enable_thinking(enable_thinking),
+                ),
+                ToolUse::ReplyOnly => templates.apply(
+                    &ChatApplyParams::new(messages_json)
+                        .with_tool_choice(ToolChoice::None)
+                        .with_enable_thinking(enable_thinking),
+                ),
+            };
+            params
+                .ok()
+                .and_then(|p| self.model.str_to_token(&p.prompt, AddBos::Always).ok())
+                .map(|t| t.len())
+                .unwrap_or(0)
+        }
+
         fn generate_typed_json<T: DeserializeOwned + JsonSchema>(
             &self,
             messages: &[ChatTemplateMessage],
@@ -1020,6 +1087,16 @@ mod llama_runtime {
             schema_json: String,
             on_stage: &mut dyn FnMut(LocalModelStage),
         ) -> Result<T, LocalModelError> {
+            self.generate_json_with_schema_with_usage(messages, schema_json, on_stage)
+                .map(|(value, _, _)| value)
+        }
+
+        fn generate_json_with_schema_with_usage<T: DeserializeOwned>(
+            &self,
+            messages: &[ChatTemplateMessage],
+            schema_json: String,
+            on_stage: &mut dyn FnMut(LocalModelStage),
+        ) -> Result<(T, usize, usize), LocalModelError> {
             let vocab = self.model.get_vocab();
             let mut context = self
                 .model
@@ -1071,6 +1148,7 @@ mod llama_runtime {
             let mut sampler = CommonSampler::new(&self.model, &mut sampler_params)
                 .map_err(|_| LocalModelError::InferenceFailed)?;
             let mut output = Vec::new();
+            let mut output_tokens = 0usize;
             for position in tokens.len()..tokens.len() + super::MAX_OUTPUT_TOKENS {
                 if super::QUITTING.load(Ordering::Relaxed) {
                     break;
@@ -1082,6 +1160,7 @@ mod llama_runtime {
                 if vocab.is_eog(token) {
                     break;
                 }
+                output_tokens += 1;
                 output.extend(
                     self.model
                         .token_to_bytes(token, Special::Tokenize)
@@ -1096,10 +1175,11 @@ mod llama_runtime {
                     .map_err(|_| LocalModelError::InferenceFailed)?;
             }
             on_stage(LocalModelStage::ParsingOutput);
-            parse_generated_json(&output).map_err(|_| {
+            let parsed = parse_generated_json(&output).map_err(|_| {
                 on_stage(LocalModelStage::OutputMalformedJson);
                 LocalModelError::InferenceFailed
-            })
+            })?;
+            Ok((parsed, tokens.len(), output_tokens))
         }
 
         /// One model turn in the model's own chat format, with the tools shown to it. Free text
