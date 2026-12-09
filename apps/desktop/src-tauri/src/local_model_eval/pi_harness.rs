@@ -197,7 +197,7 @@ impl PiHarness {
             max_tokens: crate::local_model::MAX_OUTPUT_TOKENS,
         })?;
         // The same citation rule as the app's chat turn: measures first, else the listing.
-        let tools = LibraryTools::new(library, Calendar::Utc);
+        let mut tools = LibraryTools::new(library, Calendar::Utc);
         let (mut measured, mut listed) = (Vec::new(), Vec::new());
         loop {
             match runner.receive()? {

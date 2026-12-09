@@ -74,7 +74,7 @@ Garmin and COROS logins stay in the Keychain and go only to their own provider. 
 
 ## D15. One long-running chat
 
-The app has one chat that continues across launches, saved in the encrypted library. When the history grows long, the model folds older turns into a running summary and keeps the newest turns word for word. Athlete memory ([D17](#d17-athlete-memory)) is separate from this summary.
+The app has one chat that continues across launches, saved turn by turn in the encrypted library (`conversation_turns`). Live chat keeps the newest eligible turns word for word (bounded by turn count and characters) and searches older eligible turns on demand through a bounded, read-only history search tool (`search_chat_history`) backed by `memlayers` L1 contentless FTS5 over the encrypted transcript. Rolling prose summaries are retired from live chat; legacy `conversation_summary` rows are dropped during the schema v7 -> v8 upgrade. Athlete memory ([D17](#d17-athlete-memory)) shares the `memlayers` storage and suppression boundary while keeping saved facts separate from raw transcript turns.
 
 ## D16. v0 release scope
 
@@ -92,25 +92,22 @@ Nothing else joins v0 without maintainer approval. After v0, the order of work f
 
 Effortline keeps three kinds of context apart:
 
-- **Training data:** what the athlete did, from Rust tools and source activities.
-- **The conversation:** what the athlete and the agent said, with its summary (D15).
-- **Athlete memory:** a maintained picture of who the athlete is: background, goals, preferences, constraints, and current circumstances.
+- **Training data:** what the athlete did, from Rust tools (`read_training_data`) and encrypted source activities.
+- **The conversation (L2 + L1):** what the athlete and the agent said verbatim in `conversation_turns`, searched on demand via bounded `search_chat_history` (L1 contentless FTS5 over eligible encrypted turns, D15).
+- **Athlete memory (L0):** a small, source-linked set of saved athlete facts and athlete-authored notes (`memlayers`), kept in the encrypted library (schema version 8).
 
-Requirements for v0:
+Live architecture and package boundary:
 
-- Memory is one short Markdown document in the encrypted library. The agent reads it with each turn. The athlete can view, edit, and clear it.
-- With a remote model (D13), a model keeps memory up to date on its own, at most once per conversation session, never after every message. This is always on. With the free local model, memory changes only by hand in v0, because that model could not make reliable edits. The athlete's controls are viewing, editing, and clearing memory.
-- An update makes targeted edits to lines of the document. It does not rewrite the whole document, because repeated rewrites slowly lose and distort facts.
-- Memory is a consolidated picture, not a log. An update can add, refine, replace, resolve, or remove information, or change nothing. Related facts merge. A replaced or resolved fact does not stay active, so memory never says that the athlete is injured and recovered at the same time.
-- Facts that change carry dates. Time makes a fact stale, not false: an injury is not healed and a race is not run only because time passed.
-- Only the athlete's own statements become memory. Questions, hypotheticals, the agent's advice, and text inside activity files do not. Measured training data stays with the tools.
-- Code owns storage, revisions, size limits, validation, and recovery. A failed update never damages memory. An update never overwrites a newer edit by the athlete. Old conversations never bring back what the athlete removed.
-- Memory does not depend on the conversation summary.
-- With a remote model (D13), memory goes to the same provider with each chat turn, and memory updates run there too. The app says so before the athlete turns a remote model on. There is no new data flow.
-- Not in v0: embeddings, vector search, knowledge graphs, or screens for structured goals. Structured, versioned athlete context stays in M2.
-- Longitudinal evaluations are a release requirement. They include a long simulation over months of conversations, with bars set before any measurement.
+- **`memlayers` is Effortline's sole live memory system** (replacing the retired rolling-summary and Markdown-memory paths). The `memlayers` crate stays inside the Effortline repository; the standalone public repository proposal is **closed** (in the cross-domain quote-history adoption evaluation `quote_adoption_holdout_v3`, neither `memlayers_llm_guarded` nor `memlayers_typed_projector` cleared the pre-frozen general-adoption bar over `rolling_summary + bounded_search`, whereas on Effortline's long athlete chats `memlayers` raised accuracy from `8/15` to `15/15` with zero privacy leaks).
+- Existing schema v6/v7 libraries migrate atomically to schema v8 in one SQLite transaction: existing athlete memory wording is preserved verbatim as a pinned `athlete_notes` entry (`Authority::PINNED`), existing watermarks and metadata carry forward, existing turns are indexed in L1 FTS5, and the retired `conversation_summary` and `athlete_memory` tables are dropped. An interrupted migration rolls back cleanly to version 7.
+- **Production update policy:** Automatic background L0 fact updates run **only** when the athlete has enabled an opt-in remote model (D13), at most once per conversation session (15 minutes idle, at launch/unlock with unread eligible turns, or every 12 unread turns), extracting structured fact deltas (`background`, `goal`, `schedule`, `fueling`, `health`) via closed JSON schema. With the free local model (Qwen3.5-4B), automatic background L0 writes remain **off** in v0: the athlete views, edits, and clears saved memory by hand under More > Memory, while bounded L1 `search_chat_history` and L0 reads run on both local and remote models. Enabling automatic local L0 writes is a separate policy decision from replacing the storage system.
+- **Rust owns safety and provenance:** Rust owns event IDs (`turn:{index}`), source-date derivation from `conversation_turns`, lexical source verification, authority precedence (`Authority::PINNED` athlete edits and migrated wording cannot be overwritten by derived updates), revision-fenced optimistic commits (`Conflict` leaves unread turns untouched when the athlete edits concurrently), 3-failure batch skipping with explicit STALE cache signaling, and code-enforced Clear/Forget suppression (using `PRAGMA secure_delete = ON` with zero persisted tombstones).
+- **Athlete controls:** Under More > Memory, the athlete can view, edit and save (up to 1,500 characters, pinned authority), and clear memory. Clearing memory purges all L0 facts, clears L1 FTS5, and suppresses pre-clear turns from model context across reopens and rebuilds while keeping the visible chat transcript intact.
+- With a remote model (D13), L0 memory and any bounded `search_chat_history` excerpts read during a turn go to that provider as part of the conversation and tool results, and automatic L0 updates run there too. There is no new network data flow.
+- Not in v0: embeddings, vector search, knowledge graphs, screens for structured goals, or automatic local background L0 writes. Structured goal screens stay in M2.
+- Longitudinal evaluations remain a release requirement before v0 ships.
 
-The design and its evaluation plan are in [athlete memory](../engineering/athlete-memory.md).
+The design and evaluation plan are in [athlete memory](../engineering/athlete-memory.md) and [agent evaluations](../engineering/agent-evaluations.md).
 
 ## D18. Real-world metric verification
 

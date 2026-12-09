@@ -1,6 +1,8 @@
 # Athlete memory
 
-**Status:** design for v0 ([D17](../decisions/README.md#d17-athlete-memory)). The maintainer settled its open decisions on 2026-11-30, and merging this design approved it. Built: storage (step 1), memory in the chat and the Memory page (step 2), and automatic updates with a remote model (step 3). Not built yet: the evaluations (steps 4 and 5).
+**Status:** live in v0 on `main` ([D15](../decisions/README.md#d15-one-long-running-chat), [D17](../decisions/README.md#d17-athlete-memory)). Replaced the retired v6/v7 rolling-summary and Markdown-memory paths with the three-layer `memlayers` system (schema version 8). Built: encrypted L2 transcript (`conversation_turns`), incremental L1 contentless FTS5 + live `search_chat_history`, L0 source-linked structured facts + pinned `athlete_notes`, atomic v7 -> v8 migration with exact wording preservation, More > Memory view/edit/clear, and remote-only automatic L0 session updates. Standalone public `memlayers` repo proposal is closed; the crate stays inside Effortline. Not built yet: the calibrated longitudinal scenario suite and long simulation (v0 steps 4 and 5).
+
+> **Superseding note (schema v8 cutover):** The sections below preserve the original v0 goals, athlete controls, safety invariants, and longitudinal evaluation bars. Storage and live execution now use `memlayers` (L2 encrypted `conversation_turns` via `SqlEventLog`, L1 bounded `search_chat_history`, L0 source-linked facts + pinned `athlete_notes`) in schema version 8 rather than the retired `athlete_memory` Markdown row or `conversation_summary` rolling prose summary. Automatic background L0 writes remain remote-only in v0; enabling automatic local L0 writes is tracked as a separate policy decision in D17.
 
 ## Goal
 

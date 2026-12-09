@@ -1,15 +1,16 @@
 //! Storage tests use only synthetic FIT bytes and disposable secrets.
 mod support;
 
-use effortline_core::athlete_memory::{MemoryEdit, MemoryError, MAX_MEMORY_CHARS};
-use effortline_core::conversation::{
-    Conversation, ConversationSummary, ConversationTurn, TurnReply,
-};
+use effortline_core::athlete_memory::{MemoryError, MAX_MEMORY_CHARS};
+use effortline_core::conversation::{Conversation, ConversationTurn, TurnReply};
 use effortline_core::fit_import::import_fit_activity;
 use effortline_core::fit_import::{ActivitySummary, Sport};
 use effortline_core::library::{
     ActivityLibrary, DeviceId, ImportStatus, LibraryError, LibrarySecret, LibrarySecretProvider,
     MemoryAuthor, MemoryFailure, MemoryWrite, SecretUnavailable,
+};
+use effortline_core::memory_layers::{
+    FactDelta, FactDeltaAction, FactSlot, HistorySearchRequest, SpeakerFilter,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -225,7 +226,7 @@ fn rejects_future_schema_without_changing_version() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
     let database = open_test_database(directory.path());
-    database.execute_batch("PRAGMA user_version = 8;").unwrap();
+    database.execute_batch("PRAGMA user_version = 9;").unwrap();
     drop(database);
     assert!(matches!(
         ActivityLibrary::open(directory.path(), &TestSecret(1)),
@@ -236,7 +237,7 @@ fn rejects_future_schema_without_changing_version() {
         database
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
 }
 
@@ -432,26 +433,35 @@ fn multi_sport_library(directory: &std::path::Path) -> Vec<(Vec<u8>, Sport)> {
     files
 }
 
+fn drop_v8_memory_tables_sql() -> &'static str {
+    "DROP TABLE IF EXISTS memlayers_fts_effortline;
+     DROP TABLE IF EXISTS memlayers_l0_entries;
+     DROP TABLE IF EXISTS memlayers_suppressed;
+     DROP TABLE IF EXISTS memlayers_state;
+     DROP TABLE IF EXISTS effortline_memory_adapter_state;
+     DROP TABLE IF EXISTS conversation_summary;
+     DROP TABLE IF EXISTS athlete_memory;"
+}
+
 /// Rewrite a library into the version-1 layout: no FIT codes or altitude, and only running,
 /// other, or unknown as sports.
 fn downgrade_to_version_1(directory: &std::path::Path) {
-    open_test_database(directory)
-        .execute_batch(
-            "UPDATE activities SET sport = CASE sport WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END;
-             ALTER TABLE activities DROP COLUMN fit_sport;
-             ALTER TABLE activities DROP COLUMN fit_sub_sport;
-             ALTER TABLE samples DROP COLUMN altitude_m;
-             ALTER TABLE activities DROP COLUMN timer_seconds;
-             DROP TABLE conversation_turns;
-             DROP TABLE conversation_summary;
-             DROP TABLE athlete_memory;
-             ALTER TABLE activities DROP COLUMN total_ascent_m;
-             ALTER TABLE activities DROP COLUMN elapsed_seconds;
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
+    let sql = format!(
+        "UPDATE activities SET sport = CASE sport WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END;
+         ALTER TABLE activities DROP COLUMN fit_sport;
+         ALTER TABLE activities DROP COLUMN fit_sub_sport;
+         ALTER TABLE samples DROP COLUMN altitude_m;
+         ALTER TABLE activities DROP COLUMN timer_seconds;
+         DROP TABLE conversation_turns;
+         {}
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 1;",
+        drop_v8_memory_tables_sql()
+    );
+    open_test_database(directory).execute_batch(&sql).unwrap();
 }
 
 fn schema_version(directory: &std::path::Path) -> i64 {
@@ -467,7 +477,7 @@ fn version_1_library_upgrades_with_sports_and_altitude_from_its_originals() {
     downgrade_to_version_1(directory.path());
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     for (bytes, sport) in &files {
         let expected = import_fit_activity(bytes).unwrap();
         let stored = library
@@ -538,7 +548,7 @@ fn interrupted_upgrade_keeps_version_1_and_recovers_on_the_next_open() {
 
     fs::write(&object, original).unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     let ride = import_fit_activity(&files[1].0).unwrap();
     assert_eq!(
         library.find_activity(&ride.source.identity).unwrap(),
@@ -555,7 +565,7 @@ fn turn(user: &str, reply: TurnReply) -> ConversationTurn {
 }
 
 #[test]
-fn the_chat_is_kept_in_order_with_its_summary_and_a_retried_save_cannot_add_a_turn_twice() {
+fn the_chat_is_kept_in_order_indexed_in_l1_and_a_retried_save_cannot_add_a_turn_twice() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     assert_eq!(library.conversation().unwrap(), Conversation::default());
@@ -574,18 +584,18 @@ fn the_chat_is_kept_in_order_with_its_summary_and_a_retried_save_cannot_add_a_tu
         library.append_conversation_turns(0, &turns[..1]),
         Err(LibraryError::Incomplete)
     ));
-    let summary = ConversationSummary {
-        text: "The athlete asked about the week.".to_owned(),
-        turns_covered: 1,
-    };
-    library.save_conversation_summary(&summary).unwrap();
-    assert!(matches!(
-        library.save_conversation_summary(&ConversationSummary {
-            text: String::new(),
-            turns_covered: 3,
-        }),
-        Err(LibraryError::Incomplete)
-    ));
+    // Newly appended turns are indexed into L1 FTS5 in the same transaction.
+    let hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "week".to_owned(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 3,
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].turn_index, 0);
     drop(library);
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
@@ -593,7 +603,7 @@ fn the_chat_is_kept_in_order_with_its_summary_and_a_retried_save_cannot_add_a_tu
         library.conversation().unwrap(),
         Conversation {
             turns,
-            summary: Some(summary),
+            summary: None,
         }
     );
 }
@@ -602,21 +612,22 @@ fn the_chat_is_kept_in_order_with_its_summary_and_a_retried_save_cannot_add_a_tu
 fn a_version_2_library_upgrades_with_an_empty_chat() {
     let directory = tempdir().unwrap();
     drop(ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap());
+    let sql = format!(
+        "DROP TABLE conversation_turns;
+         {}
+         ALTER TABLE activities DROP COLUMN timer_seconds;
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 2;",
+        drop_v8_memory_tables_sql()
+    );
     open_test_database(directory.path())
-        .execute_batch(
-            "DROP TABLE conversation_turns;
-             DROP TABLE conversation_summary;
-             DROP TABLE athlete_memory;
-             ALTER TABLE activities DROP COLUMN timer_seconds;
-             ALTER TABLE activities DROP COLUMN total_ascent_m;
-             ALTER TABLE activities DROP COLUMN elapsed_seconds;
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
-             PRAGMA user_version = 2;",
-        )
+        .execute_batch(&sql)
         .unwrap();
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     assert_eq!(library.conversation().unwrap(), Conversation::default());
 }
 
@@ -641,20 +652,22 @@ fn a_version_3_library_upgrades_with_timer_time_from_its_originals() {
     let imported = import_fit_activity(&paused).unwrap();
     library.import_fit_bytes(&paused).unwrap();
     drop(library);
+    let sql = format!(
+        "ALTER TABLE activities DROP COLUMN timer_seconds;
+         {}
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 3;",
+        drop_v8_memory_tables_sql()
+    );
     open_test_database(directory.path())
-        .execute_batch(
-            "ALTER TABLE activities DROP COLUMN timer_seconds;
-             DROP TABLE athlete_memory;
-             ALTER TABLE activities DROP COLUMN total_ascent_m;
-             ALTER TABLE activities DROP COLUMN elapsed_seconds;
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
-             PRAGMA user_version = 3;",
-        )
+        .execute_batch(&sql)
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     assert_eq!(
         library.find_activity(&imported.source.identity).unwrap(),
         Some(imported)
@@ -686,18 +699,22 @@ fn a_version_4_library_upgrades_with_strength_training_from_its_fit_codes() {
     library.import_fit_bytes(&strength).unwrap();
     drop(library);
     // Version 4 had no strength training, so it saved the session as another sport.
+    let sql = format!(
+        "UPDATE activities SET sport = 2;
+         {}
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 4;",
+        drop_v8_memory_tables_sql()
+    );
     open_test_database(directory.path())
-        .execute_batch(
-            "UPDATE activities SET sport = 2; DROP TABLE athlete_memory; \
-             ALTER TABLE activities DROP COLUMN total_ascent_m; \
-             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s; PRAGMA user_version = 4;",
-        )
+        .execute_batch(&sql)
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     assert_eq!(
         library.activity_overviews().unwrap()[0].sport,
         Sport::StrengthTraining
@@ -722,15 +739,19 @@ fn a_device_is_named_by_its_maker_from_the_fit_profile() {
 fn add_turns(library: &mut ActivityLibrary, count: usize) {
     let first = library.conversation().unwrap().turns.len();
     let turns: Vec<_> = (0..count)
-        .map(|_| turn("I sprained my ankle.", TurnReply::Quiet))
+        .map(|_| turn("I sprained my left ankle on a trail run.", TurnReply::Quiet))
         .collect();
     library.append_conversation_turns(first, &turns).unwrap();
 }
 
-fn add_line(after: usize, text: &str) -> MemoryEdit {
-    MemoryEdit::Add {
-        after,
-        text: text.to_owned(),
+fn delta_set(slot: FactSlot, key: &str, value: &str, turn_index: usize) -> FactDelta {
+    FactDelta {
+        slot,
+        fact_key: key.to_owned(),
+        action: FactDeltaAction::Set,
+        value: value.to_owned(),
+        source_turn_index: turn_index,
+        effective_date: "2026-11-16".to_owned(),
     }
 }
 
@@ -771,7 +792,16 @@ fn a_write_from_a_stale_revision_changes_nothing() {
     let before = library.athlete_memory().unwrap();
     assert_eq!(
         library
-            .commit_memory_update(0, &[add_line(1, "- Half marathon")], 2)
+            .commit_l0_memory_update(
+                0,
+                &[delta_set(
+                    FactSlot::HealthConstraint,
+                    "ankle",
+                    "Sprained left ankle on trail run",
+                    0,
+                )],
+                2,
+            )
             .unwrap(),
         MemoryWrite::Conflict
     );
@@ -791,25 +821,27 @@ fn a_write_from_a_stale_revision_changes_nothing() {
 }
 
 #[test]
-fn an_update_applies_its_edits_and_moves_past_the_turns_it_read() {
+fn an_update_applies_its_deltas_and_moves_past_the_turns_it_read() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     add_turns(&mut library, 2);
     assert_eq!(
         library
-            .commit_memory_update(
+            .commit_l0_memory_update(
                 0,
-                &[add_line(4, "- Left ankle sprain (since 2026-11-16)")],
-                2
+                &[delta_set(
+                    FactSlot::HealthConstraint,
+                    "ankle_injury",
+                    "Left ankle sprain from trail run",
+                    0,
+                )],
+                2,
             )
             .unwrap(),
         MemoryWrite::Saved { revision: 1 }
     );
     let memory = library.athlete_memory().unwrap();
-    assert_eq!(
-        memory.text,
-        "## About\n## Goals\n## Preferences\n## Health and circumstances\n- Left ankle sprain (since 2026-11-16)"
-    );
+    assert!(memory.text.contains("Left ankle sprain from trail run"));
     assert_eq!(
         (memory.read_through, memory.updated_by),
         (2, Some(MemoryAuthor::Update))
@@ -817,34 +849,43 @@ fn an_update_applies_its_edits_and_moves_past_the_turns_it_read() {
 
     add_turns(&mut library, 1);
     assert_eq!(
-        library.commit_memory_update(1, &[], 3).unwrap(),
+        library.commit_l0_memory_update(1, &[], 3).unwrap(),
         MemoryWrite::Saved { revision: 1 },
-        "no edits keep the revision"
+        "no deltas keep the revision"
     );
     let unchanged = library.athlete_memory().unwrap();
     assert_eq!((unchanged.text, unchanged.read_through), (memory.text, 3));
 
     assert!(matches!(
-        library.commit_memory_update(1, &[], 4),
+        library.commit_l0_memory_update(1, &[], 4),
         Err(LibraryError::Incomplete)
     ));
     assert!(matches!(
-        library.commit_memory_update(1, &[], 2),
+        library.commit_l0_memory_update(1, &[], 2),
         Err(LibraryError::Incomplete)
     ));
 }
 
 #[test]
-fn refused_edits_and_text_change_nothing() {
+fn refused_deltas_and_text_change_nothing() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     add_turns(&mut library, 1);
     let before = library.athlete_memory().unwrap();
     assert_eq!(
         library
-            .commit_memory_update(0, &[MemoryEdit::Remove { line: 9 }], 1)
+            .commit_l0_memory_update(
+                0,
+                &[delta_set(
+                    FactSlot::AthleteNotes,
+                    "athlete_notes",
+                    "Overwrite athlete notes",
+                    0,
+                )],
+                1,
+            )
             .unwrap(),
-        MemoryWrite::Refused(MemoryError::NoSuchLine)
+        MemoryWrite::Refused(MemoryError::InvalidText)
     );
     assert_eq!(
         library
@@ -856,7 +897,7 @@ fn refused_edits_and_text_change_nothing() {
 }
 
 #[test]
-fn clearing_memory_also_skips_the_chat_so_far() {
+fn clearing_memory_also_skips_the_chat_so_far_and_excludes_it_from_model_context() {
     let directory = tempdir().unwrap();
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     add_turns(&mut library, 3);
@@ -867,8 +908,34 @@ fn clearing_memory_also_skips_the_chat_so_far() {
         library.clear_athlete_memory(1).unwrap(),
         MemoryWrite::Saved { revision: 2 }
     );
+    drop(library);
+
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     let memory = library.athlete_memory().unwrap();
     assert_eq!((memory.text.as_str(), memory.read_through), ("", 3));
+    assert_eq!(
+        library.conversation().unwrap().turns.len(),
+        3,
+        "visible chat transcript stays intact"
+    );
+    assert!(
+        library
+            .eligible_conversation_for_model()
+            .unwrap()
+            .turns
+            .is_empty(),
+        "cleared turns stay out of model context across reopen"
+    );
+    let hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "ankle sprained".to_owned(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 3,
+        })
+        .unwrap();
+    assert!(hits.is_empty(), "cleared turns stay out of L1 search");
 }
 
 #[test]
@@ -880,7 +947,7 @@ fn the_third_failed_update_skips_its_turns_and_a_success_resets_the_count() {
         library.record_memory_update_failure(2).unwrap(),
         MemoryFailure::Counted { failures: 1 }
     );
-    library.commit_memory_update(0, &[], 1).unwrap();
+    library.commit_l0_memory_update(0, &[], 1).unwrap();
     assert_eq!(library.athlete_memory().unwrap().failures, 0);
 
     for failures in 1..=2 {
@@ -903,18 +970,21 @@ fn a_version_5_library_upgrades_with_an_empty_memory_that_reads_the_earlier_chat
     let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
     add_turns(&mut library, 2);
     drop(library);
+    let sql = format!(
+        "{}
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 5;",
+        drop_v8_memory_tables_sql()
+    );
     open_test_database(directory.path())
-        .execute_batch(
-            "DROP TABLE athlete_memory; ALTER TABLE activities DROP COLUMN total_ascent_m; \
-             ALTER TABLE activities DROP COLUMN elapsed_seconds; \
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm; \
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s; \
-             PRAGMA user_version = 5;",
-        )
+        .execute_batch(&sql)
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     let memory = library.athlete_memory().unwrap();
     assert_eq!(
         (memory.text.as_str(), memory.revision, memory.read_through),
@@ -948,18 +1018,32 @@ fn a_version_6_library_upgrades_with_total_ascent_from_its_originals() {
     let imported = import_fit_activity(&hilly).unwrap();
     library.import_fit_bytes(&hilly).unwrap();
     drop(library);
+    let sql = format!(
+        "{}
+         CREATE TABLE athlete_memory (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             memory_text TEXT NOT NULL,
+             revision INTEGER NOT NULL CHECK(revision >= 0),
+             read_through INTEGER NOT NULL CHECK(read_through >= 0),
+             failures INTEGER NOT NULL CHECK(failures >= 0),
+             updated_at_unix_ms INTEGER,
+             updated_by TEXT CHECK(updated_by IN ('athlete', 'update'))
+         );
+         INSERT INTO athlete_memory (id, memory_text, revision, read_through, failures)
+             VALUES (1, '', 0, 0, 0);
+         ALTER TABLE activities DROP COLUMN total_ascent_m;
+         ALTER TABLE activities DROP COLUMN elapsed_seconds;
+         ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
+         ALTER TABLE activities DROP COLUMN avg_speed_m_s;
+         PRAGMA user_version = 6;",
+        drop_v8_memory_tables_sql()
+    );
     open_test_database(directory.path())
-        .execute_batch(
-            "ALTER TABLE activities DROP COLUMN total_ascent_m;
-             ALTER TABLE activities DROP COLUMN elapsed_seconds;
-             ALTER TABLE activities DROP COLUMN avg_heart_rate_bpm;
-             ALTER TABLE activities DROP COLUMN avg_speed_m_s;
-             PRAGMA user_version = 6;",
-        )
+        .execute_batch(&sql)
         .unwrap();
 
     let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
-    assert_eq!(schema_version(directory.path()), 7);
+    assert_eq!(schema_version(directory.path()), 8);
     let found = library
         .find_activity(&imported.source.identity)
         .unwrap()
@@ -969,4 +1053,218 @@ fn a_version_6_library_upgrades_with_total_ascent_from_its_originals() {
     assert_eq!(found.data.avg_speed_m_s, Some(2.777));
     assert_eq!(found.data.elapsed_seconds, Some(3_605.0));
     assert_eq!(found, imported);
+}
+
+fn seed_v7_library_with_memory_and_chat(directory: &std::path::Path, memory_text: &str) {
+    let mut library = ActivityLibrary::open(directory, &TestSecret(1)).unwrap();
+    library
+        .append_conversation_turns(
+            0,
+            &[
+                turn(
+                    "I am training for the Big Sur Marathon in April and prefer Sunday long runs.",
+                    TurnReply::Text {
+                        text: "Great, we will build toward Big Sur.".to_owned(),
+                        citations: Vec::new(),
+                    },
+                ),
+                turn(
+                    "My left Achilles felt tight after hill repeats last Tuesday.",
+                    TurnReply::Text {
+                        text: "Keep hills easy until it settles.".to_owned(),
+                        citations: Vec::new(),
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+    drop(library);
+
+    let db = open_test_database(directory);
+    db.execute_batch(&format!(
+        "{}
+         CREATE TABLE conversation_summary (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             summary_text TEXT NOT NULL,
+             turns_covered INTEGER NOT NULL CHECK(turns_covered >= 0)
+         );
+         INSERT INTO conversation_summary (id, summary_text, turns_covered)
+             VALUES (1, 'Legacy summary covering Big Sur.', 1);
+         CREATE TABLE athlete_memory (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             memory_text TEXT NOT NULL,
+             revision INTEGER NOT NULL CHECK(revision >= 0),
+             read_through INTEGER NOT NULL CHECK(read_through >= 0),
+             failures INTEGER NOT NULL CHECK(failures >= 0),
+             updated_at_unix_ms INTEGER,
+             updated_by TEXT CHECK(updated_by IN ('athlete', 'update'))
+         );
+         INSERT INTO athlete_memory (id, memory_text, revision, read_through, failures, updated_at_unix_ms, updated_by)
+             VALUES (1, '', 4, 2, 0, 1700000000000, 'athlete');
+         PRAGMA user_version = 7;",
+        drop_v8_memory_tables_sql()
+    ))
+    .unwrap();
+    db.execute(
+        "UPDATE athlete_memory SET memory_text = ?1 WHERE id = 1",
+        [memory_text],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_version_7_library_upgrades_preserving_wording_pinned_precedence_and_l1_search() {
+    let directory = tempdir().unwrap();
+    let original_wording =
+        "## About\n- Trail marathoner, 45 mpw\n## Goals\n- Big Sur Marathon (custom athlete wording)";
+    seed_v7_library_with_memory_and_chat(directory.path(), original_wording);
+
+    let mut library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 8);
+
+    // 1. Exact athlete wording, watermark, revision, and author metadata survived migration.
+    let migrated = library.athlete_memory().unwrap();
+    assert_eq!(migrated.text, original_wording);
+    assert!(migrated.revision >= 4);
+    assert_eq!(migrated.read_through, 2);
+    assert_eq!(migrated.updated_by, Some(MemoryAuthor::Athlete));
+    assert_eq!(migrated.updated_at_unix_ms, Some(1_700_000_000_000));
+
+    // 2. Legacy rolling-summary and Markdown-memory tables are retired and dropped.
+    let db = open_test_database(directory.path());
+    let legacy_tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+             AND name IN ('conversation_summary', 'athlete_memory')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(legacy_tables, 0);
+    drop(db);
+
+    // 3. Existing encrypted chat turns are immediately searchable in L1 FTS5.
+    let hits = library
+        .search_conversation_history(&HistorySearchRequest {
+            query: "Achilles hill repeats".to_owned(),
+            from_date: None,
+            to_date: None,
+            speaker: SpeakerFilter::Any,
+            limit: 3,
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].turn_index, 1);
+
+    // 4. Pinned user-edit precedence holds: derived L0 updates cannot overwrite migrated wording.
+    library
+        .append_conversation_turns(
+            2,
+            &[turn(
+                "I prefer morning workouts at 6am on weekdays.",
+                TurnReply::Quiet,
+            )],
+        )
+        .unwrap();
+    let rev = library.athlete_memory().unwrap().revision;
+    let write = library
+        .commit_l0_memory_update(
+            rev,
+            &[delta_set(
+                FactSlot::TrainingSchedule,
+                "preferred_time",
+                "Morning workouts at 6am on weekdays",
+                2,
+            )],
+            3,
+        )
+        .unwrap();
+    assert!(matches!(write, MemoryWrite::Saved { .. }));
+
+    // Prompt view retains verbatim migrated wording alongside the new structured fact.
+    let prompt = library.render_production_l0_prompt(true).unwrap();
+    assert!(prompt.contains(original_wording));
+    assert!(prompt.contains("Morning workouts at 6am on weekdays"));
+
+    // 5. Everything survives close + reopen.
+    drop(library);
+    let reopened = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert!(reopened
+        .athlete_memory()
+        .unwrap()
+        .text
+        .contains(original_wording));
+    assert!(reopened
+        .render_production_l0_prompt(false)
+        .unwrap()
+        .contains(original_wording));
+}
+
+#[test]
+fn an_interrupted_version_7_to_8_migration_rolls_back_and_retries_cleanly() {
+    let directory = tempdir().unwrap();
+    let original_wording = "## Goals\n- Big Sur 2027, keep easy days easy";
+    seed_v7_library_with_memory_and_chat(directory.path(), original_wording);
+
+    // Simulate a failure mid-migration (after schema init, when migrating athlete_memory into L0)
+    // by creating a pre-existing memlayers_l0_entries table with a failing trigger.
+    let db = open_test_database(directory.path());
+    db.execute_batch(
+        "CREATE TABLE memlayers_l0_entries (
+             namespace TEXT NOT NULL,
+             entry_key TEXT NOT NULL,
+             category TEXT NOT NULL,
+             value TEXT NOT NULL,
+             effective_at TEXT NOT NULL,
+             status TEXT NOT NULL,
+             authority INTEGER NOT NULL,
+             pinned INTEGER NOT NULL,
+             provenance_label TEXT NOT NULL,
+             source_ids TEXT NOT NULL,
+             supersedes TEXT NOT NULL,
+             revision INTEGER NOT NULL,
+             metadata TEXT,
+             PRIMARY KEY (namespace, entry_key)
+         );
+         CREATE TRIGGER fail_v8_migration BEFORE INSERT ON memlayers_l0_entries
+         BEGIN
+             SELECT RAISE(ABORT, 'simulated crash during v8 migration');
+         END;",
+    )
+    .unwrap();
+    drop(db);
+
+    // First open fails and must roll back cleanly to version 7 without losing legacy data.
+    assert!(ActivityLibrary::open(directory.path(), &TestSecret(1)).is_err());
+    assert_eq!(schema_version(directory.path()), 7);
+    let db = open_test_database(directory.path());
+    let still_intact: String = db
+        .query_row(
+            "SELECT memory_text FROM athlete_memory WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still_intact, original_wording);
+    db.execute_batch("DROP TRIGGER fail_v8_migration; DROP TABLE memlayers_l0_entries;")
+        .unwrap();
+    drop(db);
+
+    // Next open retries and completes the v7 -> v8 migration cleanly.
+    let library = ActivityLibrary::open(directory.path(), &TestSecret(1)).unwrap();
+    assert_eq!(schema_version(directory.path()), 8);
+    assert_eq!(library.athlete_memory().unwrap().text, original_wording);
+    assert_eq!(
+        library
+            .search_conversation_history(&HistorySearchRequest {
+                query: "Big Sur Marathon".to_owned(),
+                from_date: None,
+                to_date: None,
+                speaker: SpeakerFilter::Any,
+                limit: 3,
+            })
+            .unwrap()
+            .len(),
+        1
+    );
 }

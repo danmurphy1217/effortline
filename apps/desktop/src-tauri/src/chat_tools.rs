@@ -1,11 +1,19 @@
-//! The chat's one tool (D11): `read_training_data`, which reads the athlete's saved activities.
-//! Its one `request` argument is keyed by `kind`, and every field is required, so the model
-//! states each choice and has one way to name a period. The model names an activity by its
-//! date, sport, and start time, never by an ID; Rust keeps the source IDs to cite what an
-//! answer used. Dates are calendar days on the athlete's local clock (`Calendar`).
+//! The chat's two tools (D11, D15, D17):
+//! - `read_training_data`: reads the athlete's saved activities and measures from encrypted storage.
+//! - `search_chat_history`: bounded read-only search over eligible earlier chat turns via `memlayers`
+//!   L1 FTS5, returning dated verbatim excerpts with stable `turn:{index}` IDs (never activity
+//!   citations).
+//!
+//! Every argument is closed and typed (`#[serde(deny_unknown_fields)]`). `read_training_data`
+//! requires every field in schema order for strict mode; `search_chat_history` requires only
+//! `query` (optional `from_date` / `to_date` with `strict: false` on OpenAI Responses API) so
+//! small local models do not invent date bounds when none were named.
 
 use effortline_core::fit_import::Sport;
 use effortline_core::library::{ActivityLibrary, DeviceId};
+use effortline_core::memory_layers::{
+    HistorySearchRequest, HistorySpeaker, SpeakerFilter, MAX_SEARCH_LIMIT,
+};
 use effortline_core::toolset::{
     change, find_activities, list_activities, read_activities, read_activity, ActivityFilter,
     ActivityRow, ListOrder, PeriodSummary, ToolError, MAX_FIND_RESULTS, MAX_WEEKLY_VOLUME_WEEKS,
@@ -13,7 +21,13 @@ use effortline_core::toolset::{
 use serde::{Deserialize, Serialize};
 
 pub(super) const READ_TRAINING_DATA: &str = "read_training_data";
+pub(super) const SEARCH_CHAT_HISTORY: &str = "search_chat_history";
 const READ_DESCRIPTION: &str = include_str!("../prompts/chat-tool-read-training-data.md");
+const SEARCH_HISTORY_DESCRIPTION: &str =
+    include_str!("../prompts/chat-tool-search-chat-history.md");
+/// Per-turn budget on `search_chat_history` calls and serialized payload size.
+const MAX_HISTORY_SEARCH_CALLS: usize = 2;
+const MAX_HISTORY_RESPONSE_CHARS: usize = 1_400;
 /// Activities one full read lists. Small pages keep results within a small model's context.
 /// The most activities one read lists.
 const MAX_LIMIT: usize = 20;
@@ -297,19 +311,67 @@ impl ToolCallOutcome {
     }
 }
 
-/// The tool over one library, with the athlete's calendar.
+/// Closed, typed arguments for `search_chat_history`. No `limit` parameter is exposed to the model;
+/// Rust enforces bounded top-K retrieval (`MAX_SEARCH_LIMIT`) and newest-first ordering.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchChatHistoryArgs {
+    query: String,
+    #[serde(default)]
+    from_date: Option<String>,
+    #[serde(default)]
+    to_date: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HistorySearchResult {
+    hits: Vec<HistorySearchHitView>,
+    note: String,
+}
+
+#[derive(Serialize)]
+struct HistorySearchHitView {
+    event_id: String,
+    day: String,
+    speaker: &'static str,
+    excerpt: String,
+}
+
+/// The chat's tools over one library, with the athlete's calendar and per-turn history search budget.
 pub(super) struct LibraryTools<'a> {
     library: &'a ActivityLibrary,
     calendar: Calendar,
+    history_search_calls: usize,
 }
 
 impl<'a> LibraryTools<'a> {
+    #[cfg(test)]
     pub(super) fn new(library: &'a ActivityLibrary, calendar: Calendar) -> Self {
-        Self { library, calendar }
+        Self {
+            library,
+            calendar,
+            history_search_calls: 0,
+        }
+    }
+
+    pub(super) fn with_history_search_calls(
+        library: &'a ActivityLibrary,
+        calendar: Calendar,
+        history_search_calls: usize,
+    ) -> Self {
+        Self {
+            library,
+            calendar,
+            history_search_calls,
+        }
+    }
+
+    pub(super) fn history_search_calls(&self) -> usize {
+        self.history_search_calls
     }
 
     /// Run one tool by name with the model's JSON arguments.
-    pub(super) fn call(&self, name: &str, arguments: &str) -> ToolCallOutcome {
+    pub(super) fn call(&mut self, name: &str, arguments: &str) -> ToolCallOutcome {
         let result = match name {
             READ_TRAINING_DATA => {
                 parse::<ReadArgs>(arguments).and_then(|args| match args.request {
@@ -321,9 +383,110 @@ impl<'a> LibraryTools<'a> {
                     } => self.activity_detail(date.as_deref(), sport, start_time.as_deref()),
                 })
             }
+            SEARCH_CHAT_HISTORY => {
+                parse::<SearchChatHistoryArgs>(arguments).and_then(|args| self.search_history(args))
+            }
             _ => Err(format!("There is no tool named {name}.")),
         };
         result.unwrap_or_else(ToolCallOutcome::error)
+    }
+
+    fn search_history(&mut self, args: SearchChatHistoryArgs) -> Result<ToolCallOutcome, String> {
+        if self.history_search_calls >= MAX_HISTORY_SEARCH_CALLS {
+            return Err(format!(
+                "Chat history search limit reached ({MAX_HISTORY_SEARCH_CALLS} calls per turn). \
+                 Answer from the excerpts and facts already retrieved."
+            ));
+        }
+        let query = args.query.trim();
+        if query.is_empty() {
+            return Err("query must not be empty.".to_owned());
+        }
+        let from_date = args
+            .from_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|value| {
+                day(value, "from_date")?;
+                Ok::<String, String>(value.to_owned())
+            })
+            .transpose()?;
+        let to_date = args
+            .to_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|value| {
+                day(value, "to_date")?;
+                Ok::<String, String>(value.to_owned())
+            })
+            .transpose()?;
+
+        self.history_search_calls += 1;
+        let mut hits = self
+            .library
+            .search_conversation_history(&HistorySearchRequest {
+                query: query.to_owned(),
+                from_date,
+                to_date,
+                speaker: SpeakerFilter::Any,
+                limit: MAX_SEARCH_LIMIT,
+            })
+            .map_err(|_| "Chat history could not be searched right now.".to_owned())?;
+        // Present matching excerpts newest-first so current-state questions see latest facts first.
+        hits.sort_by(|a, b| {
+            b.day
+                .cmp(&a.day)
+                .then_with(|| b.turn_index.cmp(&a.turn_index))
+        });
+
+        const FOUND_NOTE: &str = "Dated excerpts from earlier eligible chat turns (newest first). \
+             Prefer the newest dated statement when earlier and later turns disagree.";
+        let mut views = Vec::new();
+        for hit in hits {
+            let speaker = match hit.speaker {
+                HistorySpeaker::Athlete => "athlete",
+                HistorySpeaker::Assistant => "assistant",
+            };
+            views.push(HistorySearchHitView {
+                event_id: hit.event_id,
+                day: hit.day,
+                speaker,
+                excerpt: hit.excerpt,
+            });
+            let candidate = HistorySearchResult {
+                hits: views
+                    .iter()
+                    .map(|v| HistorySearchHitView {
+                        event_id: v.event_id.clone(),
+                        day: v.day.clone(),
+                        speaker: v.speaker,
+                        excerpt: v.excerpt.clone(),
+                    })
+                    .collect(),
+                note: FOUND_NOTE.to_owned(),
+            };
+            let serialized = serde_json::to_string(&candidate).unwrap_or_default();
+            if serialized.chars().count() > MAX_HISTORY_RESPONSE_CHARS && views.len() > 1 {
+                views.pop();
+                break;
+            }
+        }
+
+        let note = if views.is_empty() {
+            "No matching earlier chat messages were found.".to_owned()
+        } else {
+            FOUND_NOTE.to_owned()
+        };
+        let text = serde_json::to_string(&HistorySearchResult { hits: views, note })
+            .map_err(|_| "Chat history results could not be formatted.".to_owned())?;
+        Ok(ToolCallOutcome {
+            ok: true,
+            text,
+            citations: Vec::new(),
+            measured: false,
+        })
     }
 
     fn activities(&self, request: &ActivitiesRequest) -> Result<ToolCallOutcome, String> {
@@ -681,8 +844,7 @@ fn parse_time(text: &str) -> Option<i64> {
     ((0..24).contains(&hours) && (0..60).contains(&minutes)).then_some(hours * 60 + minutes)
 }
 
-/// The model's one tool, in the format the chat template takes.
-pub(super) fn tools_json() -> String {
+fn read_training_data_tool_schema() -> serde_json::Value {
     // Order matters. llama.cpp's tool-call grammar writes the fields in the order listed here,
     // so they follow how a person states a question: what, when, which sport, how much.
     let sport = |description: &str| {
@@ -719,7 +881,7 @@ pub(super) fn tools_json() -> String {
         "required": ["kind", "date", "sport", "start_time"],
         "additionalProperties": false,
     });
-    serde_json::json!([{
+    serde_json::json!({
         "type": "function",
         "function": {
             "name": READ_TRAINING_DATA,
@@ -736,8 +898,53 @@ pub(super) fn tools_json() -> String {
                 "additionalProperties": false,
             },
         },
-    }])
+    })
+}
+
+fn search_chat_history_tool_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": SEARCH_CHAT_HISTORY,
+            "description": SEARCH_HISTORY_DESCRIPTION.trim(),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Short search keywords.",
+                    },
+                    "from_date": {
+                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
+                        "description": "Optional YYYY-MM-DD start date; omit unless named.",
+                    },
+                    "to_date": {
+                        "anyOf": [{"type": "null"}, {"type": "string", "pattern": DATE_PATTERN}],
+                        "description": "Optional YYYY-MM-DD end date; omit unless named.",
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": false,
+            },
+        },
+    })
+}
+
+/// The live chat's registered tools (`read_training_data` and `search_chat_history`), in the
+/// format the local and remote chat templates expect.
+pub(super) fn tools_json() -> String {
+    serde_json::json!([
+        read_training_data_tool_schema(),
+        search_chat_history_tool_schema(),
+    ])
     .to_string()
+}
+
+/// Legacy single-tool schema (`read_training_data` only), retained strictly for `#[cfg(test)]`
+/// historical `A_current` regression comparisons.
+#[cfg(test)]
+pub(super) fn training_data_only_tools_json() -> String {
+    serde_json::json!([read_training_data_tool_schema()]).to_string()
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -936,8 +1143,25 @@ mod tests {
 
         let tools: serde_json::Value = serde_json::from_str(&tools_json()).unwrap();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 1, "one tool");
+        assert_eq!(tools.len(), 2, "read_training_data and search_chat_history");
         assert_eq!(tools[0]["function"]["name"], READ_TRAINING_DATA);
+        assert_eq!(tools[1]["function"]["name"], SEARCH_CHAT_HISTORY);
+        // `search_chat_history` must be closed, typed, require only `query` (optional date filters),
+        // and expose no `limit`.
+        let search_params = &tools[1]["function"]["parameters"];
+        assert_eq!(search_params["additionalProperties"], false);
+        assert_eq!(search_params["required"], serde_json::json!(["query"]));
+        let search_props = search_params["properties"].as_object().unwrap();
+        assert!(!search_props.contains_key("limit"));
+        assert!(parse::<SearchChatHistoryArgs>(r#"{"query":"ankle injury"}"#).is_ok());
+        assert!(parse::<SearchChatHistoryArgs>(
+            r#"{"query":"ankle injury","from_date":null,"to_date":null}"#
+        )
+        .is_ok());
+        assert!(parse::<SearchChatHistoryArgs>(
+            r#"{"query":"ankle injury","from_date":null,"to_date":null,"limit":1}"#
+        )
+        .is_err());
         let kinds = tools[0]["function"]["parameters"]["properties"]["request"]["anyOf"]
             .as_array()
             .unwrap();

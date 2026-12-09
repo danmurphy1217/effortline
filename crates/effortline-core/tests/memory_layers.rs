@@ -1,6 +1,6 @@
 //! Real SQLCipher integration tests for the three-layer memory experiment (L2/L1/L0 + privacy).
 
-use effortline_core::conversation::{ConversationSummary, ConversationTurn, TurnReply};
+use effortline_core::conversation::{ConversationTurn, TurnReply};
 use effortline_core::library::{
     ActivityLibrary, LibraryError, LibrarySecret, LibrarySecretProvider, SecretUnavailable,
 };
@@ -149,12 +149,6 @@ fn clear_enforces_zero_leak_across_search_windows_summary_l0_and_relaunch() {
         ),
     ];
     library.append_conversation_turns(0, &turns).unwrap();
-    library
-        .save_conversation_summary(&ConversationSummary {
-            text: "Sees Dr. Evelyn Vance for propranolol 20mg.".into(),
-            turns_covered: 1,
-        })
-        .unwrap();
     library.rebuild_memory_search_index().unwrap();
     library
         .rebuild_l0_cache(
@@ -264,12 +258,6 @@ fn explicit_forget_blocks_suppressed_turn_in_search_adjacent_windows_summary_and
         turn("2026-02-26", "Easy run felt good.", "Keep it steady."),
     ];
     library.append_conversation_turns(0, &turns).unwrap();
-    library
-        .save_conversation_summary(&ConversationSummary {
-            text: "Cascade 50K, sertraline 50mg with Dr. Kowalski, oatmeal.".into(),
-            turns_covered: 3,
-        })
-        .unwrap();
     library.rebuild_memory_search_index().unwrap();
     let all_deltas = vec![
         FactDelta {
@@ -663,12 +651,6 @@ fn forget_handles_legacy_profile_and_echoed_turn_without_tombstones_and_document
         ),
     ];
     library.append_conversation_turns(0, &turns).unwrap();
-    library
-        .save_conversation_summary(&ConversationSummary {
-            text: "Cascade 50K; takes sertraline 50mg (Dr. Kowalski).".into(),
-            turns_covered: 3,
-        })
-        .unwrap();
     let rev = library.athlete_memory().unwrap().revision;
     library
         .save_athlete_memory(
@@ -1050,4 +1032,50 @@ fn stale_or_failed_l0_cache_renders_explicit_staleness_warning_and_clears_when_c
     assert!(fresh_view.starts_with("## Current athlete facts (source-linked cache)"));
     assert!(!fresh_view.contains("STALE"));
     assert!(fresh_view.contains("Harbor Bridge Marathon"));
+}
+
+#[test]
+fn production_l0_prompt_keeps_stale_banner_visible_with_max_length_pinned_notes() {
+    let dir = tempdir().unwrap();
+    let mut library = ActivityLibrary::open(dir.path(), &TestSecret(20)).unwrap();
+    library
+        .append_conversation_turns(
+            0,
+            &[
+                turn(
+                    "2025-11-05",
+                    "My spring goal is Cedar Valley Half Marathon on April 12.",
+                    "Noted.",
+                ),
+                turn(
+                    "2026-02-01",
+                    "Actually I switched to Harbor Bridge Marathon on May 24.",
+                    "Updated.",
+                ),
+            ],
+        )
+        .unwrap();
+    let long_notes = "Long athlete note line. ".repeat(62);
+    let rev = library.athlete_memory().unwrap().revision;
+    library.save_athlete_memory(&long_notes, rev).unwrap();
+    library
+        .apply_l0_projection_batch(
+            &[FactDelta {
+                slot: FactSlot::ActiveGoal,
+                fact_key: "goal_race".into(),
+                action: FactDeltaAction::Set,
+                value: "Cedar Valley Half Marathon on April 12".into(),
+                source_turn_index: 0,
+                effective_date: "2025-11-05".into(),
+            }],
+            1,
+        )
+        .unwrap();
+
+    let rendered = library.render_production_l0_prompt(true).unwrap();
+    assert!(
+        rendered.contains("STALE"),
+        "STALE warning must stay visible even alongside near-max pinned notes:\n{rendered}"
+    );
+    assert!(rendered.contains("Cedar Valley Half Marathon"));
 }
