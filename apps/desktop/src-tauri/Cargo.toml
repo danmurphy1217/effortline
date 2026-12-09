@@ -42,4 +42,6 @@ block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
 
 [dev-dependencies]
+memlayers = { path = "../../../crates/memlayers" }
+memlayers-decision-fixture = { path = "../../../crates/memlayers-decision-fixture" }
 tempfile = "3.27.0"

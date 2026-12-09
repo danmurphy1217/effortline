@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/effortline-core", "apps/desktop/src-tauri"]
+members = ["crates/memlayers", "crates/memlayers-decision-fixture", "crates/effortline-core", "apps/desktop/src-tauri"]
 default-members = ["crates/effortline-core"]
 resolver = "2"
 

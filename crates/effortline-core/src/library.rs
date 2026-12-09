@@ -980,7 +980,7 @@ impl ActivityLibrary {
     /// external-content FTS5 (L1), and materialized hot-cache (L0) tables inside the existing
     /// SQLCipher library without changing `SCHEMA_VERSION` or production defaults.
     pub fn ensure_memory_layers(&mut self) -> Result<(), LibraryError> {
-        memory_layers::ensure_schema(&mut self.database)
+        memory_layers::ensure_schema(&self.database)
     }
 
     /// Persisted cursor and eligibility watermark for the three-layer memory experiment.

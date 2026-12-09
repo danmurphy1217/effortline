@@ -1,0 +1,16 @@
+[package]
+name = "memlayers-decision-fixture"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Minimal project-decision assistant adapter proving memlayers plugs into a separate domain with its own schema and policies"
+
+[dependencies]
+memlayers = { path = "../memlayers" }
+rusqlite = { version = "0.40.2", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151" }
+
+[dev-dependencies]
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+tempfile = "3.27.0"

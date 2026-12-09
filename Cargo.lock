@@ -866,6 +866,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "hkdf",
+ "memlayers",
  "rusqlite",
  "sha2",
  "tempfile",
@@ -883,6 +884,8 @@ dependencies = [
  "getrandom 0.4.3",
  "llama-cpp-4",
  "md-5",
+ "memlayers",
+ "memlayers-decision-fixture",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
@@ -2152,6 +2155,27 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memlayers"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "memlayers-decision-fixture"
+version = "0.1.0"
+dependencies = [
+ "memlayers",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "memoffset"
