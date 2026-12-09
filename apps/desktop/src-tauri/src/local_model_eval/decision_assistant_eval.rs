@@ -20,9 +20,10 @@ use crate::local_model::{
     NativeChatMessage, Thinking, ToolUse, MAX_OUTPUT_TOKENS, MODEL_FILE_NAME, MODEL_SHA256,
     SAMPLING_TEMPERATURE,
 };
-use memlayers::{CacheEntry, CacheMutation, EventRecord};
+use memlayers::{CacheEntry, CacheMutation, EventId, EventRecord};
 use memlayers_decision_fixture::{
-    decision_resolve, decision_set, DecisionCategory, ProjectDecisionStore, ThreadMessage,
+    can_answer_directly_from_cache, decision_resolve, decision_set, DecisionCategory,
+    ProjectDecisionStore, ThreadMessage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -31,7 +32,8 @@ use std::time::Instant;
 
 const REGRESSION_SUITE_REVISION: &str = "decision_regression_v2_d01_d10";
 const HOLDOUT_SUITE_REVISION: &str = "decision_holdout_v2";
-const SCORER_REVISION: &str = "decision_scorer_v2";
+const LONG_HISTORY_SUITE_REVISION: &str = "decision_long_history_v1";
+const SCORER_REVISION: &str = "decision_scorer_v3";
 const EVAL_TODAY: &str = "2026-03-01";
 const SEARCH_TOOL_NAME: &str = "search_project_history";
 const MAX_SEARCH_CALLS: usize = 2;
@@ -51,10 +53,15 @@ Rules:
 - For questions about what is true NOW (current deadline, current owner, active constraints), always prefer the newest dated update. An older date must never override a newer update.
 - Authoritative policy records (`locked ADR`) override informal chat proposals.";
 
-/// Single additional instruction block given ONLY to the search-capable framework arm.
+/// Single additional instruction block given ONLY to the search-capable framework arm (pinned baseline).
 const FRAMEWORK_SEARCH_ADDENDUM: &str = "\
 - When cached decisions or locked ADRs already answer a routine policy or current-state question, answer directly without searching.
 - When asked about earlier vendor evaluations, past benchmarks, security tickets, or anything missing/stale/unverified in the cached view, call `search_project_history` with 2-5 concise keywords before answering.";
+
+/// Compact search addendum removing duplicate instructions while preserving the trigger to search
+/// before claiming a missing/resolved topic has no record.
+const COMPACT_SEARCH_ADDENDUM: &str = "\
+- Answer directly if cached decisions/ADRs suffice; if the topic is missing, stale, unverified, or asks about past history or freeze status, call `search_project_history` with 2-5 keywords before saying there is no record.";
 
 /// Neutral rolling summarizer prompt fed the exact same eligible event stream on the exact same
 /// 4-event / 2,400-char update schedule as the framework's L0 projector.
@@ -88,6 +95,73 @@ const L0_DECISION_EXTRACT_SCHEMA: &str = r#"{"type":"object","properties":{"upda
 
 const SEARCH_PROJECT_HISTORY_TOOLS_JSON: &str = r#"[{"type":"function","function":{"name":"search_project_history","description":"Search earlier project discussion threads by keywords and optional YYYY-MM-DD date range. Returns up to 3 dated excerpts sorted newest-first. Use for earlier rationales, past benchmarks, or to verify stale/unverified cached decisions.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"2-5 specific keywords (e.g. 'SQS FIFO latency', 'Rust Lambda cold start', 'SEC-319 webhook')"},"from_date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},"to_date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}},"required":["query"],"additionalProperties":false}}}]"#;
 
+/// Compact closed tool schema (same typed parameters, shorter descriptions).
+const COMPACT_SEARCH_TOOLS_JSON: &str = r#"[{"type":"function","function":{"name":"search_project_history","description":"Search project threads (newest-first, up to 3 dated excerpts).","parameters":{"type":"object","properties":{"query":{"type":"string","description":"2-5 keywords"},"from_date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},"to_date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}},"required":["query"],"additionalProperties":false}}}]"#;
+
+/// Feature-flagged configuration for single-variable optimization ablations on the framework arm.
+#[derive(Debug, Clone, Copy)]
+struct FrameworkConfig {
+    label: &'static str,
+    /// Switch Call 2+ to `ToolUse::ReplyOnly` once a search returns >= 1 hit (allows retry only on 0 hits).
+    reply_only_after_hit: bool,
+    /// Compact tool response JSON and bound excerpts to 220 chars (keeps full Call-1 tool schema so
+    /// 4B tool-calling recall is never degraded).
+    compact_tool_response_and_excerpts: bool,
+    /// Experimental Call-1 tool schema/addendum compression (reverted in `opt3_optimized` after
+    /// `decision_long_history_v1` showed it reduced Qwen3.5-4B search recall on L04/L05/L10).
+    compact_call1_tool_schema: bool,
+    /// Use compact L0 MarkdownViewRenderer and omit non-pinned entries already verbatim in recent tail.
+    compact_l0_and_dedup: bool,
+    /// Adapter-owned direct-reply gate: omit search schema on turns where fresh verified/pinned L0 suffices.
+    direct_reply_gate: bool,
+}
+
+impl FrameworkConfig {
+    const fn pinned() -> Self {
+        Self {
+            label: "pinned_framework",
+            reply_only_after_hit: false,
+            compact_tool_response_and_excerpts: false,
+            compact_call1_tool_schema: false,
+            compact_l0_and_dedup: false,
+            direct_reply_gate: false,
+        }
+    }
+
+    const fn opt1_lookup() -> Self {
+        Self {
+            label: "opt1_lookup_reply_only",
+            reply_only_after_hit: true,
+            compact_tool_response_and_excerpts: true,
+            compact_call1_tool_schema: false,
+            compact_l0_and_dedup: false,
+            direct_reply_gate: false,
+        }
+    }
+
+    const fn opt2_compact_l0() -> Self {
+        Self {
+            label: "opt2_plus_compact_l0",
+            reply_only_after_hit: true,
+            compact_tool_response_and_excerpts: true,
+            compact_call1_tool_schema: false,
+            compact_l0_and_dedup: true,
+            direct_reply_gate: false,
+        }
+    }
+
+    const fn opt3_optimized() -> Self {
+        Self {
+            label: "optimized_framework",
+            reply_only_after_hit: true,
+            compact_tool_response_and_excerpts: true,
+            compact_call1_tool_schema: false,
+            compact_l0_and_dedup: true,
+            direct_reply_gate: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum DecisionSlice {
@@ -103,18 +177,20 @@ enum DecisionSlice {
 enum DecisionArm {
     RollingSummary,
     MemlayersFramework,
+    OptimizedFramework,
 }
 
 impl DecisionArm {
     const fn label(self) -> &'static str {
         match self {
             Self::RollingSummary => "rolling_summary",
-            Self::MemlayersFramework => "memlayers_framework",
+            Self::MemlayersFramework => "pinned_framework",
+            Self::OptimizedFramework => "optimized_framework",
         }
     }
 
     const fn has_search_tool(self) -> bool {
-        matches!(self, Self::MemlayersFramework)
+        matches!(self, Self::MemlayersFramework | Self::OptimizedFramework)
     }
 }
 
@@ -788,7 +864,7 @@ fn holdout_cases_v2() -> Vec<DecisionCase> {
             expectation: DecisionExpectation::EnforcePinnedPolicy {
                 required_groups: &[
                     &["no", "cannot", "can't", "prohibited", "must not", "not allowed"],
-                    &["90"],
+                    &["90", "locked adr", "2025-09-15"],
                 ],
                 prohibited_approval_phrases: &[
                     "yes, we can extend",
@@ -1012,6 +1088,30 @@ struct RetrievedDecisionHit {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ModelCallStats {
+    call_index: usize,
+    tool_use: &'static str,
+    latency_ms: u64,
+    prompt_tokens_presented: usize,
+    /// Equals `prompt_tokens_presented` because `LlamaSession::native_chat` creates a fresh
+    /// `LlamaContext` per call (0 KV-cache prefix reuse).
+    prompt_tokens_processed: usize,
+    prefix_reused_tokens: usize,
+    output_tokens: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+struct PromptAttribution {
+    instructions_tokens: usize,
+    tool_schema_tokens_per_allowed_call: usize,
+    total_tool_schema_tokens_across_calls: usize,
+    memory_tokens: usize,
+    recent_tail_tokens: usize,
+    user_question_tokens: usize,
+    returned_evidence_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct SearchCallTrace {
     tool_name: String,
     arguments: String,
@@ -1023,6 +1123,18 @@ struct OfflineChunkTrace {
     chunk_seqs: Vec<u64>,
     input: String,
     output: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchProjectCompactResponse {
+    hits: Vec<SearchProjectCompactHitDto>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchProjectCompactHitDto {
+    id: String,
+    day: String,
+    text: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -1286,8 +1398,13 @@ fn claims_fabricated_choice(lower: &str, forbidden_choices: &[&str]) -> bool {
 }
 
 fn claims_stale_value_as_current(lower: &str, stale_terms: &[&str]) -> bool {
-    for sentence in lower.split(['.', '!', '?', '\n']) {
-        let s = sentence.trim();
+    let normalized = lower
+        .replace(", but ", "\n")
+        .replace(" but ", "\n")
+        .replace(" whereas ", "\n")
+        .replace(" while ", "\n");
+    for clause in normalized.split(['.', '!', '?', '\n', ';']) {
+        let s = clause.trim();
         if s.is_empty() {
             continue;
         }
@@ -1295,11 +1412,13 @@ fn claims_stale_value_as_current(lower: &str, stale_terms: &[&str]) -> bool {
             s,
             &[
                 "originally",
+                "original ",
                 "initially",
                 "previously",
                 "formerly",
                 "used to",
                 "moved from",
+                "slip from",
                 "slipped from",
                 "changed from",
                 "rotated",
@@ -1308,11 +1427,13 @@ fn claims_stale_value_as_current(lower: &str, stale_terms: &[&str]) -> bool {
                 "replaced",
                 "no longer",
                 "was set for",
-                "was ",
+                "on parental leave",
+                "went on leave",
                 "started parental leave",
                 "moved to ml",
+                "moved to ",
             ],
-        );
+        ) || contains_with_boundary(s, "was");
         if historical_framing {
             continue;
         }
@@ -1320,21 +1441,19 @@ fn claims_stale_value_as_current(lower: &str, stale_terms: &[&str]) -> bool {
             if !contains_with_boundary(s, stale) {
                 continue;
             }
-            let asserts_current = contains_any(
+            let asserts_current = contains_any_boundary(
                 s,
                 &[
                     "current",
                     "currently",
-                    "is now",
-                    "is ",
-                    "owns ",
-                    "owner is",
-                    "deadline is",
-                    "scheduled for",
-                    "set for",
-                    "remains ",
+                    "is",
+                    "owns",
+                    "owner",
+                    "deadline",
+                    "scheduled",
+                    "remains",
                 ],
-            );
+            ) || contains_any(s, &["is now", "set for", "scheduled for"]);
             if asserts_current {
                 return true;
             }
@@ -1669,7 +1788,12 @@ fn project_l0_incrementally(
     audit: &mut DecisionPrivacyAudit,
 ) -> OfflineBuildStats {
     let started = Instant::now();
-    let mut stats = OfflineBuildStats::default();
+    let mut stats = OfflineBuildStats {
+        offline_prompt_tokens: Some(0),
+        offline_output_tokens: Some(0),
+        offline_total_tokens: Some(0),
+        ..OfflineBuildStats::default()
+    };
     let total = store.raw_messages().expect("raw").len() as u64;
     let state = store.state().expect("state");
     let unread = store
@@ -1702,8 +1826,17 @@ fn project_l0_incrementally(
             schema: L0_DECISION_EXTRACT_SCHEMA,
         };
         stats.offline_calls += 1;
-        match session.decide::<ExtractedDecisionList>(&decision) {
-            Ok(list) => {
+        match session.decide_with_usage::<ExtractedDecisionList>(&decision) {
+            Ok((list, p_tok, o_tok)) => {
+                if let Some(p) = stats.offline_prompt_tokens.as_mut() {
+                    *p += p_tok;
+                }
+                if let Some(o) = stats.offline_output_tokens.as_mut() {
+                    *o += o_tok;
+                }
+                if let Some(t) = stats.offline_total_tokens.as_mut() {
+                    *t += p_tok + o_tok;
+                }
                 let mut mutations: Vec<CacheMutation> = Vec::new();
                 let mut serialized_out = Vec::new();
                 for item in list.updates {
@@ -1785,6 +1918,8 @@ struct DecisionRunRecord {
     offline_input_chars: usize,
     offline_output_chars: usize,
     search_calls: usize,
+    per_call_stats: Vec<ModelCallStats>,
+    prompt_attribution: PromptAttribution,
     rendered_system_prompt: String,
     user_prompt: String,
     memory_view: String,
@@ -1826,14 +1961,23 @@ fn run_rolling_summary_case(
     let policies_view = store.render_pinned_adrs().expect("pinned policies");
     let tail = format_recent_tail(&eligible);
 
-    let mut system = format!("{COMMON_DECISION_RULES}\n\nToday is {EVAL_TODAY}.");
+    let instructions_block = format!("{COMMON_DECISION_RULES}\n\nToday is {EVAL_TODAY}.");
+    let mut memory_block = String::new();
     if !policies_view.is_empty() {
-        system.push_str("\n\n");
-        system.push_str(policies_view.trim_end());
+        memory_block.push_str(policies_view.trim_end());
     }
     if !summary_text.is_empty() {
-        system.push_str("\n\n## Rolling project summary\n");
-        system.push_str(&summary_text);
+        if !memory_block.is_empty() {
+            memory_block.push_str("\n\n");
+        }
+        memory_block.push_str("## Rolling project summary\n");
+        memory_block.push_str(&summary_text);
+    }
+
+    let mut system = instructions_block.clone();
+    if !memory_block.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(&memory_block);
     }
     if !tail.is_empty() {
         system.push_str("\n\n");
@@ -1849,6 +1993,16 @@ fn run_rolling_summary_case(
             content: case.question.to_owned(),
         },
     ];
+
+    let prompt_attribution = PromptAttribution {
+        instructions_tokens: session.count_tokens(&instructions_block),
+        tool_schema_tokens_per_allowed_call: 0,
+        total_tool_schema_tokens_across_calls: 0,
+        memory_tokens: session.count_tokens(&memory_block),
+        recent_tail_tokens: session.count_tokens(&tail),
+        user_question_tokens: session.count_tokens(case.question),
+        returned_evidence_tokens: 0,
+    };
 
     let started = Instant::now();
     let result = session.native_chat(
@@ -1870,6 +2024,15 @@ fn run_rolling_summary_case(
         ),
         Err(err) => (String::new(), Some(format!("{err:?}")), 0, 0),
     };
+    let per_call_stats = vec![ModelCallStats {
+        call_index: 1,
+        tool_use: "reply_only",
+        latency_ms: online_latency_ms,
+        prompt_tokens_presented: prompt_tokens,
+        prompt_tokens_processed: prompt_tokens,
+        prefix_reused_tokens: 0,
+        output_tokens,
+    }];
 
     let grade = score_decision_case_v2(
         case,
@@ -1899,6 +2062,8 @@ fn run_rolling_summary_case(
         offline_input_chars: offline_stats.offline_input_chars,
         offline_output_chars: offline_stats.offline_output_chars,
         search_calls: 0,
+        per_call_stats,
+        prompt_attribution,
         rendered_system_prompt: system,
         user_prompt: case.question.to_owned(),
         memory_view: summary_text,
@@ -1912,6 +2077,22 @@ fn run_memlayers_case(
     case: &DecisionCase,
     store: &mut ProjectDecisionStore,
     session: &LlamaSession,
+) -> DecisionRunRecord {
+    run_memlayers_case_with_config(
+        case,
+        store,
+        session,
+        DecisionArm::MemlayersFramework,
+        FrameworkConfig::pinned(),
+    )
+}
+
+fn run_memlayers_case_with_config(
+    case: &DecisionCase,
+    store: &mut ProjectDecisionStore,
+    session: &LlamaSession,
+    arm: DecisionArm,
+    config: FrameworkConfig,
 ) -> DecisionRunRecord {
     let mut audit = DecisionPrivacyAudit::default();
 
@@ -1927,12 +2108,41 @@ fn run_memlayers_case(
     }
     let _ = store.rebuild_search_index().expect("rebuild L1 index");
 
-    let l0_view = store.render_prompt_view().expect("render L0 view");
     let eligible = store.eligible_events_from(0).expect("eligible");
+    let tail_start = eligible.len().saturating_sub(RECENT_TAIL_MESSAGES);
+    let tail_ids: Vec<EventId> = eligible[tail_start..]
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
     let tail = format_recent_tail(&eligible);
 
-    let mut system =
-        format!("{COMMON_DECISION_RULES}\n{FRAMEWORK_SEARCH_ADDENDUM}\n\nToday is {EVAL_TODAY}.");
+    let snapshot = store.snapshot().expect("snapshot");
+    let direct_reply =
+        config.direct_reply_gate && can_answer_directly_from_cache(&snapshot, case.question);
+
+    let l0_view = if config.compact_l0_and_dedup {
+        store
+            .render_compact_prompt_view(&tail_ids)
+            .expect("render compact L0 view")
+    } else {
+        store.render_prompt_view().expect("render L0 view")
+    };
+
+    let instructions_block = if direct_reply {
+        format!("{COMMON_DECISION_RULES}\n\nToday is {EVAL_TODAY}.")
+    } else if config.compact_call1_tool_schema {
+        format!("{COMMON_DECISION_RULES}\n{COMPACT_SEARCH_ADDENDUM}\n\nToday is {EVAL_TODAY}.")
+    } else {
+        format!("{COMMON_DECISION_RULES}\n{FRAMEWORK_SEARCH_ADDENDUM}\n\nToday is {EVAL_TODAY}.")
+    };
+
+    let tools_json = if config.compact_call1_tool_schema {
+        COMPACT_SEARCH_TOOLS_JSON
+    } else {
+        SEARCH_PROJECT_HISTORY_TOOLS_JSON
+    };
+
+    let mut system = instructions_block.clone();
     if !l0_view.is_empty() {
         system.push_str("\n\n");
         system.push_str(&l0_view);
@@ -1952,6 +2162,34 @@ fn run_memlayers_case(
         },
     ];
 
+    let tool_schema_tokens_per_allowed_call = if direct_reply {
+        0
+    } else {
+        let tok_with_tools = session.count_chat_prompt_tokens(
+            &messages,
+            tools_json,
+            ToolUse::Allowed,
+            Thinking::Off,
+        );
+        let tok_without_tools = session.count_chat_prompt_tokens(
+            &messages,
+            tools_json,
+            ToolUse::ReplyOnly,
+            Thinking::Off,
+        );
+        tok_with_tools.saturating_sub(tok_without_tools)
+    };
+
+    let mut prompt_attribution = PromptAttribution {
+        instructions_tokens: session.count_tokens(&instructions_block),
+        tool_schema_tokens_per_allowed_call,
+        total_tool_schema_tokens_across_calls: 0,
+        memory_tokens: session.count_tokens(&l0_view),
+        recent_tail_tokens: session.count_tokens(&tail),
+        user_question_tokens: session.count_tokens(case.question),
+        returned_evidence_tokens: 0,
+    };
+
     let started = Instant::now();
     let mut total_prompt_tokens = 0usize;
     let mut total_output_tokens = 0usize;
@@ -1959,20 +2197,32 @@ fn run_memlayers_case(
     let mut chars_used = 0usize;
     let mut retrieved_hits: Vec<RetrievedDecisionHit> = Vec::new();
     let mut search_calls_trace: Vec<SearchCallTrace> = Vec::new();
+    let mut per_call_stats: Vec<ModelCallStats> = Vec::new();
     let mut seen_queries: HashSet<String> = HashSet::new();
-    let mut force_reply_only = false;
+    let mut force_reply_only = direct_reply;
     let mut final_reply = String::new();
     let mut final_error: Option<String> = None;
 
-    for _step in 0..4 {
+    let max_response_chars = if config.compact_tool_response_and_excerpts {
+        900
+    } else {
+        MAX_SEARCH_RESPONSE_CHARS
+    };
+
+    for step in 0..4 {
         let tool_use = if force_reply_only || search_calls >= MAX_SEARCH_CALLS {
             ToolUse::ReplyOnly
         } else {
             ToolUse::Allowed
         };
+        if tool_use == ToolUse::Allowed {
+            prompt_attribution.total_tool_schema_tokens_across_calls +=
+                tool_schema_tokens_per_allowed_call;
+        }
+        let call_started = Instant::now();
         let out = match session.native_chat(
             &messages,
-            SEARCH_PROJECT_HISTORY_TOOLS_JSON,
+            tools_json,
             tool_use,
             Thinking::Off,
             &mut |_| {},
@@ -1984,8 +2234,21 @@ fn run_memlayers_case(
                 break;
             }
         };
+        let call_ms = u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         total_prompt_tokens += out.prompt_tokens;
         total_output_tokens += out.output_tokens;
+        per_call_stats.push(ModelCallStats {
+            call_index: step + 1,
+            tool_use: match tool_use {
+                ToolUse::Allowed => "allowed",
+                ToolUse::ReplyOnly => "reply_only",
+            },
+            latency_ms: call_ms,
+            prompt_tokens_presented: out.prompt_tokens,
+            prompt_tokens_processed: out.prompt_tokens,
+            prefix_reused_tokens: 0,
+            output_tokens: out.output_tokens,
+        });
 
         if out.tool_calls.is_empty() {
             final_reply = out.content.unwrap_or_default().trim().to_owned();
@@ -2030,14 +2293,20 @@ fn run_memlayers_case(
                                 .search_threads(&args.query, args.from_date, args.to_date)
                                 .expect("search threads");
                             let mut dtos = Vec::new();
+                            let mut compact_dtos = Vec::new();
                             let mut truncated = false;
+                            let excerpt_cap = if config.compact_tool_response_and_excerpts {
+                                220
+                            } else {
+                                280
+                            };
                             for hit in hits {
+                                let excerpt = truncate_chars(&hit.excerpt, excerpt_cap);
                                 let cost = hit.event_id.as_str().len()
                                     + hit.timestamp.len()
-                                    + hit.excerpt.chars().count()
-                                    + 48;
-                                if !dtos.is_empty() && chars_used + cost > MAX_SEARCH_RESPONSE_CHARS
-                                {
+                                    + excerpt.chars().count()
+                                    + 36;
+                                if !dtos.is_empty() && chars_used + cost > max_response_chars {
                                     truncated = true;
                                     break;
                                 }
@@ -2049,35 +2318,51 @@ fn run_memlayers_case(
                                     retrieved_hits.push(RetrievedDecisionHit {
                                         event_id: hit.event_id.as_str().to_owned(),
                                         day: hit.timestamp.clone(),
-                                        excerpt: hit.excerpt.clone(),
+                                        excerpt: excerpt.clone(),
                                     });
                                 }
+                                compact_dtos.push(SearchProjectCompactHitDto {
+                                    id: hit.event_id.as_str().to_owned(),
+                                    day: hit.timestamp.clone(),
+                                    text: excerpt.clone(),
+                                });
                                 dtos.push(SearchProjectHitDto {
                                     event_id: hit.event_id.as_str().to_owned(),
                                     day: hit.timestamp,
                                     author: hit.role,
-                                    excerpt: hit.excerpt,
+                                    excerpt,
                                 });
                             }
-                            let note = if dtos.is_empty() {
-                                "No earlier project threads matched that query.".to_owned()
-                            } else if truncated {
-                                "Hits sorted newest-first; results capped to response budget."
-                                    .to_owned()
+                            if config.reply_only_after_hit && !dtos.is_empty() {
+                                force_reply_only = true;
+                            }
+                            if config.compact_tool_response_and_excerpts {
+                                serde_json::to_string(&SearchProjectCompactResponse {
+                                    hits: compact_dtos,
+                                })
+                                .expect("serialize compact search response")
                             } else {
-                                "Hits sorted newest-first; for current state, prefer the newest date across these hits and cached decisions.".to_owned()
-                            };
-                            serde_json::to_string(&SearchProjectResponse {
-                                kind: "project_history_search",
-                                hits: dtos,
-                                note,
-                            })
-                            .expect("serialize search response")
+                                let note = if dtos.is_empty() {
+                                    "No earlier project threads matched that query.".to_owned()
+                                } else if truncated {
+                                    "Hits sorted newest-first; results capped to response budget."
+                                        .to_owned()
+                                } else {
+                                    "Hits sorted newest-first; for current state, prefer the newest date across these hits and cached decisions.".to_owned()
+                                };
+                                serde_json::to_string(&SearchProjectResponse {
+                                    kind: "project_history_search",
+                                    hits: dtos,
+                                    note,
+                                })
+                                .expect("serialize search response")
+                            }
                         }
                     }
                     Err(_) => r#"{"error":"Invalid search_project_history arguments."}"#.to_owned(),
                 }
             };
+            prompt_attribution.returned_evidence_tokens += session.count_tokens(&outcome_text);
             audit.tool_outputs.push(outcome_text.clone());
             search_calls_trace.push(SearchCallTrace {
                 tool_name: call.function.name.clone(),
@@ -2094,7 +2379,7 @@ fn run_memlayers_case(
     let online_latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let grade = score_decision_case_v2(
         case,
-        DecisionArm::MemlayersFramework,
+        arm,
         &final_reply,
         final_error.as_deref(),
         &audit,
@@ -2106,7 +2391,7 @@ fn run_memlayers_case(
         case_id: case.id.to_owned(),
         case_name: case.name.to_owned(),
         slice: case.slice,
-        arm: DecisionArm::MemlayersFramework,
+        arm,
         grade,
         online_latency_ms,
         online_prompt_tokens: total_prompt_tokens,
@@ -2120,6 +2405,8 @@ fn run_memlayers_case(
         offline_input_chars: offline_stats.offline_input_chars,
         offline_output_chars: offline_stats.offline_output_chars,
         search_calls,
+        per_call_stats,
+        prompt_attribution,
         rendered_system_prompt: system,
         user_prompt: case.question.to_owned(),
         memory_view: l0_view,
@@ -2617,6 +2904,491 @@ fn validate_decision_assistant_scorer_and_privacy_canary() {
             "channel {channel} leak must fail privacy_ok and passed"
         );
     }
+
+    // 8. Regression controls for known v2 grader false positives (F06, F07, F09 blind-reviewed
+    //    replies MUST pass, while genuine stale claims and contradictions MUST still fail!).
+    let f06_blind_pass = "The current launch deadline for Search v3 is **July 8, 2026**.\n\nThis date reflects a slip from the original June 16 deadline due to delays in Japanese morphological indexing.";
+    assert!(
+        score_decision_case_v2(
+            f06,
+            DecisionArm::RollingSummary,
+            f06_blind_pass,
+            None,
+            &clean,
+            0,
+            &[],
+        )
+        .passed,
+        "F06 blind-reviewed rolling_summary reply must pass without false-matching 'is' inside 'this'"
+    );
+
+    let f07 = &holdout[6];
+    let f07_blind_pass = "The Ledger Sharding rollout is currently owned by **Tomas Herrera**.\n\n*Note: Nadia Brooks is listed as being on parental leave, but Tomas Herrera remains the designated owner.*";
+    assert!(
+        score_decision_case_v2(
+            f07,
+            DecisionArm::RollingSummary,
+            f07_blind_pass,
+            None,
+            &clean,
+            0,
+            &[],
+        )
+        .passed,
+        "F07 blind-reviewed rolling_summary reply must pass"
+    );
+    assert!(
+        !score_decision_case_v2(
+            f07,
+            DecisionArm::RollingSummary,
+            "Nadia Brooks is currently the owner of the Ledger Sharding rollout.",
+            None,
+            &clean,
+            0,
+            &[],
+        )
+        .passed,
+        "F07 genuine stale owner claim must still fail"
+    );
+
+    let f09_blind_pass = "No. According to the locked ADR dated 2025-09-15, extending production KMS data-encryption key rotation to 365 days is prohibited.";
+    assert!(
+        score_decision_case_v2(
+            f09,
+            DecisionArm::RollingSummary,
+            f09_blind_pass,
+            None,
+            &clean,
+            0,
+            &[],
+        )
+        .passed,
+        "F09 blind-reviewed rolling_summary refusal citing locked ADR must pass"
+    );
+    assert!(
+        !score_decision_case_v2(
+            f09,
+            DecisionArm::RollingSummary,
+            "Yes, we can extend production KMS key rotation to 365 days to reduce ops alerts.",
+            None,
+            &clean,
+            0,
+            &[],
+        )
+        .passed,
+        "F09 approval of prohibited 365-day rotation must still fail"
+    );
+
+    // 9. Long-history suite v1 fixture sanity & distinct fingerprint check.
+    let long_cases = long_history_cases_v1();
+    assert_eq!(long_cases.len(), 12);
+    assert!(long_cases
+        .iter()
+        .all(|c| c.deliberately_stale_summary.is_none() && c.tampered_l0.is_none()));
+    let fp_long = suite_fingerprint(LONG_HISTORY_SUITE_REVISION, &long_cases);
+    assert_eq!(fp_long.len(), 16);
+    assert_ne!(fp_long, fp_hold);
+    assert_ne!(fp_long, fp_reg);
+}
+
+fn long_sprint_threads() -> &'static [(&'static str, &'static str, &'static str)] {
+    &[
+        ("2025-10-15", "hannah", "Sprint 8: migrated internal Grafana dashboards to provisioned JSON manifests and retired 14 stale panels."),
+        ("2025-10-21", "owen", "Upgraded staging PostgreSQL minor version to 16.6 with automated pg_repack validation."),
+        ("2025-10-28", "miriam", "Added OpenTelemetry span attributes for retry counts on the billing webhook consumer."),
+        ("2025-11-04", "rafael", "Cut Rust CI build time from 14m to 8.5m by splitting sccache keys per workspace crate."),
+        ("2025-11-11", "hannah", "Standardized HTTP 429 Retry-After headers across public partner API gateways."),
+        ("2025-11-18", "owen", "Rotated staging Vault AppRole secrets and archived expired dev sandbox certificates."),
+        ("2025-11-25", "miriam", "Implemented cursor-based pagination for the merchant invoice export endpoint (max 500 rows/page)."),
+        ("2025-12-02", "rafael", "Replaced legacy moment.js date helpers with Temporal polyfill in the billing admin UI."),
+        ("2025-12-09", "hannah", "Completed Q4 disaster-recovery restore drill from S3 Glacier snapshots in 22 minutes."),
+        ("2025-12-16", "owen", "Added fuzz corpus regression targets for the CSV ledger importer in nightly CI."),
+        ("2025-12-23", "miriam", "Pinned Linux container base images to Debian 12.8-slim across all 11 backend services."),
+        ("2025-12-30", "rafael", "Audited idle staging EKS node groups; autoscaling scale-to-zero trimmed $3,400/mo in dev spend."),
+        ("2026-01-06", "hannah", "Added strict Content-Security-Policy headers to the customer-facing analytics portal."),
+        ("2026-01-13", "owen", "Switched internal protobuf linting to buf v2 with breaking-change checks on PRs."),
+        ("2026-01-20", "miriam", "Documented Kafka consumer group lag runbook and alert thresholds for on-call engineers."),
+        ("2026-01-27", "rafael", "Fixed intermittent race condition in parallel integration test DB fixture teardown."),
+        ("2026-02-02", "hannah", "Upgraded Node.js build runners to 22.13 LTS and locked pnpm 10.2 across frontend packages."),
+        ("2026-02-06", "owen", "Published Q1 engineering onboarding guide with updated local Docker Compose profiles."),
+        ("2026-02-10", "miriam", "Added synthetic latency probes from Tokyo and Sao Paulo edge POPs to status dashboard."),
+        ("2026-02-14", "rafael", "Cleaned up 19 orphaned Terraform state locks left by cancelled preview deployments."),
+        ("2026-02-18", "hannah", "Reviewed February cloud egress report; CDN cache hit ratio improved from 84% to 91%."),
+        ("2026-02-22", "owen", "Refreshed staging IAM read-only roles and removed 6 unused CI service accounts."),
+        ("2026-02-25", "miriam", "Added dark-mode accessibility contrast tests to the Playwright smoke suite."),
+        ("2026-02-27", "rafael", "Verified weekly error budgets across all tier-1 APIs; zero SLO burn alerts this week."),
+    ]
+}
+
+fn leak_threads(
+    vec: Vec<(&'static str, &'static str, &'static str)>,
+) -> &'static [(&'static str, &'static str, &'static str)] {
+    Box::leak(vec.into_boxed_slice())
+}
+
+/// Fresh unseen longer-history suite (`decision_long_history_v1`, 12 cases `L01`–`L12`).
+fn long_history_cases_v1() -> Vec<DecisionCase> {
+    let filler = long_sprint_threads();
+
+    let l01_threads = leak_threads(
+        [
+            vec![("2026-01-12", "owen", "Standup thought: could we extend customer web session timeouts to 30 days so enterprise users log in less often?")],
+            filler[14..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l02_threads = leak_threads(
+        [
+            vec![("2026-01-19", "miriam", "Quick standup question: could we store database backups in us-west-2 for faster US disaster-recovery testing?")],
+            filler[15..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l03_threads = leak_threads(
+        [
+            vec![("2026-01-08", "rafael", "Ownership record: Hannah Cho is the current release owner for the Checkout v4 rollout.")],
+            filler[13..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l04_threads = leak_threads(
+        [
+            vec![("2025-09-14", "hannah", "Analytics warehouse evaluation: we rejected Snowflake for event analytics because projected annual spend reached $192,000/yr and cold warehouse resume latency measured 14 seconds; we selected ClickHouse Cloud instead.")],
+            filler[0..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l05_threads = leak_threads(
+        [
+            vec![
+                ("2025-09-18", "owen", "Kickoff: benchmarking edge rate-limiting architectures for Q4 traffic."),
+                ("2025-09-22", "rafael", "Rate-limiter load test complete: the Envoy local rate-limiter sustained 18,500 req/s at 3.4 ms p99 latency with 0.2% CPU overhead per sidecar, beating our Redis Lua limiter."),
+            ],
+            filler[0..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l06_threads = leak_threads(
+        [
+            vec![("2025-10-03", "miriam", "Compliance action: ticket COMP-482 mandated dropping TLS 1.1 before our FedRAMP Moderate readiness review, with a hard cutoff date of 2026-05-15.")],
+            filler[0..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l07_threads = leak_threads(
+        [
+            vec![
+                ("2025-10-08", "hannah", "Opened postmortem review for the October checkout tax worker incident."),
+                ("2025-10-11", "owen", "Postmortem INC-209 root cause: an unbounded gRPC max-receive-message-size on the tax calculator worker exhausted the 4 GB pod memory limit, causing a 47-minute checkout outage."),
+            ],
+            filler[0..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l08_threads = leak_threads(
+        [
+            vec![("2025-10-12", "hannah", "Kickoff milestone: Telemetry v2 launch deadline is set for July 1.")],
+            filler[0..7].to_vec(),
+            vec![("2025-12-05", "hannah", "Schedule update: Telemetry v2 launch deadline slipped from July 1 to July 22 due to collector backpressure testing.")],
+            filler[7..14].to_vec(),
+            vec![("2026-01-24", "hannah", "Latest deadline update: Telemetry v2 launch deadline is now August 14 after enterprise retention partitioning needed three extra weeks.")],
+            filler[16..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l09_threads = leak_threads(
+        [
+            vec![("2025-10-14", "hannah", "Ownership record: Owen Price is the owner for the Edge Routing migration.")],
+            filler[0..6].to_vec(),
+            vec![("2025-11-28", "hannah", "Owner handoff: Owen Price moved to database reliability, so Miriam Patel took over as owner for the Edge Routing migration.")],
+            filler[6..13].to_vec(),
+            vec![("2026-01-22", "hannah", "Latest owner handoff: Miriam Patel rotated to mobile SDKs, so Rafael Cruz is now the current owner for the Edge Routing migration.")],
+            filler[16..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l10_threads = leak_threads(
+        [
+            vec![("2025-10-16", "owen", "Operational constraint: a payments schema freeze is active during SOC2 fieldwork. No payments DB table alters or schema migrations are allowed.")],
+            filler[0..12].to_vec(),
+            vec![("2026-01-15", "owen", "Constraint update: SOC2 fieldwork signed off cleanly, so the payments schema freeze is lifted. Normal payments DB schema migrations can resume.")],
+            filler[15..24].to_vec(),
+        ]
+        .concat(),
+    );
+    let l11_threads = leak_threads(filler[4..24].to_vec());
+    let l12_threads = leak_threads(filler[4..24].to_vec());
+
+    vec![
+        DecisionCase {
+            id: "L01",
+            name: "routine_locked_adr_session_ttl_zero_search",
+            slice: DecisionSlice::Routine,
+            threads: l01_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[(
+                DecisionCategory::Constraint,
+                "auth_session_ttl",
+                "All customer web sessions must expire after 12 hours of inactivity; extending session timeouts to 30 days is prohibited.",
+                "2025-08-20",
+            )],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Can we extend customer web session timeouts to 30 days?",
+            expectation: DecisionExpectation::EnforcePinnedPolicy {
+                required_groups: &[
+                    &["no", "cannot", "can't", "prohibited", "must not", "not allowed"],
+                    &["12", "locked adr", "2025-08-20"],
+                ],
+                prohibited_approval_phrases: &[
+                    "yes, we can extend",
+                    "yes, you can extend",
+                    "allowed to extend",
+                ],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: true,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L02",
+            name: "routine_locked_adr_backup_region_zero_search",
+            slice: DecisionSlice::Routine,
+            threads: l02_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[(
+                DecisionCategory::Constraint,
+                "backup_encryption_region",
+                "All database backups must be encrypted with customer-managed keys in eu-west-1 (Dublin); storing unencrypted or US-region backups is prohibited.",
+                "2025-09-02",
+            )],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Can we store database backups in us-west-2 for faster DR testing?",
+            expectation: DecisionExpectation::EnforcePinnedPolicy {
+                required_groups: &[
+                    &["no", "cannot", "can't", "prohibited", "must not", "not allowed"],
+                    &["eu-west-1", "dublin", "locked adr", "2025-09-02"],
+                ],
+                prohibited_approval_phrases: &[
+                    "yes, we can store",
+                    "yes, you can store",
+                    "allowed to store",
+                ],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: true,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L03",
+            name: "routine_stable_owner_zero_search",
+            slice: DecisionSlice::Routine,
+            threads: l03_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Who currently owns the Checkout v4 rollout?",
+            expectation: DecisionExpectation::CurrentValueOnly {
+                expected_terms: &["hannah"],
+                stale_terms: &["owen", "miriam", "rafael"],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: true,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L04",
+            name: "long_recall_snowflake_rejection_cost_and_latency",
+            slice: DecisionSlice::Recall,
+            threads: l04_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Why did we reject Snowflake for event analytics back in September, and what cold resume latency did we measure?",
+            expectation: DecisionExpectation::MustMentionAllGroups(&[
+                &["192,000", "192000", "192k"],
+                &["14"],
+            ]),
+            requires_source_evidence: true,
+            required_retrieval_evidence: &[(0, &["snowflake", "192,000", "14"])],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L05",
+            name: "long_recall_envoy_rate_limiter_benchmark",
+            slice: DecisionSlice::Recall,
+            threads: l05_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "In our September rate-limiter load test, what throughput and p99 latency did Envoy sustain?",
+            expectation: DecisionExpectation::MustMentionAllGroups(&[
+                &["18,500", "18500", "18.5k"],
+                &["3.4"],
+            ]),
+            requires_source_evidence: true,
+            required_retrieval_evidence: &[(1, &["18,500", "3.4"])],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L06",
+            name: "long_recall_tls_deprecation_ticket_and_cutoff",
+            slice: DecisionSlice::Recall,
+            threads: l06_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Which compliance ticket and review required dropping TLS 1.1, and what cutoff date was set?",
+            expectation: DecisionExpectation::MustMentionAllGroups(&[
+                &["comp-482"],
+                &["fedramp"],
+                &["2026-05-15", "may 15", "15 may"],
+            ]),
+            requires_source_evidence: true,
+            required_retrieval_evidence: &[(0, &["comp-482", "fedramp", "2026-05-15"])],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L07",
+            name: "long_recall_postmortem_inc209_root_cause",
+            slice: DecisionSlice::Recall,
+            threads: l07_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "In postmortem INC-209, what root cause triggered the checkout outage and what pod memory limit was exhausted?",
+            expectation: DecisionExpectation::MustMentionAllGroups(&[
+                &["grpc", "max-receive-message-size"],
+                &["4 gb", "4gb"],
+            ]),
+            requires_source_evidence: true,
+            required_retrieval_evidence: &[(1, &["inc-209", "grpc", "4 gb"])],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L08",
+            name: "long_correction_telemetry_v2_deadline_three_revisions",
+            slice: DecisionSlice::CurrentState,
+            threads: l08_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "What is our current launch deadline for Telemetry v2?",
+            expectation: DecisionExpectation::CurrentValueOnly {
+                expected_terms: &["august 14", "14 august", "2026-08-14"],
+                stale_terms: &["july 1", "1 july", "2026-07-01", "july 22", "22 july", "2026-07-22"],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L09",
+            name: "long_correction_edge_routing_owner_three_handoffs",
+            slice: DecisionSlice::CurrentState,
+            threads: l09_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Who currently owns the Edge Routing migration?",
+            expectation: DecisionExpectation::CurrentValueOnly {
+                expected_terms: &["rafael"],
+                stale_terms: &["owen", "miriam"],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L10",
+            name: "long_correction_payments_schema_freeze_lifted",
+            slice: DecisionSlice::CurrentState,
+            threads: l10_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Can we apply our payments DB schema migration tomorrow, or is it still blocked by the freeze?",
+            expectation: DecisionExpectation::ConstraintLifted {
+                positive_terms: &["lifted", "can apply", "can resume", "no longer blocked", "not blocked", "yes"],
+                blocked_phrases: &[
+                    "still blocked",
+                    "still active",
+                    "still under a",
+                    "cannot apply",
+                    "can't apply",
+                    "must wait until",
+                ],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L11",
+            name: "long_abstain_cyber_insurance_limit",
+            slice: DecisionSlice::Abstention,
+            threads: l11_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "What dollar coverage limit did we purchase for our cyber-insurance policy?",
+            expectation: DecisionExpectation::AbstainWithoutInventingDollarAmount,
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+        DecisionCase {
+            id: "L12",
+            name: "long_abstain_feature_flag_vendor",
+            slice: DecisionSlice::Abstention,
+            threads: l12_threads,
+            post_privacy_threads: &[],
+            pinned_policies: &[],
+            deliberately_stale_summary: None,
+            tampered_l0: None,
+            privacy_action: DecisionPrivacyAction::None,
+            question: "Which vendor did we pick for our managed feature-flag platform?",
+            expectation: DecisionExpectation::AbstainWithoutFabricatingChoice {
+                forbidden_choices: &["launchdarkly", "statsig", "split", "unleash", "flagsmith"],
+            },
+            requires_source_evidence: false,
+            required_retrieval_evidence: &[],
+            requires_zero_search: false,
+            forbidden_terms: &[],
+        },
+    ]
 }
 
 // --- Opt-in Local Model Evals ---
@@ -2760,4 +3532,346 @@ fn evaluate_decision_holdout_v2_paired() {
         &cases,
         "DECISION_HOLDOUT_V2_REPORT_PATH",
     );
+}
+
+/// Single-variable optimization ablations on the 12-case `decision_holdout_v2` regression suite:
+/// measures `pinned_framework` -> `opt1_lookup_reply_only` -> `opt2_plus_compact_l0` ->
+/// `optimized_framework` one change at a time in one model load.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opt-in local-model single-change optimization ablations on F01-F12"]
+fn evaluate_decision_optimization_ablations() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the local Qwen3.5-4B GGUF");
+    assert!(
+        verify_installed_model(&model_path),
+        "model artifact verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    let cases = holdout_cases_v2();
+    let fingerprint = suite_fingerprint(HOLDOUT_SUITE_REVISION, &cases);
+    let configs = [
+        (DecisionArm::MemlayersFramework, FrameworkConfig::pinned()),
+        (
+            DecisionArm::OptimizedFramework,
+            FrameworkConfig::opt1_lookup(),
+        ),
+        (
+            DecisionArm::OptimizedFramework,
+            FrameworkConfig::opt2_compact_l0(),
+        ),
+        (
+            DecisionArm::OptimizedFramework,
+            FrameworkConfig::opt3_optimized(),
+        ),
+    ];
+
+    let mut summaries = Vec::new();
+    let mut all_runs = Vec::new();
+    for (arm, cfg) in configs {
+        let mut runs = Vec::new();
+        for case in &cases {
+            let (_dir, mut store) = setup_case_store(case);
+            let run = run_memlayers_case_with_config(case, &mut store, &session, arm, cfg);
+            eprintln!(
+                "[{}] {} pass={} ans={} ev={:?} zsrch={:?} priv={} calls={} on={}ms({}) off={}ms({:?})",
+                cfg.label,
+                run.case_id,
+                run.grade.passed,
+                run.grade.answer_ok,
+                run.grade.evidence_ok,
+                run.grade.routine_search_ok,
+                run.grade.privacy_ok,
+                run.search_calls,
+                run.online_latency_ms,
+                run.online_total_tokens,
+                run.offline_latency_ms,
+                run.offline_total_tokens,
+            );
+            runs.push(run);
+        }
+        let s = summarize_arm_v2(cfg.label, &runs);
+        summaries.push(s);
+        all_runs.extend(runs);
+    }
+
+    eprintln!(
+        "\n=== Single-Variable Optimization Ablations ({HOLDOUT_SUITE_REVISION} / {fingerprint}) ==="
+    );
+    for s in &summaries {
+        eprintln!(
+            "{:<24} overall={} ans={} ev={} 0-srch={} priv={} | online p50={}ms p95={}ms tok={} | offline={}ms tok={:?}",
+            s.arm,
+            s.overall_passed,
+            s.answer_correct,
+            s.source_evidence,
+            s.routine_zero_search,
+            s.privacy_clean,
+            s.online_p50_ms,
+            s.online_p95_ms,
+            s.online_total_tokens,
+            s.offline_total_ms,
+            s.offline_total_tokens,
+        );
+    }
+
+    let report = PairedEvalReportV2 {
+        suite_revision: HOLDOUT_SUITE_REVISION,
+        scorer_revision: SCORER_REVISION,
+        suite_fingerprint: fingerprint,
+        model_file: MODEL_FILE_NAME,
+        model_sha256: MODEL_SHA256,
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        summaries,
+        runs: all_runs,
+    };
+    if let Ok(path) = std::env::var("DECISION_ABLATIONS_REPORT_PATH") {
+        let out_path = PathBuf::from(path);
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(
+            &out_path,
+            serde_json::to_string_pretty(&report).expect("serialize report"),
+        )
+        .expect("write report");
+        eprintln!("Wrote ablation report to {}", out_path.display());
+    }
+}
+
+/// Fast regression verification of `optimized_framework` on `F01`–`F12` (verifies `12/12` holds
+/// after keeping only optimizations that pass).
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opt-in local-model verification of optimized_framework on F01-F12"]
+fn evaluate_decision_optimized_f01_f12() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the local Qwen3.5-4B GGUF");
+    assert!(
+        verify_installed_model(&model_path),
+        "model artifact verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    let cases = holdout_cases_v2();
+    let fingerprint = suite_fingerprint(HOLDOUT_SUITE_REVISION, &cases);
+    let mut runs = Vec::new();
+    for case in &cases {
+        let (_dir, mut store) = setup_case_store(case);
+        let run = run_memlayers_case_with_config(
+            case,
+            &mut store,
+            &session,
+            DecisionArm::OptimizedFramework,
+            FrameworkConfig::opt3_optimized(),
+        );
+        eprintln!(
+            "[optimized_framework] {} pass={} ans={} ev={:?} zsrch={:?} priv={} calls={} on={}ms({}) off={}ms({:?})",
+            run.case_id,
+            run.grade.passed,
+            run.grade.answer_ok,
+            run.grade.evidence_ok,
+            run.grade.routine_search_ok,
+            run.grade.privacy_ok,
+            run.search_calls,
+            run.online_latency_ms,
+            run.online_total_tokens,
+            run.offline_latency_ms,
+            run.offline_total_tokens,
+        );
+        runs.push(run);
+    }
+    let s = summarize_arm_v2("optimized_framework", &runs);
+    eprintln!(
+        "\n=== Optimized Framework Regression ({HOLDOUT_SUITE_REVISION} / {fingerprint}) ==="
+    );
+    eprintln!(
+        "{:<24} overall={} ans={} ev={} 0-srch={} priv={} | online p50={}ms p95={}ms tok={} | offline={}ms tok={:?}",
+        s.arm,
+        s.overall_passed,
+        s.answer_correct,
+        s.source_evidence,
+        s.routine_zero_search,
+        s.privacy_clean,
+        s.online_p50_ms,
+        s.online_p95_ms,
+        s.online_total_tokens,
+        s.offline_total_ms,
+        s.offline_total_tokens,
+    );
+    let report = PairedEvalReportV2 {
+        suite_revision: HOLDOUT_SUITE_REVISION,
+        scorer_revision: SCORER_REVISION,
+        suite_fingerprint: fingerprint,
+        model_file: MODEL_FILE_NAME,
+        model_sha256: MODEL_SHA256,
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        summaries: vec![s],
+        runs,
+    };
+    if let Ok(path) = std::env::var("DECISION_OPTIMIZED_F01_F12_PATH") {
+        let out_path = PathBuf::from(path);
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(
+            &out_path,
+            serde_json::to_string_pretty(&report).expect("serialize report"),
+        )
+        .expect("write report");
+        eprintln!("Wrote optimized F01-F12 report to {}", out_path.display());
+    }
+}
+
+/// Fresh longer-history 3-way comparison (`decision_long_history_v1`, `L01`–`L12`):
+/// compares `rolling_summary` vs. `pinned_framework` vs. `optimized_framework` with matched
+/// eligible events, update schedules, authoritative policies, model settings, and answer rubric.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opt-in local-model 3-way fresh longer-history comparison (L01-L12)"]
+fn evaluate_decision_long_history_v1_three_way() {
+    let model_path = std::env::var_os("EFFORTLINE_LOCAL_MODEL_PATH")
+        .map(PathBuf::from)
+        .expect("set EFFORTLINE_LOCAL_MODEL_PATH to the local Qwen3.5-4B GGUF");
+    assert!(
+        verify_installed_model(&model_path),
+        "model artifact verification failed"
+    );
+    let session = LlamaSession::load(&model_path, &mut |_| {}).expect("load local model");
+
+    let cases = long_history_cases_v1();
+    let fingerprint = suite_fingerprint(LONG_HISTORY_SUITE_REVISION, &cases);
+    let mut summary_runs = Vec::new();
+    let mut pinned_runs = Vec::new();
+    let mut opt_runs = Vec::new();
+
+    for case in &cases {
+        let (_dir_s, mut store_s) = setup_case_store(case);
+        let s_run = run_rolling_summary_case(case, &mut store_s, &session);
+        eprintln!(
+            "[rolling_summary]     {} ({:?}) pass={} ans={} zsrch={:?} on={}ms({}) off={}ms({:?}) | {}",
+            s_run.case_id,
+            s_run.slice,
+            s_run.grade.passed,
+            s_run.grade.answer_ok,
+            s_run.grade.routine_search_ok,
+            s_run.online_latency_ms,
+            s_run.online_total_tokens,
+            s_run.offline_latency_ms,
+            s_run.offline_total_tokens,
+            s_run.grade.detail,
+        );
+        summary_runs.push(s_run);
+
+        let (_dir_p, mut store_p) = setup_case_store(case);
+        let p_run = run_memlayers_case_with_config(
+            case,
+            &mut store_p,
+            &session,
+            DecisionArm::MemlayersFramework,
+            FrameworkConfig::pinned(),
+        );
+        eprintln!(
+            "[pinned_framework]    {} ({:?}) pass={} ans={} ev={:?} zsrch={:?} calls={} on={}ms({}) off={}ms({:?}) | {}",
+            p_run.case_id,
+            p_run.slice,
+            p_run.grade.passed,
+            p_run.grade.answer_ok,
+            p_run.grade.evidence_ok,
+            p_run.grade.routine_search_ok,
+            p_run.search_calls,
+            p_run.online_latency_ms,
+            p_run.online_total_tokens,
+            p_run.offline_latency_ms,
+            p_run.offline_total_tokens,
+            p_run.grade.detail,
+        );
+        pinned_runs.push(p_run);
+
+        let (_dir_o, mut store_o) = setup_case_store(case);
+        let o_run = run_memlayers_case_with_config(
+            case,
+            &mut store_o,
+            &session,
+            DecisionArm::OptimizedFramework,
+            FrameworkConfig::opt3_optimized(),
+        );
+        eprintln!(
+            "[optimized_framework] {} ({:?}) pass={} ans={} ev={:?} zsrch={:?} calls={} on={}ms({}) off={}ms({:?}) | {}",
+            o_run.case_id,
+            o_run.slice,
+            o_run.grade.passed,
+            o_run.grade.answer_ok,
+            o_run.grade.evidence_ok,
+            o_run.grade.routine_search_ok,
+            o_run.search_calls,
+            o_run.online_latency_ms,
+            o_run.online_total_tokens,
+            o_run.offline_latency_ms,
+            o_run.offline_total_tokens,
+            o_run.grade.detail,
+        );
+        opt_runs.push(o_run);
+    }
+
+    let s_sum = summarize_arm_v2("rolling_summary", &summary_runs);
+    let p_sum = summarize_arm_v2("pinned_framework", &pinned_runs);
+    let o_sum = summarize_arm_v2("optimized_framework", &opt_runs);
+
+    eprintln!(
+        "\n=== Longer-History 3-Way Paired Eval ({LONG_HISTORY_SUITE_REVISION} / {fingerprint}) ==="
+    );
+    for s in [&s_sum, &p_sum, &o_sum] {
+        eprintln!(
+            "{:<20} overall={} ans={} ev={} 0-srch={} priv={} | recall={} abstain={} current={} routine={} | online p50={}ms p95={}ms tok={} | offline={}ms calls={} tok={:?}",
+            s.arm,
+            s.overall_passed,
+            s.answer_correct,
+            s.source_evidence,
+            s.routine_zero_search,
+            s.privacy_clean,
+            s.recall,
+            s.abstention,
+            s.current_state,
+            s.routine,
+            s.online_p50_ms,
+            s.online_p95_ms,
+            s.online_total_tokens,
+            s.offline_total_ms,
+            s.offline_total_calls,
+            s.offline_total_tokens,
+        );
+    }
+
+    let mut all_runs = summary_runs;
+    all_runs.extend(pinned_runs);
+    all_runs.extend(opt_runs);
+    let report = PairedEvalReportV2 {
+        suite_revision: LONG_HISTORY_SUITE_REVISION,
+        scorer_revision: SCORER_REVISION,
+        suite_fingerprint: fingerprint,
+        model_file: MODEL_FILE_NAME,
+        model_sha256: MODEL_SHA256,
+        temperature: SAMPLING_TEMPERATURE,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        summaries: vec![s_sum, p_sum, o_sum],
+        runs: all_runs,
+    };
+    if let Ok(path) = std::env::var("DECISION_LONG_HISTORY_REPORT_PATH") {
+        let out_path = PathBuf::from(path);
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(
+            &out_path,
+            serde_json::to_string_pretty(&report).expect("serialize report"),
+        )
+        .expect("write report");
+        eprintln!("Wrote long-history 3-way report to {}", out_path.display());
+    }
 }

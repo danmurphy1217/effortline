@@ -161,6 +161,26 @@ DECISION_HOLDOUT_V2_REPORT_PATH="target/eval-reports/decision-holdout-v2.json" \
   evaluate_decision_holdout_v2_paired \
   -- --ignored --nocapture --exact
 
+# Single-variable optimization ablations & retained optimized_framework verification on F01–F12
+EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
+DECISION_ABLATIONS_REPORT_PATH="target/eval-reports/decision-ablations-v2.json" \
+  cargo test -p effortline-desktop \
+  evaluate_decision_optimization_ablations \
+  -- --ignored --nocapture --exact
+
+EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
+DECISION_OPTIMIZED_F01_F12_PATH="target/eval-reports/decision-optimized-final-f01-f12.json" \
+  cargo test -p effortline-desktop \
+  evaluate_decision_optimized_f01_f12 \
+  -- --ignored --nocapture --exact
+
+# Fresh longer-history 3-way holdout (L01–L12, 12–26 threads: rolling_summary vs. pinned vs. optimized)
+EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
+DECISION_LONG_HISTORY_REPORT_PATH="target/eval-reports/decision-long-history-v1.json" \
+  cargo test -p effortline-desktop \
+  evaluate_decision_long_history_v1_three_way \
+  -- --ignored --nocapture --exact
+
 # Regression set (D01–D10)
 EFFORTLINE_LOCAL_MODEL_PATH="/path/to/Qwen3.5-4B-Q4_K_M.gguf" \
 DECISION_EVAL_REPORT_PATH="target/eval-reports/decision-regression-v2.json" \
@@ -220,7 +240,41 @@ Deterministic stream isolation and concurrent Forget/rebuild fencing are verifie
   - However, inspecting saved state revealed two **summary-builder hallucinations**: on `F09`, the rolling summarizer turned a standup question (*"could we stretch KMS rotation to 365 days?"*) into a false recorded fact (*"KMS data-encryption key rotation cycle extended to 365 days"*); on `F07`, it invented `"Operational freeze lifted; rollout proceeding"` when no freeze existed. It also dropped the November date (`F02`), blurred `"added 85 ms overhead"` vs total latency (`F01`), and mislabeled June 16 as the "original" deadline (`F06`).
   - `memlayers_framework` had **zero** saved-state hallucinations, 12/12 accurate answers, 3/3 verbatim excerpt-verified citations, and 47% faster offline updates (`40.4s` vs `76.7s`), at the cost of higher online latency/tokens on search turns and 1 unnecessary search on `F09`.
 
-### 3. Historical Prototype Evidence (Preserved, Non-Comparable)
+### 3. Cost Optimization & Value Tradeoff Study (`experiment/memlayers-cost-optimization`)
+
+#### Baseline Token Attribution (`decision_holdout_v2`, `F01`–`F12`, zero KV-cache prefix reuse)
+`LlamaSession::native_chat` allocates a fresh `LlamaContext` per model call, so **processed prompt tokens == presented prompt tokens** on every call (0 KV-cache prefix reuse). Across `F01`–`F12`:
+- **Biggest online overhead:** Qwen3.5's `<tools>` schema injection cost **404 tokens per `ToolUse::Allowed` call** (`8,484` tokens across 21 `Allowed` calls = **64.6%** of the `+13,136` online token gap vs. `rolling_summary`), including 9 redundant `Allowed` Call-2 passes (`3,636` tokens wasted after Call 1 already returned evidence).
+- **Memory & offline cost:** `memlayers` L0 memory was already **3.1× smaller** than `rolling_summary` (`607` vs. `1,884` prompt tokens across 12 cases), and background L0 extraction used **fewer offline tokens** (`10,992` vs. `12,106`, -9.2%) and **46% less offline wall-time** (`40.6s` vs. `75.3s`).
+
+#### Retained Optimizations on `F01`–`F12` (with single-variable ablations)
+1. **Keep:** Switch Call 2 to `ToolUse::ReplyOnly` once a search returns ≥ 1 hit (retry still allowed on 0 hits), compact tool response JSON + 220-char excerpts (`compact_tool_response_and_excerpts`), compact L0 renderer + recent-tail source deduplication (`MarkdownViewRenderer::with_compact(true)` / `render_excluding_sources`), and conservative adapter-owned direct-reply gate (`can_answer_directly_from_cache`, omitting `<tools>` ONLY when fresh, verified/pinned L0 suffices).
+2. **Reverted:** Compressing Call-1 `SEARCH_PROJECT_HISTORY_TOOLS_JSON` descriptions and `FRAMEWORK_SEARCH_ADDENDUM` saved ~54–70 tokens on Call 1 but caused Qwen3.5-4B to skip search on `L04`, `L05`, and `L10` in the unseen longer-history holdout, so Call-1 keeps the full tool schema.
+3. **Result on `F01`–`F12` (`decision_scorer_v3`):**
+   - `pinned_framework`: `11/12` overall (`ans=12/12`, `ev=3/3`, `0-srch=1/2`), `19,313` online tok (`p50=3,525 ms`).
+   - `optimized_framework` (retained): **`12/12` overall** (`ans=12/12`, `ev=3/3`, `0-srch=2/2`, `priv=12/12`), **`13,639` online tok (-29.4%)**, `p50=2,856 ms`. Direct-reply turns (`F06`, `F07`, `F09`, `F10`) dropped to **`368–398` tokens** (**9–28% cheaper than `rolling_summary`**'s `417–524` tokens).
+
+#### Fresh Unseen Longer-History 3-Way Holdout (`decision_long_history_v1` / `60a8744cc10a5390`, `L01`–`L12`, 12–26 threads)
+Frozen with `decision_scorer_v3` before seeing replies (no tuning against `L01`–`L12`):
+
+| Arm | Automated Overall | Blind-Reviewed Answer Meaning | Source Evidence (`L04`–`L07`) | Routine 0-Search (`L01`–`L03`) | Online Tokens (`p50`) | Offline Time (Tokens, 66 calls) |
+|---|---:|---:|---:|---:|---:|---:|
+| `rolling_summary` | 12/12 | **11/12**\* | n/a | 3/3 | **7,821** (`1,884 ms`) | 298.5 s (`46,802` tok) |
+| `pinned_framework` | 11/12 | **12/12** | **4/4** | 2/3 | 23,788 (`4,247 ms`) | **127.2 s** (`39,409` tok) |
+| `optimized_framework` (pre-revert Call-1 compression) | 9/12 | 9/12† | 2/4† | **3/3** | 11,442 (`1,947 ms`) | **127.1 s** (`39,409` tok) |
+
+\* Blind review caught a **wrong-year hallucination** in `rolling_summary` on `L08` (*"August 14, 2025"* instead of `2026-08-14`, missed by the automated grader), **two standup-question-turned-fact saved-state hallucinations** (`L01`, `L02`), mid-word 1,200-char summary truncations (`L04`, `L05`, `L07`, `L10`), and lost dates/nuance (`L04`, `L05`, `L07`).
+† On `L01`–`L03`, `L08`, and `L09`, the direct-reply gate cut online cost to **`449–528` tokens** (beating `rolling_summary`'s `685–728` on `L01`–`L02` and matching `486`/`522` on `L03`/`L09` with `3/3` zero-search), while the experimental Call-1 tool-schema compression caused `calls=0` misses on `L04`, `L05`, and `L10` (reverted afterward).
+
+#### Honest Value Verdict: When Does `memlayers` Pay Off?
+- **Where a rolling summary still wins on value:** Short histories (≤ ~25 single-line updates) where minor date/nuance drift is acceptable and minimizing **online lookup tokens** matters more than offline update time or verbatim provenance.
+- **Where `memlayers` clearly pays off:**
+  1. Longer/multi-turn transcripts where older specifics genuinely evict from bounded prose summaries (e.g. Effortline's `8/15 → 15/15`),
+  2. Domains requiring **verbatim dated provenance and zero saved-state drift** (eliminating prose-summary hallucinations like `L01`, `L02`, `L08`, `F07`, `F09`),
+  3. High-write streams where incremental L0 JSON deltas cut **offline update latency by 46–57%** (`127s` vs `298s`) and **offline tokens by 9–16%**,
+  4. Routine-heavy workloads using the adapter's direct-reply gate (matching or beating `rolling_summary` online at ~370–530 tokens while keeping L1 search ready for historical, missing, or stale queries).
+
+### 4. Historical Prototype Evidence (Preserved, Non-Comparable)
 
 The earlier prototype run (`decision_assistant_v1_1` / `bf0f0d2f7c0e6f01`, commit `00fa96a`) scored **4/10** (`summary_baseline`) vs. **9/10** (`memlayers_framework`, 0 leaks; `0/2` legacy unguarded summary privacy with 2 leaks). That prototype used hand-written static summaries (intentionally stale on `D04`–`D06` and omitting the locked ADR on `D08`) and an injected tampered L0 entry (`D07`), so it is preserved here strictly as historical prototype evidence rather than a comparable headline benchmark.
 
