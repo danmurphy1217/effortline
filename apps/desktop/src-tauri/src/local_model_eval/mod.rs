@@ -14,6 +14,7 @@ mod memory_experiment;
 mod memory_holdout;
 mod pi_harness;
 mod quote_adoption_eval;
+mod quote_holdout_v3;
 mod reply_gate;
 mod scoreboard;
 
