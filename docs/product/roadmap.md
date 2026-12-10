@@ -8,7 +8,7 @@ An Apple Silicon Mac app that answers questions about your own training from you
 
 Built on `main`:
 
-- Chat about health, exercise, and training, with a free model on your Mac or your own OpenAI or Anthropic key (D13). The chat is saved and continues across launches using `memlayers` three-layer memory: encrypted verbatim transcript (L2), bounded history search (`search_chat_history`, L1), and source-linked athlete facts plus pinned athlete edits via More > Memory (L0, schema version 8, D15, D17).
+- Chat about health, exercise, and training, with a free model on your Mac or your own OpenAI or Anthropic key (D13). The chat is saved and continues across launches using `memlayers` three-layer memory: encrypted verbatim transcript (L2), bounded history search (`search_chat_history`, L1), and source-linked athlete facts plus pinned athlete edits via More > Memory (L0, schema version 8, D15, D17). The `memlayers` cutover closeout is complete on `main` (`#77`, `#78`, `#80`, `#81`, `#82`, plus CI caching in `#83`); the standalone public repository proposal is closed.
 - Automatic background L0 memory updates with the athlete's opt-in remote model (D13); local model memory changes by hand while using live L1 search and L0 reads (D17).
 - FIT import for every sport into an encrypted library, and zip or folder import of a Garmin or COROS export.
 - Garmin Connect and COROS sign-in, with sync at launch, every hour while the app is open, and on request. The app shows each sync problem, and the chat knows when a source is out of date.
@@ -22,7 +22,7 @@ Left for v0, in order. Each step is one or more reviewable PRs.
 1. **Docs and decisions.** The docs agree with the code, and D16 to D19 record the v0 direction.
 2. **Athlete memory evaluations** ([D17](../decisions/README.md#d17-athlete-memory)): storage, migration, live three-layer chat cutover, Memory page, and remote automatic updates are built on `main`; remaining for v0 are the calibrated longitudinal scenario suite and long simulation.
 3. **Real-world metric verification** ([D18](../decisions/README.md#d18-real-world-metric-verification)), beside step 2: compare Effortline's values with the files' own values, then fix each defect with a synthetic fixture.
-4. **Release:** a fresh chat evaluation on `main` against the D14 quality floor, the privacy fixes, the release build and its log audit, and a test on a clean Mac.
+4. **Release:** a fresh chat evaluation on `main` against the D14 quality floor, live OpenAI and Anthropic remote provider checks (`search_chat_history` and structured L0 updates with real keys), the privacy fixes, the signed and notarized release build and its log audit, and a test on a clean Mac.
 
 ## v1 and later
 
