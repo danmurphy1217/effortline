@@ -16,6 +16,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+
 jobs:
   core:
     name: Core on ${{ matrix.os }}
@@ -32,9 +35,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo test -p effortline-core --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core
+      - run: cargo test -p effortline-core -p memlayers --locked
       - run: cargo fmt --all --check
-      - run: cargo clippy -p effortline-core --all-targets --locked -- -D warnings
+      - run: cargo clippy -p effortline-core -p memlayers --all-targets --locked -- -D warnings
 
   desktop:
     name: Desktop shell on macOS
@@ -47,6 +53,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop
       - uses: pnpm/action-setup@v6
         with:
           version: 10.31.0
