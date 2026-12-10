@@ -123,3 +123,7 @@ This is a direction for v1 and later, not v0. Chat stays the main way in, but re
 - An artifact keeps its evidence, analysis versions, and the context that made it.
 - Artifacts extend saved answers and investigations; they are not a second, overlapping system.
 - Artifacts that refresh as activities sync are a hypothesis.
+
+## D20. Harness structure follows the model
+
+Harness structure has a goldilocks zone that moves as models improve. A rule that patched a gap in an older model becomes cost without benefit in a newer one. When the model changes, re-audit prompts, tool descriptions, and harness rules, and remove what no longer earns its place. Verification rituals, redundant intermediate review, reasoning scaffolds, fixed process steps, narrow overlapping tools, mandatory delegation, boosters, and hidden resource limits are out unless an evaluation on the current model shows they help. Measure a harness change with evaluations before and after, and compare score and cost, not score alone. Frontier-model lab guidance does not transfer to the local model by itself: a pattern that is dead weight on a frontier model may still be load-bearing on Qwen3.5-4B. Remove a rule only when the local evaluation shows no loss.

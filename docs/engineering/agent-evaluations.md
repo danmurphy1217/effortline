@@ -50,6 +50,8 @@ When a case fails, first decide what the user should have experienced. Then insp
 
 For a behavior change, compare the same scenarios on the baseline and candidate with the same model, settings, and fixtures. A few runs are useful while developing. Use repeated matched runs before claiming an improvement or making a reliability claim; report the counts and uncertainty. Do not infer a general failure rate from a small sample.
 
+Compare cost as well as score. Record cost per scenario in the report, such as model time, tokens, or tool calls, and report the change alongside the pass count. A candidate that passes more but costs far more is a trade-off, not a pure win.
+
 Keep prompts, private activity details, and model traces out of device diagnostics. Synthetic evaluation outputs may be retained only in a clearly labeled, local-only artifact when needed to review a failure. Never commit personal activity data or private model output.
 
 ## Current chat evaluation
